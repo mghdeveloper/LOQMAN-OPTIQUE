@@ -57,6 +57,7 @@ async function main() {
       throw new Error("Enter a name, valid email and password of at least 12 characters.");
     }
 
+    const passwordHash = await hash(password, 12);
     await prisma.$transaction(async (tx) => {
       if (await tx.user.count() !== 0) {
         throw new Error("Bootstrap is disabled because an account already exists.");
@@ -116,7 +117,7 @@ async function main() {
           organizationId: organization.id,
           email,
           fullName,
-          passwordHash: await hash(password, 12),
+          passwordHash,
           status: "ACTIVE",
           onboardingStatus: "ACTIVE",
           emailVerifiedAt: new Date(),
@@ -141,7 +142,7 @@ async function main() {
       await tx.auditLog.create({
         data: { organizationId: organization.id, actorId: user.id, action: "auth.first_admin_bootstrap", entity: "User", entityId: user.id },
       });
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable", maxWait: 10_000, timeout: 30_000 });
 
     console.log("First administrator created and verified. Sign in at /login.");
   } finally {
