@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: loqman-optique-test
+    runtime: docker
+    plan: 1c-2g
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /login
+    disk:
+      name: loqman-optique-test-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: POSTGRES_DB
+        value: loqman_optique
+      - key: POSTGRES_USER
+        value: loqman_app
+      - key: POSTGRES_PASSWORD
+        generateValue: true
+      - key: PGDATA
+        value: /var/data/postgres
+      - key: PRODUCT_IMAGE_STORAGE_DIR
+        value: /var/data/product-images
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_NAME
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false

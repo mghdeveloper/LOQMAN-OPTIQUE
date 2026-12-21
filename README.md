@@ -1,36 +1,104 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Loqman Optique Enterprise
 
-## Getting Started
+Loqman Optique Enterprise is a multi-branch optical retail management platform built with Next.js, TypeScript, PostgreSQL and Prisma.
 
-First, run the development server:
+## Local setup
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+1. Install Node.js 20.9 or newer and PostgreSQL.
+2. From this folder, install dependencies and create your local environment file:
+
+   ```powershell
+   npm install
+   Copy-Item .env.example .env
+   ```
+
+3. Edit `.env` locally and set a valid PostgreSQL `DATABASE_URL`. Do not paste credentials into source control or chat.
+4. Apply the version-controlled migration and generate the database client:
+
+   ```powershell
+   npm run db:deploy
+   npm run db:generate
+   ```
+
+5. Create the first verified administrator:
+
+   ```powershell
+   npm run db:bootstrap-admin
+   ```
+
+   The command prompts for the initial administrator name, email and password. It activates the first administrator, creates the initial organization and Casablanca branch, seeds scoped roles and permissions, and records the bootstrap in the audit log. It refuses to run if any user already exists.
+
+6. Start the app:
+
+   ```powershell
+   npm run dev
+   ```
+
+Open `http://localhost:3000`. Sign in with the first admin account. Employees can submit requests at `/account-request`; they cannot sign in until an administrator assigns a role and they activate their invitation.
+
+## Render test deployment (Docker)
+
+This test deployment runs Next.js and PostgreSQL in one Docker web service. Push this repository to GitHub, create a Render Blueprint from it, and select a paid web-service plan that supports a persistent disk. Render's free filesystem is ephemeral; the included 10 GB disk mounts at `/var/data` and stores both PostgreSQL data and product images.
+
+During Blueprint setup, provide `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 12 characters), and `NEXT_PUBLIC_APP_URL` (the service's public `https://...onrender.com` URL). Render generates `POSTGRES_PASSWORD`. On the first startup, the container starts PostgreSQL on loopback only, creates the non-superuser application role and database, runs `prisma migrate deploy`, creates the first administrator if no users exist, and then starts Next.js on Render's `PORT`.
+
+After confirming that the first administrator can sign in, remove the three `BOOTSTRAP_ADMIN_*` values from the Render environment. The bootstrap is guarded by the user count and will not replace an existing account, but removing those credentials is still recommended. Keep the disk attached across deploys; deleting it deletes the database and uploaded images. This single-container database is for testing only; use Render Postgres or another managed database for production.
+
+For local Docker testing:
+
+```sh
+docker build -t loqman-optique-test .
+docker run --rm -p 3000:3000 \
+  -e POSTGRES_PASSWORD='use-a-local-test-secret' \
+  -e BOOTSTRAP_ADMIN_NAME='Test Administrator' \
+  -e BOOTSTRAP_ADMIN_EMAIL='admin@example.test' \
+  -e BOOTSTRAP_ADMIN_PASSWORD='use-a-strong-test-password' \
+  -v loqman-optique-test-data:/var/lib/postgresql/data \
+  loqman-optique-test
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000/login`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Working workflows
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- Organization-scoped branch, product, customer and supplier creation.
+- Server-enforced role and permission checks.
+- Administrator account-request approval, role assignment and time-limited password activation.
+- Branch directory and branch dashboards with employee, sales, inventory, warehouse, purchase, transfer, expense and audit summaries.
+- Branch profile maintenance and warehouse creation; existing inventory is assigned to a default warehouse by the Operations migration.
+- Product catalog with optical metadata, optional drag-and-drop JPEG/PNG/WebP image uploads, soft archiving, variants, and warehouse-level variant stock balances.
+- Warehouse-specific inventory adjustments with variant selection, expiry-aware FIFO depletion and a recorded movement ledger.
+- Variant-aware POS and stock transfers; transfer dispatch/receipt preserves lot, expiry and unit-cost allocations.
+- Barcode generation and printable Code 128 labels for products and variants.
+- Purchase-order requests, approval/rejection, partial receipt with optional lot/expiry details, supplier invoices and payments.
+- Supplier account statements with running balances and paged ledger history.
+- Physical inventory counts with stale-snapshot protection and ledgered reconciliation; expired batches can be written off.
+- POS sales with server-calculated decimal totals, payment recording, stock deduction, audit events and idempotent submissions.
+- Invoice management with due dates/automatic overdue status, later and split payments, bank-account links, audited payment reversals, customer advances/allocations, and a sales dashboard that separates collections, refunds and receivables.
+- Customer profiles, duplicate merging, permission-gated timelines and prescription revision history.
+- Prescription-snapshotted optical orders, exact right/left lens matching, reserved-stock fulfillment, custom-lens supplier quote and dual-approval purchase-order lifecycle, specification-verified direct-to-lab receiving, and laboratory quality control.
+- Daily, weekly and monthly appointment views with employee assignment, rescheduling and status tracking.
+- Return and warranty requests linked to original sales, with explicit inspection, optional restocking, tax-aware credit notes, and refund/store-credit accounting.
+- Customer insurance paperwork requests with insurer/policy/member references and printable claim summaries.
+- Operational finance dashboard with income/expense recording, receivables/payables estimates and branch cash-drawer reconciliation.
+- Organization-scoped chart of accounts, fiscal periods, balanced double-entry journals, posting locks and period-close controls.
+- HR employee profiles and branch assignments, shift scheduling with overlap checks, attendance, reviewed leave requests, employee audit history and performance notes with branch sales explicitly labeled as non-employee-attributed.
+- Drill-down management reports for sales, inventory, supplier invoices, finance entries, customers and laboratory jobs, with filtered CSV export.
+- Dashboard aggregates from PostgreSQL, scoped to the signed-in user's access.
+- CSV export and client-side filtering for loaded records.
 
-## Learn More
+Invoice printing uses the browser print dialog (including Save as PDF); automated email delivery and a configured mail provider are not included. Remaining gaps include employee self-service leave requests, employee document storage, employee-attributed sales KPIs, full bank-account reconciliation, purchase returns, and transfer in-transit valuation. Finance operating-result figures are not a substitute for posted accounting statements; reports are limited to the most recent 2,000 source records per selected report. Other modules are routed and permission-protected; do not treat their business workflows as implemented until documented and tested.
 
-To learn more about Next.js, take a look at the following resources:
+## Useful commands
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `npm run dev` — local development
+- `npm run typecheck` — TypeScript checks
+- `npm run lint` — ESLint
+- `npm run build` — production build
+- `npm run db:generate` — generate Prisma Client
+- `npm run db:migrate` — create/apply a development migration
+- `npm run db:deploy` — apply committed migrations
+- `npm run db:seed` — seed initial organization and catalog categories
+- `npm run db:bootstrap-admin` — one-time first-admin setup
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See [INSTALLATION.md](./INSTALLATION.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md), [PERMISSIONS.md](./PERMISSIONS.md), and [SECURITY.md](./SECURITY.md).

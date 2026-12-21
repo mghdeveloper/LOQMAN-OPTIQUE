@@ -1,0 +1,74 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Plus, Save } from "lucide-react";
+import { createWarehouseAction, updateBranchAction } from "@/app/actions";
+import { SearchableSelect } from "@/components/searchable-select";
+
+type WarehouseRow = { id: string; code: string; name: string; address: string | null; status: string; productBalances: number };
+type EmployeeChoice = { id: string; name: string };
+
+export function BranchDetailTools({ branch, warehouses, employees, canManage }: {
+  branch: { id: string; name: string; city: string; address: string | null; phone: string | null; email: string | null; status: "ACTIVE" | "INACTIVE"; managerId: string | null; deputyManagerId: string | null };
+  warehouses: WarehouseRow[];
+  employees: EmployeeChoice[];
+  canManage: boolean;
+}) {
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [warehouseName, setWarehouseName] = useState("");
+  const [warehouseCode, setWarehouseCode] = useState("");
+  const [warehouseAddress, setWarehouseAddress] = useState("");
+  const router = useRouter();
+
+  async function saveBranch(formData: FormData) {
+    setBusy("branch"); setMessage("");
+    try {
+      const result = await updateBranchAction(branch.id, {
+        name: String(formData.get("name") ?? ""),
+        city: String(formData.get("city") ?? ""),
+        address: String(formData.get("address") ?? ""),
+        phone: String(formData.get("phone") ?? ""),
+        email: String(formData.get("email") ?? ""),
+        status: String(formData.get("status") ?? "ACTIVE") as "ACTIVE" | "INACTIVE",
+        managerId: String(formData.get("managerId") ?? ""),
+        deputyManagerId: String(formData.get("deputyManagerId") ?? ""),
+      });
+      setFailed(Boolean(result.error)); setMessage(result.error ?? result.success ?? "");
+      if (result.success) router.refresh();
+    } finally { setBusy(""); }
+  }
+
+  async function addWarehouse(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy("warehouse"); setMessage("");
+    try {
+      const result = await createWarehouseAction({ branchId: branch.id, name: warehouseName, code: warehouseCode, address: warehouseAddress });
+      setFailed(Boolean(result.error)); setMessage(result.error ?? result.success ?? "");
+      if (result.success) { setWarehouseName(""); setWarehouseCode(""); setWarehouseAddress(""); router.refresh(); }
+    } finally { setBusy(""); }
+  }
+
+  return <div className="branch-detail-tools">
+    {message && <p className={failed ? "form-error" : "form-success"} role={failed ? "alert" : "status"}>{message}</p>}
+    <section className="panel branch-edit-panel"><div className="panel-head"><div className="panel-title">Branch profile</div><span className="panel-caption">Maintain location and contact details</span></div>
+      {canManage ? <form action={saveBranch} className="branch-edit-form">
+        <div className="field"><label htmlFor="edit-branch-name">Branch name</label><input id="edit-branch-name" name="name" defaultValue={branch.name} required maxLength={120}/></div>
+        <div className="field"><label htmlFor="edit-branch-city">City</label><input id="edit-branch-city" name="city" defaultValue={branch.city} required maxLength={100}/></div>
+        <div className="field"><label htmlFor="edit-branch-address">Address</label><input id="edit-branch-address" name="address" defaultValue={branch.address ?? ""} maxLength={250}/></div>
+        <div className="field"><label htmlFor="edit-branch-phone">Phone</label><input id="edit-branch-phone" name="phone" defaultValue={branch.phone ?? ""} maxLength={32}/></div>
+        <div className="field"><label htmlFor="edit-branch-email">Email</label><input id="edit-branch-email" name="email" type="email" defaultValue={branch.email ?? ""}/></div>
+        <div className="field"><label htmlFor="edit-branch-status">Status</label><SearchableSelect ariaLabel="Branch status" name="status" defaultValue={branch.status} options={[{ value: "ACTIVE", label: "Active" }, { value: "INACTIVE", label: "Inactive" }]}/></div>
+        <div className="field"><label htmlFor="edit-branch-manager">Branch manager</label><SearchableSelect ariaLabel="Branch manager" searchPlaceholder="Search employees" name="managerId" defaultValue={branch.managerId ?? ""} placeholder="Not assigned" options={[{ value: "", label: "Not assigned" }, ...employees.map((employee) => ({ value: employee.id, label: employee.name }))]}/></div>
+        <div className="field"><label htmlFor="edit-branch-deputy">Deputy manager</label><SearchableSelect ariaLabel="Deputy manager" searchPlaceholder="Search employees" name="deputyManagerId" defaultValue={branch.deputyManagerId ?? ""} placeholder="Not assigned" options={[{ value: "", label: "Not assigned" }, ...employees.map((employee) => ({ value: employee.id, label: employee.name }))]}/></div>
+        <button className="primary-button action-button" type="submit" disabled={busy === "branch"}><Save size={14}/>{busy === "branch" ? "Saving..." : "Save profile"}</button>
+      </form> : <div className="branch-readonly">{branch.address ?? "No address entered"} · {branch.phone ?? "No phone"} · {branch.email ?? "No email"}</div>}
+    </section>
+    <section className="panel"><div className="panel-head"><div className="panel-title">Warehouses</div><span className="panel-caption">{warehouses.length} stock locations</span></div>
+      <div className="warehouse-list">{warehouses.map((warehouse) => <div className="warehouse-item" key={warehouse.id}><div><strong>{warehouse.name}</strong><span>{warehouse.code} · {warehouse.address ?? "No address"}</span></div><span className={`status ${warehouse.status === "ACTIVE" ? "active" : "neutral"}`}>{warehouse.status} · {warehouse.productBalances} products</span></div>)}</div>
+      {!warehouses.length && <div className="empty-state">This branch does not have a warehouse yet.</div>}
+      {canManage && <form className="warehouse-create" onSubmit={addWarehouse}><div className="field"><label htmlFor="warehouse-name">Warehouse name</label><input id="warehouse-name" value={warehouseName} onChange={(event) => setWarehouseName(event.target.value)} required minLength={2} maxLength={120} placeholder="Optical shop floor"/></div><div className="field"><label htmlFor="warehouse-code">Code</label><input id="warehouse-code" value={warehouseCode} onChange={(event) => setWarehouseCode(event.target.value)} required minLength={2} maxLength={20} placeholder="SHOP"/></div><div className="field"><label htmlFor="warehouse-address">Address</label><input id="warehouse-address" value={warehouseAddress} onChange={(event) => setWarehouseAddress(event.target.value)} maxLength={250} placeholder="Optional"/></div><button className="secondary-button action-button" type="submit" disabled={busy === "warehouse"}><Plus size={14}/>{busy === "warehouse" ? "Creating..." : "Add warehouse"}</button></form>}
+    </section>
+  </div>;
+}

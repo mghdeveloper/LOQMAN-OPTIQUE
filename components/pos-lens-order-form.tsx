@@ -1,0 +1,212 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { CheckCircle2, ClipboardList, FlaskConical, Search, X } from "lucide-react";
+import { SearchableSelect } from "@/components/searchable-select";
+import {
+  checkLensAvailabilityAction,
+  createCustomerPrescriptionAction,
+  createPrescriptionLensOrderAction,
+} from "@/app/optical-sales-actions";
+import type { LensMatchResult } from "@/lib/lens-fulfillment";
+
+type Customer = { id: string; fullName: string; customerNumber: string; phone: string };
+type Branch = { id: string; name: string; paymentMethods: string[] };
+type Prescription = { id: string; customerId: string; label: string };
+type LensFamily = {
+  id: string; sku: string; name: string; manufacturer: string | null; lensSourcingType: string | null;
+  retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[];
+};
+type Frame = { id: string; sku: string; name: string; retailPrice: string; variants: { id: string; sku: string; retailPrice: string | null }[] };
+type Match = { availability: LensMatchResult; family: { name: string; manufacturer: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] } };
+
+export function PosLensOrderForm({
+  branches,
+  customers,
+  prescriptions: initialPrescriptions,
+  lensFamilies,
+  frames,
+  canEditPrescriptions,
+  currencyCode,
+  onClose,
+}: {
+  branches: Branch[];
+  customers: Customer[];
+  prescriptions: Prescription[];
+  lensFamilies: LensFamily[];
+  frames: Frame[];
+  canEditPrescriptions: boolean;
+  currencyCode: string;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const [prescriptions, setPrescriptions] = useState(initialPrescriptions);
+  const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
+  const [customerId, setCustomerId] = useState("");
+  const [prescriptionId, setPrescriptionId] = useState("");
+  const [lensFamilyId, setLensFamilyId] = useState("");
+  const [minimumDiameter, setMinimumDiameter] = useState("");
+  const [frameProductId, setFrameProductId] = useState("");
+  const [frameVariantId, setFrameVariantId] = useState("");
+  const [match, setMatch] = useState<Match | null>(null);
+  const [manualPrescription, setManualPrescription] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [professionalReviewConfirmed, setProfessionalReviewConfirmed] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
+  const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
+  const customerPrescriptions = prescriptions.filter((prescription) => prescription.customerId === customerId);
+  const selectedFrame = frames.find((frame) => frame.id === frameProductId);
+  const selectedFamily = lensFamilies.find((family) => family.id === lensFamilyId);
+  const formatMoney = (value: string) => new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).format(Number(value));
+  const currentBranch = branches.find((branch) => branch.id === branchId);
+  const depositMethods = currentBranch?.paymentMethods.length ? currentBranch.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
+  const lensTotal = match ? match.availability.options.length
+    ? match.availability.options.reduce((total, option) => total + Number(option.unitPrice || match.family.retailPrice) * option.quantity, 0)
+    : Number(match.family.retailPrice) * 2
+    : 0;
+  const processingFee = match?.availability.fulfillment === "FINISHED_STOCK" ? 0 : Number(match?.family.processingFee ?? "0");
+  const frameTotal = selectedFrame ? Number(selectedFrame.variants.find((variant) => variant.id === frameVariantId)?.retailPrice ?? selectedFrame.retailPrice) : 0;
+
+  async function checkAvailability() {
+    setBusy(true);
+    setMessage("");
+    setMatch(null);
+    try {
+      const result = await checkLensAvailabilityAction({ branchId, prescriptionId, productId: lensFamilyId, minimumDiameter });
+      if (result.error) {
+        setFailed(true);
+        setMessage(result.error);
+      } else {
+        setFailed(false);
+        if ("availability" in result && result.availability) {
+          setMatch(result);
+          setProfessionalReviewConfirmed(false);
+        } else {
+          setFailed(true);
+          setMessage("Could not check lens availability.");
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePrescription() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const date = manualValues.date;
+      const od = { sph: manualValues.odSph, cyl: manualValues.odCyl, axis: manualValues.odAxis, add: manualValues.odAdd };
+      const os = { sph: manualValues.osSph, cyl: manualValues.osCyl, axis: manualValues.osAxis, add: manualValues.osAdd };
+      const result = await createCustomerPrescriptionAction({
+        customerId,
+        branchId,
+        date,
+        od,
+        os,
+        notes: "Entered from POS optical lens order.",
+      });
+      if (result.error || !result.prescriptionId) {
+        setFailed(true);
+        setMessage(result.error ?? "Could not save this prescription.");
+      } else {
+        const newPrescription = { id: result.prescriptionId, customerId, label: `Entered today · ${date}` };
+        setPrescriptions((current) => [...current, newPrescription]);
+        setPrescriptionId(newPrescription.id);
+        setManualPrescription(false);
+        setMatch(null);
+        setProfessionalReviewConfirmed(false);
+        setFailed(false);
+        setMessage(result.success ?? "Prescription saved.");
+        router.refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitOrder(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await createPrescriptionLensOrderAction({
+        idempotencyKey,
+        branchId,
+        customerId,
+        prescriptionId,
+        lensFamilyId,
+        frameProductId,
+        frameVariantId,
+        frameMeasurements: String(form.get("frameMeasurements") ?? ""),
+        fittingMeasurements: String(form.get("fittingMeasurements") ?? ""),
+        minimumDiameter,
+        professionalReviewConfirmed,
+        deposit: String(form.get("deposit") ?? "0"),
+        depositMethod,
+        notes: String(form.get("notes") ?? ""),
+      });
+      if (result.error) {
+        setFailed(true);
+        setMessage(result.error);
+      } else {
+        setFailed(false);
+        setMessage(result.success ?? "Optical order created.");
+        setIdempotencyKey(crypto.randomUUID());
+        router.refresh();
+        window.setTimeout(onClose, 600);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section className="modal-card pos-lens-order-modal" role="dialog" aria-modal="true" aria-labelledby="pos-lens-order-title">
+      <div className="modal-head"><div><span className="eyebrow">POINT OF SALE · OPTICAL ORDER</span><h2 id="pos-lens-order-title">Prescription lens order</h2><p>Select a reusable family; the customer prescription remains a separate versioned record.</p></div><button className="icon-button" type="button" aria-label="Close optical order" disabled={busy} onClick={onClose}><X size={16}/></button></div>
+      <form className="pos-lens-order-form" onSubmit={submitOrder}>
+        <div className="pos-lens-order-fields">
+          <label>Branch<SearchableSelect ariaLabel="Branch" required value={branchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { const nextBranch = branches.find((branch) => branch.id === value); setBranchId(value); setMatch(null); setProfessionalReviewConfirmed(false); setDepositMethod(nextBranch?.paymentMethods[0] ?? "CASH"); }}/></label>
+          <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search name, phone or customer number" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: `${customer.fullName} · ${customer.customerNumber}`, keywords: customer.phone }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
+          <label>Prescription<SearchableSelect ariaLabel="Prescription" required value={prescriptionId} placeholder="Select current prescription" options={customerPrescriptions.map((prescription) => ({ value: prescription.id, label: prescription.label }))} onChange={(value) => { setPrescriptionId(value); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
+          {canEditPrescriptions && <button type="button" className="text-button pos-lens-add-prescription" onClick={() => { setManualPrescription(!manualPrescription); setMatch(null); }}>{manualPrescription ? "Use a saved prescription" : "Enter a new prescription"}</button>}
+          {manualPrescription && canEditPrescriptions && <div className="pos-rx-entry">
+            <label>Prescription date<input type="date" value={manualValues.date} onChange={(event) => setManualValues((current) => ({ ...current, date: event.target.value }))} required/></label>
+            <p>Enter explicit CYL values, including 0 when there is no cylinder correction.</p>
+            <div className="pos-rx-grid">
+              <span>Right eye (OD)</span><input type="number" step="0.25" placeholder="SPH" required value={manualValues.odSph} onChange={(event) => setManualValues((current) => ({ ...current, odSph: event.target.value }))}/><input type="number" step="0.25" placeholder="CYL" required value={manualValues.odCyl} onChange={(event) => setManualValues((current) => ({ ...current, odCyl: event.target.value }))}/><input type="number" min="0" max="180" step="1" placeholder="AXIS" value={manualValues.odAxis} onChange={(event) => setManualValues((current) => ({ ...current, odAxis: event.target.value }))}/><input type="number" step="0.25" placeholder="ADD" value={manualValues.odAdd} onChange={(event) => setManualValues((current) => ({ ...current, odAdd: event.target.value }))}/>
+              <span>Left eye (OS)</span><input type="number" step="0.25" placeholder="SPH" required value={manualValues.osSph} onChange={(event) => setManualValues((current) => ({ ...current, osSph: event.target.value }))}/><input type="number" step="0.25" placeholder="CYL" required value={manualValues.osCyl} onChange={(event) => setManualValues((current) => ({ ...current, osCyl: event.target.value }))}/><input type="number" min="0" max="180" step="1" placeholder="AXIS" value={manualValues.osAxis} onChange={(event) => setManualValues((current) => ({ ...current, osAxis: event.target.value }))}/><input type="number" step="0.25" placeholder="ADD" value={manualValues.osAdd} onChange={(event) => setManualValues((current) => ({ ...current, osAdd: event.target.value }))}/>
+            </div>
+            <button type="button" className="secondary-button action-button" disabled={busy || !customerId || !branchId} onClick={savePrescription}><ClipboardList size={14}/>{busy ? "Saving..." : "Save prescription"}</button>
+          </div>}
+          <label>Lens family<SearchableSelect ariaLabel="Lens family" required placeholder="Select optical lens family" value={lensFamilyId} options={lensFamilies.map((family) => ({ value: family.id, label: `${family.name} · ${family.manufacturer ?? "Manufacturer not set"}`, keywords: family.sku }))} onChange={(value) => { setLensFamilyId(value); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
+          {selectedFamily && <div className="pos-lens-family-details"><strong>{selectedFamily.sku} · {selectedFamily.lensSourcingType?.replaceAll("_", " ")}</strong><span>Base lens price {formatMoney(selectedFamily.retailPrice)}</span>{selectedFamily.specifications.map((spec) => <span key={spec.key}>{spec.key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}: {spec.value}</span>)}</div>}
+          <label>Minimum lens diameter (mm)<input type="number" min="1" step="0.1" value={minimumDiameter} onChange={(event) => { setMinimumDiameter(event.target.value); setMatch(null); setProfessionalReviewConfirmed(false); }} required/><small>Enter the measured requirement. Unspecified stock diameter is not treated as a match.</small></label>
+          <label>Frame<SearchableSelect ariaLabel="Frame" placeholder="Customer-provided frame / no frame" value={frameProductId} options={[{ value: "", label: "Customer-provided frame / no frame" }, ...frames.map((frame) => ({ value: frame.id, label: `${frame.sku} · ${frame.name}` }))]} onChange={(value) => { setFrameProductId(value); setFrameVariantId(""); }}/></label>
+          {selectedFrame?.variants.length ? <label>Frame variant<SearchableSelect ariaLabel="Frame variant" required placeholder="Select frame variant" value={frameVariantId} options={selectedFrame.variants.map((variant) => ({ value: variant.id, label: variant.sku }))} onChange={setFrameVariantId}/></label> : null}
+          <label>Frame measurements<textarea name="frameMeasurements" maxLength={800} placeholder="A, B, DBL, temple and frame measurements"/></label>
+          <label>Fitting measurements<textarea name="fittingMeasurements" maxLength={800} placeholder="Fitting height and other measured values, if applicable"/></label>
+          <label>Deposit amount ({currencyCode})<input name="deposit" type="number" min="0" step="0.01" defaultValue="0"/></label>
+          <label>Deposit method<SearchableSelect ariaLabel="Deposit method" value={depositMethod} options={depositMethods.map((method) => ({ value: method, label: method.replaceAll("_", " ") }))} onChange={setDepositMethod}/></label>
+          <label className="span-two">Order notes<textarea name="notes" maxLength={1000}/></label>
+        </div>
+        <button type="button" className="secondary-button action-button" disabled={!branchId || !prescriptionId || !lensFamilyId || !minimumDiameter || busy} onClick={checkAvailability}><Search size={14}/>{busy ? "Checking..." : "Check right/left availability"}</button>
+        {match && <section className="pos-lens-match" aria-live="polite">
+          <div className="pos-lens-match-heading"><FlaskConical size={17}/><div><strong>{match.availability.status}</strong><span>{match.family.name} · {match.family.manufacturer ?? "Manufacturer not set"} · minimum diameter {minimumDiameter} mm</span></div></div>
+          <div className="pos-lens-eye-availability"><span>OD · {match.availability.rightAvailable} available</span><span>OS · {match.availability.leftAvailable} available</span></div>
+          {match.availability.fulfillment && <p>Fulfillment: {match.availability.fulfillment.replaceAll("_", " ").toLowerCase()}. {match.availability.expectedLeadTimeDays === null ? "No supplier lead time is configured; no delivery estimate is shown." : `Configured supplier lead time: ${match.availability.expectedLeadTimeDays} days.`}</p>}
+          {match.availability.options.map((option) => <span key={`${option.eye}-${option.variantId}`} className="pos-lens-option">{option.eye} · {option.sku} · {option.quantity} stock unit · {formatMoney(option.unitPrice)}</span>)}
+          <div className="pos-lens-total"><span>Lens pair {formatMoney(String(lensTotal))}</span>{processingFee > 0 && <span>Laboratory processing {formatMoney(String(processingFee))}</span>}{frameTotal > 0 && <span>Frame {formatMoney(String(frameTotal))}</span>}<strong>Order total {formatMoney(String(lensTotal + processingFee + frameTotal))}</strong></div>
+          <div className="pos-lens-review"><label><input type="checkbox" checked={professionalReviewConfirmed} onChange={(event) => setProfessionalReviewConfirmed(event.target.checked)}/><CheckCircle2 size={15}/>A qualified optical professional has verified this prescription and the selected lens family.</label></div>
+        </section>}
+        {message && <p className={failed ? "form-error" : "form-success"} role={failed ? "alert" : "status"}>{message}</p>}
+        <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary-button action-button" disabled={busy || !match?.availability.fulfillment || !professionalReviewConfirmed || manualPrescription}>{busy ? "Creating order..." : "Confirm order and reserve stock"}</button></div>
+      </form>
+    </section>
+  </div>;
+}

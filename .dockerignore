@@ -1,0 +1,10 @@
+.git
+.next
+node_modules
+coverage
+data
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+npm-debug.log*
