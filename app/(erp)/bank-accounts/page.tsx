@@ -35,6 +35,7 @@ export default async function BankAccountsPage() {
         branchId: account.branchId,
         branch: account.branch?.name ?? null,
         currencyCode: account.currencyCode,
+        openingBalance: account.openingBalance.toString(),
         isActive: account.isActive,
       }))}
       branches={branches}

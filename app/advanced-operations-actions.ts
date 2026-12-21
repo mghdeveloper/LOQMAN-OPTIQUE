@@ -1,10 +1,13 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
-import { InventoryCountStatus, Prisma, SupplierInvoiceStatus, SupplierLedgerEntryType } from "@prisma/client";
+import { CashMovementType, InventoryCountStatus, Prisma, SupplierInvoiceStatus, SupplierLedgerEntryType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth";
+import { createAccountingDraft } from "@/lib/accounting-drafts";
+import { calculateCashSessionBalance } from "@/lib/finance-metrics";
+import { findAccessibleActiveFinanceBranch } from "@/lib/finance-access";
 import { getPrisma } from "@/lib/prisma";
 
 const inventoryScope = (branchIds: string[], scopeAllBranches: boolean) => scopeAllBranches
@@ -321,6 +324,7 @@ export async function createSupplierInvoiceAction(input: {
   const parsed = invoiceSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the supplier invoice details." };
   const prisma = getPrisma();
+  let accountingWarning = "";
   try {
     const invoice = await prisma.$transaction(async (tx) => {
       const order = await tx.purchaseOrder.findFirst({
@@ -369,14 +373,53 @@ export async function createSupplierInvoiceAction(input: {
       for (const { orderItem, quantity } of lines) {
         await tx.purchaseOrderItem.update({ where: { id: orderItem.id }, data: { quantityInvoiced: { increment: quantity } } });
       }
+      const period = await tx.fiscalPeriod.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          startsAt: { lte: created.issuedAt },
+          endsAt: { gte: created.issuedAt },
+          status: "OPEN",
+        },
+        select: { id: true },
+      });
+      const accounts = await tx.account.findMany({
+        where: { organizationId: user.organizationId, code: { in: ["1200", "1110", "2000"] }, isActive: true },
+        select: { id: true, code: true },
+      });
+      const accountIds = new Map(accounts.map((account) => [account.code, account.id]));
+      const inventoryAccountId = accountIds.get("1200");
+      const inputTaxAccountId = accountIds.get("1110");
+      const payableAccountId = accountIds.get("2000");
+      if (!period || !inventoryAccountId || !inputTaxAccountId || !payableAccountId) {
+        accountingWarning = !period
+          ? " Accounting draft was not created: no open fiscal period covers the invoice date."
+          : " Accounting draft was not created: initialize the chart of accounts.";
+      } else {
+        await createAccountingDraft(tx, {
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          periodId: period.id,
+          createdById: user.id,
+          number: `SUP-INV-${created.id}`,
+          entryDate: created.issuedAt,
+          description: `Supplier invoice · ${created.supplierInvoiceNumber}`,
+          sourceType: "SUPPLIER_INVOICE",
+          sourceId: created.id,
+          lines: [
+            { accountId: inventoryAccountId, debit: created.subtotal, credit: new Prisma.Decimal(0), description: `Inventory · ${created.supplierInvoiceNumber}` },
+            ...(created.tax.greaterThan(0) ? [{ accountId: inputTaxAccountId, debit: created.tax, credit: new Prisma.Decimal(0), description: `Input tax · ${created.supplierInvoiceNumber}` }] : []),
+            { accountId: payableAccountId, debit: new Prisma.Decimal(0), credit: created.total, description: `Supplier payable · ${created.supplierInvoiceNumber}` },
+          ],
+        });
+      }
       await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "supplier.invoice_recorded", entity: "SupplierInvoice", entityId: created.id, branchId: order.branchId, metadata: { supplierInvoiceNumber: created.supplierInvoiceNumber, total: total.toFixed(2), purchaseOrderId: order.id } },
+        data: { organizationId: user.organizationId, actorId: user.id, action: "supplier.invoice_recorded", entity: "SupplierInvoice", entityId: created.id, branchId: order.branchId, metadata: { supplierInvoiceNumber: created.supplierInvoiceNumber, total: total.toFixed(2), purchaseOrderId: order.id, accountingWarning: accountingWarning || null } },
       });
       return created;
     }, { isolationLevel: "Serializable" });
     revalidatePath("/suppliers");
     revalidatePath("/purchasing");
-    return { success: `Supplier invoice ${invoice.supplierInvoiceNumber} recorded.` };
+    return { success: `Supplier invoice ${invoice.supplierInvoiceNumber} recorded.${accountingWarning}` };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "That supplier invoice number is already recorded." };
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Order quantities changed concurrently. Refresh and retry." };
@@ -393,6 +436,9 @@ export async function recordSupplierPaymentAction(input: {
   invoiceId: string;
   amount: string;
   method: string;
+  branchId: string;
+  bankAccountId: string;
+  exchangeRate: string;
   reference: string;
   paidAt: string;
 }) {
@@ -402,14 +448,20 @@ export async function recordSupplierPaymentAction(input: {
     invoiceId: z.union([z.uuid(), z.literal("")]),
     amount: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     method: z.enum(["BANK_TRANSFER", "CASH", "CARD", "CHEQUE"]),
+    branchId: z.uuid(),
+    bankAccountId: z.union([z.uuid(), z.literal("")]),
+    exchangeRate: z.string().regex(/^\d+(?:\.\d{1,8})?$/),
     reference: z.string().trim().max(100),
     paidAt: z.iso.date(),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review payment details." };
   const amount = new Prisma.Decimal(parsed.data.amount);
+  const exchangeRate = new Prisma.Decimal(parsed.data.exchangeRate);
   if (!amount.greaterThan(0)) return { error: "Payment amount must be greater than zero." };
+  if (!exchangeRate.greaterThan(0)) return { error: "Exchange rate must be greater than zero." };
   if (parsed.data.paidAt > new Date().toISOString().slice(0, 10)) return { error: "Payment date cannot be in the future." };
   const prisma = getPrisma();
+  let accountingWarning = "";
   try {
     await prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.findFirst({
@@ -417,7 +469,13 @@ export async function recordSupplierPaymentAction(input: {
         select: { id: true, balance: true, name: true, currencyCode: true },
       });
       if (!supplier) throw new Error("Supplier not found.");
-      if (!user.scopeAllBranches && !user.branchIds.length) throw new Error("Assign branch access before recording a supplier payment.");
+      const branch = await findAccessibleActiveFinanceBranch(tx, {
+        organizationId: user.organizationId,
+        branchId: parsed.data.branchId,
+        scopeAllBranches: user.scopeAllBranches,
+        branchIds: user.branchIds,
+      });
+      if (!branch) throw new Error("Choose an active branch in your access scope.");
       if (supplier.balance.lessThan(amount)) throw new Error("Payment cannot exceed the supplier's outstanding balance.");
       let invoice: { id: string; branchId: string; supplierId: string; supplierInvoiceNumber: string; total: Prisma.Decimal; paidAmount: Prisma.Decimal } | null = null;
       if (parsed.data.invoiceId) {
@@ -432,9 +490,48 @@ export async function recordSupplierPaymentAction(input: {
           select: { id: true, branchId: true, supplierId: true, supplierInvoiceNumber: true, total: true, paidAmount: true },
         });
         if (!invoice) throw new Error("Invoice not found for this supplier.");
+        if (invoice.branchId !== branch.id) throw new Error("Choose the branch assigned to the supplier invoice.");
         if (invoice.total.minus(invoice.paidAmount).lessThan(amount)) throw new Error("Payment exceeds the invoice's outstanding amount.");
       }
-      const paymentBranchId = invoice?.branchId ?? (user.scopeAllBranches ? null : user.branchIds[0]);
+      const organization = await tx.organization.findUniqueOrThrow({
+        where: { id: user.organizationId },
+        select: { baseCurrencyCode: true },
+      });
+      const isCash = parsed.data.method === "CASH";
+      if (isCash && (supplier.currencyCode !== organization.baseCurrencyCode || !exchangeRate.equals(1))) {
+        throw new Error("Cash supplier payments must use the organization's base currency at a 1:1 rate.");
+      }
+      if (supplier.currencyCode === organization.baseCurrencyCode && !exchangeRate.equals(1)) {
+        throw new Error("Base-currency supplier payments must use a 1:1 exchange rate.");
+      }
+      const bankAccount = isCash ? null : await tx.bankAccount.findFirst({
+        where: {
+          id: parsed.data.bankAccountId || undefined,
+          organizationId: user.organizationId,
+          currencyCode: supplier.currencyCode,
+          isActive: true,
+          OR: [{ branchId: branch.id }, { branchId: null }],
+        },
+        select: { id: true, currencyCode: true },
+      });
+      if (!isCash && !bankAccount) throw new Error("Select an active bank account in the supplier's currency and branch scope.");
+      if (isCash && parsed.data.bankAccountId) throw new Error("Cash payments cannot use a bank account.");
+      const paymentBranchId = branch.id;
+      const baseCurrencyAmount = amount.mul(exchangeRate).toDecimalPlaces(2);
+      let cashSession: { id: string; movements: { type: CashMovementType; amount: Prisma.Decimal }[] } | null = null;
+      if (isCash) {
+        cashSession = await tx.cashSession.findFirst({
+          where: { organizationId: user.organizationId, branchId: branch.id, status: "OPEN" },
+          include: { movements: { select: { type: true, amount: true } } },
+          orderBy: { openedAt: "desc" },
+        });
+        if (!cashSession) throw new Error("Open a cash register for this branch before recording a cash supplier payment.");
+        if (calculateCashSessionBalance(cashSession.movements).lessThan(amount)) {
+          throw new Error("Supplier payment exceeds the open cash register's available balance.");
+        }
+      } else if (!parsed.data.bankAccountId) {
+        throw new Error("Choose a bank account for this payment method.");
+      }
       const updated = await tx.supplier.updateMany({
         where: { id: supplier.id, organizationId: user.organizationId, balance: { gte: amount } },
         data: { balance: { decrement: amount } },
@@ -447,14 +544,43 @@ export async function recordSupplierPaymentAction(input: {
           invoiceId: invoice?.id ?? null,
           amount,
           currencyCode: supplier.currencyCode,
-          exchangeRate: new Prisma.Decimal(1),
-          baseCurrencyAmount: amount,
+          exchangeRate,
+          baseCurrencyAmount,
           method: parsed.data.method,
           reference: parsed.data.reference || null,
           paidAt: new Date(`${parsed.data.paidAt}T00:00:00.000Z`),
           actorId: user.id,
         },
       });
+      if (cashSession) {
+        await tx.cashMovement.create({
+          data: {
+            sessionId: cashSession.id,
+            actorId: user.id,
+            supplierPaymentId: payment.id,
+            type: CashMovementType.EXPENSE,
+            amount,
+            reference: parsed.data.reference || `SUP-PAY-${payment.id.slice(0, 8).toUpperCase()}`,
+            description: `Supplier payment · ${supplier.name}`,
+            createdAt: new Date(`${parsed.data.paidAt}T00:00:00.000Z`),
+          },
+        });
+      } else if (bankAccount) {
+        await tx.bankTransaction.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            bankAccountId: bankAccount.id,
+            actorId: user.id,
+            supplierPaymentId: payment.id,
+            type: "SUPPLIER_PAYMENT_OUT",
+            amount: amount.negated(),
+            reference: parsed.data.reference || `SUP-PAY-${payment.id.slice(0, 8).toUpperCase()}`,
+            description: `Supplier payment · ${supplier.name}`,
+            occurredAt: new Date(`${parsed.data.paidAt}T00:00:00.000Z`),
+          },
+        });
+      }
       if (invoice) {
         const paidAmount = invoice.paidAmount.plus(amount);
         await tx.supplierInvoice.update({
@@ -474,8 +600,50 @@ export async function recordSupplierPaymentAction(input: {
           createdAt: new Date(`${parsed.data.paidAt}T00:00:00.000Z`),
         },
       });
+      const paidAt = new Date(`${parsed.data.paidAt}T00:00:00.000Z`);
+      const period = await tx.fiscalPeriod.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          startsAt: { lte: paidAt },
+          endsAt: { gte: paidAt },
+          status: "OPEN",
+        },
+        select: { id: true },
+      });
+      const accounts = await tx.account.findMany({
+        where: {
+          organizationId: user.organizationId,
+          code: { in: ["2000", parsed.data.method === "CASH" ? "1000" : "1010"] },
+          isActive: true,
+        },
+        select: { id: true, code: true },
+      });
+      const accountIds = new Map(accounts.map((account) => [account.code, account.id]));
+      const paymentAccountId = accountIds.get(parsed.data.method === "CASH" ? "1000" : "1010");
+      const payableAccountId = accountIds.get("2000");
+      if (!period || !paymentAccountId || !payableAccountId) {
+        accountingWarning = !period
+          ? " Accounting draft was not created: no open fiscal period covers the payment date."
+          : " Accounting draft was not created: initialize the chart of accounts.";
+      } else {
+        await createAccountingDraft(tx, {
+          organizationId: user.organizationId,
+          branchId: paymentBranchId,
+          periodId: period.id,
+          createdById: user.id,
+          number: `SUP-PAY-${payment.id}`,
+          entryDate: paidAt,
+          description: `Supplier payment · ${supplier.name}${invoice ? ` · invoice ${invoice.supplierInvoiceNumber}` : ""}`,
+          sourceType: "SUPPLIER_PAYMENT",
+          sourceId: payment.id,
+          lines: [
+            { accountId: payableAccountId, debit: payment.baseCurrencyAmount, credit: new Prisma.Decimal(0), description: `Supplier payable · ${supplier.name}` },
+            { accountId: paymentAccountId, debit: new Prisma.Decimal(0), credit: payment.baseCurrencyAmount, description: `${parsed.data.method} payment · ${supplier.name}` },
+          ],
+        });
+      }
       await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "supplier.payment_recorded", entity: "SupplierPayment", entityId: payment.id, branchId: paymentBranchId, metadata: { supplierId: supplier.id, amount: amount.toFixed(2), invoiceId: invoice?.id ?? null, method: parsed.data.method } },
+        data: { organizationId: user.organizationId, actorId: user.id, action: "supplier.payment_recorded", entity: "SupplierPayment", entityId: payment.id, branchId: paymentBranchId, metadata: { supplierId: supplier.id, amount: amount.toFixed(2), invoiceId: invoice?.id ?? null, method: parsed.data.method, accountingWarning: accountingWarning || null } },
       });
     }, { isolationLevel: "Serializable" });
   } catch (error) {
@@ -483,13 +651,18 @@ export async function recordSupplierPaymentAction(input: {
     if (error instanceof Error && (
       error.message.startsWith("Supplier not found") || error.message.startsWith("Payment cannot") ||
       error.message.startsWith("Invoice not found") || error.message.startsWith("Payment exceeds") ||
-      error.message.startsWith("Supplier balance changed") || error.message.startsWith("Assign branch access")
+      error.message.startsWith("Supplier balance changed") || error.message.startsWith("Choose the branch") ||
+      error.message.startsWith("Choose an active branch") || error.message.startsWith("Cash supplier") ||
+      error.message.startsWith("Base-currency supplier") ||
+      error.message.startsWith("Select an active bank") || error.message.startsWith("Cash payments") ||
+      error.message.startsWith("Open a cash register") || error.message.startsWith("Supplier payment exceeds") ||
+      error.message.startsWith("Choose a bank account")
     )) return { error: error.message };
     throw error;
   }
   revalidatePath("/suppliers");
   revalidatePath("/finance");
-  return { success: `Payment of ${amount.toFixed(2)} MAD recorded.` };
+  return { success: `Supplier payment of ${amount.toFixed(2)} recorded.${accountingWarning}` };
 }
 
 export async function getSupplierStatementAction(input: { supplierId: string; beforeEntryId?: string }): Promise<{

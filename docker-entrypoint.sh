@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+if [[ "${RUN_FINANCE_CRON:-false}" == "true" ]]; then
+  exec node /app/scripts/finance-cron-trigger.mjs
+fi
+
 POSTGRES_DB="${POSTGRES_DB:-loqman_optique}"
 POSTGRES_USER="${POSTGRES_USER:-loqman_app}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 PGDATA="${PGDATA:-/var/lib/postgresql/data}"
 PRODUCT_IMAGE_STORAGE_DIR="${PRODUCT_IMAGE_STORAGE_DIR:-/app/data/product-images}"
+FINANCE_DOCUMENT_STORAGE_DIR="${FINANCE_DOCUMENT_STORAGE_DIR:-/app/data/finance-documents}"
 PORT="${PORT:-3000}"
 
 for identifier in "$POSTGRES_DB" "$POSTGRES_USER"; do
@@ -32,10 +37,11 @@ if [[ -z "$POSTGRES_BIN" ]]; then
 fi
 POSTGRES_BIN="${POSTGRES_BIN%/initdb}"
 
-mkdir -p "$PGDATA" "$PRODUCT_IMAGE_STORAGE_DIR"
+mkdir -p "$PGDATA" "$PRODUCT_IMAGE_STORAGE_DIR" "$FINANCE_DOCUMENT_STORAGE_DIR"
 chown postgres:postgres "$PGDATA"
 chmod 700 "$PGDATA"
 chown node:node "$PRODUCT_IMAGE_STORAGE_DIR"
+chown node:node "$FINANCE_DOCUMENT_STORAGE_DIR"
 install -d -o postgres -g postgres -m 2775 /var/run/postgresql
 
 initialize_database=false

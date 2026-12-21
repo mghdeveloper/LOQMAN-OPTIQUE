@@ -173,9 +173,16 @@ model Organization {
   insuranceRequests           InsuranceClaimRequest[]
   customerTimelineEvents      CustomerTimelineEvent[]
   financeEntries              FinanceEntry[]
+  financeDocuments            FinanceDocument[]
+  financeTransfers            FinanceTransfer[]
+  bankStatementLines          BankStatementLine[]
+  bankStatementImports        BankStatementImportBatch[]
+  recurringExpenses           RecurringExpense[]
+  financeAccountingRules      FinanceAccountingRule[]
   cashSessions                CashSession[]
   bankAccounts                BankAccount[]
   bankTransactions            BankTransaction[]
+  userNotifications           UserNotification[]
   customerCredits             CustomerCredit[]
   accounts                    Account[]
   fiscalPeriods               FiscalPeriod[]
@@ -257,9 +264,15 @@ model Branch {
   insuranceRequests       InsuranceClaimRequest[]
   customerTimelineEvents  CustomerTimelineEvent[]
   financeEntries          FinanceEntry[]
+  financeDocuments        FinanceDocument[]
+  financeTransfersOut     FinanceTransfer[]        @relation("FinanceTransferSourceBranch")
+  financeTransfersIn      FinanceTransfer[]        @relation("FinanceTransferDestinationBranch")
+  recurringExpenses       RecurringExpense[]
+  financeAccountingRules  FinanceAccountingRule[]
   cashSessions            CashSession[]
   bankAccounts            BankAccount[]
   bankTransactions        BankTransaction[]
+  notifications           UserNotification[]
   customerCredits         CustomerCredit[]
   journalEntries          JournalEntry[]
   attendances             Attendance[]
@@ -286,67 +299,80 @@ model Department {
 }
 
 model User {
-  id                          String                         @id @default(uuid()) @db.Uuid
-  organizationId              String                         @db.Uuid
-  email                       String                         @unique
-  passwordHash                String
-  fullName                    String
-  phone                       String?
-  status                      Status                         @default(ACTIVE)
-  onboardingStatus            UserOnboardingStatus           @default(ACTIVE)
-  emailVerifiedAt             DateTime?
-  activationTokenHash         String?                        @unique
-  activationExpiresAt         DateTime?
-  passwordResetTokenHash      String?                        @unique
-  passwordResetExpiresAt      DateTime?
-  createdAt                   DateTime                       @default(now())
-  updatedAt                   DateTime                       @updatedAt
-  organization                Organization                   @relation(fields: [organizationId], references: [id])
-  employee                    Employee?
-  sessions                    Session[]
-  roles                       UserRole[]
-  branches                    UserBranchAccess[]
-  permissionOverrides         UserPermission[]
-  auditLogs                   AuditLog[]
-  createdCustomers            Customer[]                     @relation("CustomerCreator")
-  createdProductCategories    ProductCategory[]
-  createdBrands               Brand[]
-  createdProductMasterData    ProductMasterData[]            @relation("ProductMasterDataCreator")
-  enteredPrescriptions        CustomerPrescription[]         @relation("PrescriptionCreator")
-  createdAppointments         Appointment[]                  @relation("AppointmentCreator")
-  createdOpticalOrders        OpticalOrder[]                 @relation("OpticalOrderCreator")
-  createdLabJobs              LabJob[]                       @relation("LabJobCreator")
-  createdReturns              CustomerReturn[]               @relation("ReturnCreator")
-  createdInsuranceRequests    InsuranceClaimRequest[]        @relation("InsuranceRequestCreator")
-  prescriptionRevisions       CustomerPrescriptionRevision[]
-  opticalOrderEvents          OpticalOrderEvent[]
-  opticalOrderPayments        OpticalOrderPayment[]
-  labJobEvents                LabJobEvent[]
-  lensReservations            LensReservation[]              @relation("LensReservationCreator")
-  orderStockReservations      OpticalOrderStockReservation[] @relation("OrderReservationCreator")
-  lensProcurements            LensProcurementRequirement[]   @relation("LensProcurementCreator")
-  lensProcurementQuotes       LensProcurementRequirement[]   @relation("LensProcurementQuoteSubmitter")
-  customerReturnReviews       CustomerReturn[]               @relation("ReturnReviewer")
-  customerTimelineEvents      CustomerTimelineEvent[]
-  financeEntriesRecorded      FinanceEntry[]                 @relation("FinanceEntryRecorder")
-  cashSessionsOpened          CashSession[]                  @relation("CashSessionOpener")
-  cashSessionsClosed          CashSession[]                  @relation("CashSessionCloser")
-  cashMovements               CashMovement[]
-  salePaymentsRecorded        SalePayment[]                  @relation("SalePaymentRecorder")
-  paymentReversals            PaymentReversal[]
-  creditNotes                 CreditNote[]
-  customerCreditsRecorded     CustomerCredit[]               @relation("CustomerCreditRecorder")
-  customerCreditAllocations   CustomerCreditAllocation[]
-  bankTransactionsRecorded    BankTransaction[]
-  journalEntriesCreated       JournalEntry[]                 @relation("JournalEntryCreator")
-  journalEntriesPosted        JournalEntry[]                 @relation("JournalEntryPoster")
-  leaveRequestsReviewed       LeaveRequest[]                 @relation("LeaveReviewer")
-  performanceReviewsCreated   PerformanceReview[]            @relation("PerformanceReviewer")
-  createdEmployeeShifts       EmployeeShift[]                @relation("EmployeeShiftCreator")
-  assignedSetupSteps          SetupStep[]                    @relation("SetupStepAssignee")
-  completedSetupSteps         SetupStep[]                    @relation("SetupStepCompleter")
-  reviewedSetupSteps          SetupStep[]                    @relation("SetupStepReviewer")
-  updatedBranchConfigurations BranchOperationalConfig[]      @relation("BranchConfigUpdater")
+  id                            String                         @id @default(uuid()) @db.Uuid
+  organizationId                String                         @db.Uuid
+  email                         String                         @unique
+  passwordHash                  String
+  fullName                      String
+  phone                         String?
+  status                        Status                         @default(ACTIVE)
+  onboardingStatus              UserOnboardingStatus           @default(ACTIVE)
+  emailVerifiedAt               DateTime?
+  activationTokenHash           String?                        @unique
+  activationExpiresAt           DateTime?
+  passwordResetTokenHash        String?                        @unique
+  passwordResetExpiresAt        DateTime?
+  createdAt                     DateTime                       @default(now())
+  updatedAt                     DateTime                       @updatedAt
+  organization                  Organization                   @relation(fields: [organizationId], references: [id])
+  employee                      Employee?
+  sessions                      Session[]
+  roles                         UserRole[]
+  branches                      UserBranchAccess[]
+  permissionOverrides           UserPermission[]
+  auditLogs                     AuditLog[]
+  createdCustomers              Customer[]                     @relation("CustomerCreator")
+  createdProductCategories      ProductCategory[]
+  createdBrands                 Brand[]
+  createdProductMasterData      ProductMasterData[]            @relation("ProductMasterDataCreator")
+  enteredPrescriptions          CustomerPrescription[]         @relation("PrescriptionCreator")
+  createdAppointments           Appointment[]                  @relation("AppointmentCreator")
+  createdOpticalOrders          OpticalOrder[]                 @relation("OpticalOrderCreator")
+  createdLabJobs                LabJob[]                       @relation("LabJobCreator")
+  createdReturns                CustomerReturn[]               @relation("ReturnCreator")
+  createdInsuranceRequests      InsuranceClaimRequest[]        @relation("InsuranceRequestCreator")
+  prescriptionRevisions         CustomerPrescriptionRevision[]
+  opticalOrderEvents            OpticalOrderEvent[]
+  opticalOrderPayments          OpticalOrderPayment[]
+  labJobEvents                  LabJobEvent[]
+  lensReservations              LensReservation[]              @relation("LensReservationCreator")
+  orderStockReservations        OpticalOrderStockReservation[] @relation("OrderReservationCreator")
+  lensProcurements              LensProcurementRequirement[]   @relation("LensProcurementCreator")
+  lensProcurementQuotes         LensProcurementRequirement[]   @relation("LensProcurementQuoteSubmitter")
+  customerReturnReviews         CustomerReturn[]               @relation("ReturnReviewer")
+  customerTimelineEvents        CustomerTimelineEvent[]
+  financeEntriesRecorded        FinanceEntry[]                 @relation("FinanceEntryRecorder")
+  financeEntriesApproved        FinanceEntry[]                 @relation("FinanceEntryApprover")
+  financeEntriesPaid            FinanceEntry[]                 @relation("FinanceEntryPayer")
+  financeEntriesCancelled       FinanceEntry[]                 @relation("FinanceEntryCanceller")
+  financeDocumentsUploaded      FinanceDocument[]
+  financeTransfersCreated       FinanceTransfer[]              @relation("FinanceTransferCreator")
+  financeTransfersApproved      FinanceTransfer[]              @relation("FinanceTransferApprover")
+  financeTransfersCompleted     FinanceTransfer[]              @relation("FinanceTransferCompleter")
+  bankStatementsImported        BankStatementLine[]            @relation("BankStatementImporter")
+  bankStatementsMatched         BankStatementLine[]            @relation("BankStatementMatcher")
+  bankStatementsImportedBatches BankStatementImportBatch[]     @relation("BankStatementBatchImporter")
+  recurringExpensesCreated      RecurringExpense[]             @relation("RecurringExpenseCreator")
+  financeAccountingRulesCreated FinanceAccountingRule[]        @relation("FinanceAccountingRuleCreator")
+  cashSessionsOpened            CashSession[]                  @relation("CashSessionOpener")
+  cashSessionsClosed            CashSession[]                  @relation("CashSessionCloser")
+  cashMovements                 CashMovement[]
+  salePaymentsRecorded          SalePayment[]                  @relation("SalePaymentRecorder")
+  paymentReversals              PaymentReversal[]
+  creditNotes                   CreditNote[]
+  customerCreditsRecorded       CustomerCredit[]               @relation("CustomerCreditRecorder")
+  customerCreditAllocations     CustomerCreditAllocation[]
+  bankTransactionsRecorded      BankTransaction[]
+  journalEntriesCreated         JournalEntry[]                 @relation("JournalEntryCreator")
+  journalEntriesPosted          JournalEntry[]                 @relation("JournalEntryPoster")
+  leaveRequestsReviewed         LeaveRequest[]                 @relation("LeaveReviewer")
+  performanceReviewsCreated     PerformanceReview[]            @relation("PerformanceReviewer")
+  createdEmployeeShifts         EmployeeShift[]                @relation("EmployeeShiftCreator")
+  assignedSetupSteps            SetupStep[]                    @relation("SetupStepAssignee")
+  completedSetupSteps           SetupStep[]                    @relation("SetupStepCompleter")
+  reviewedSetupSteps            SetupStep[]                    @relation("SetupStepReviewer")
+  updatedBranchConfigurations   BranchOperationalConfig[]      @relation("BranchConfigUpdater")
+  notifications                 UserNotification[]
 
   @@index([organizationId, status])
 }
@@ -1161,6 +1187,7 @@ model Sale {
 
   @@index([organizationId, createdAt])
   @@index([organizationId, dueAt])
+  @@index([organizationId, branchId, dueAt, status])
   @@index([branchId, createdAt])
 }
 
@@ -1185,21 +1212,26 @@ model SaleItem {
 }
 
 model BankAccount {
-  id              String            @id @default(uuid()) @db.Uuid
-  organizationId  String            @db.Uuid
-  branchId        String?           @db.Uuid
-  name            String
-  bankName        String?
-  accountLastFour String?
-  currencyCode    String            @default("MAD")
-  isActive        Boolean           @default(true)
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
-  organization    Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch          Branch?           @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  salePayments    SalePayment[]
-  transactions    BankTransaction[]
-  customerCredits CustomerCredit[]
+  id                   String                     @id @default(uuid()) @db.Uuid
+  organizationId       String                     @db.Uuid
+  branchId             String?                    @db.Uuid
+  name                 String
+  bankName             String?
+  accountLastFour      String?
+  currencyCode         String                     @default("MAD")
+  openingBalance       Decimal                    @default(0) @db.Decimal(14, 2)
+  isActive             Boolean                    @default(true)
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+  organization         Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch               Branch?                    @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  salePayments         SalePayment[]
+  transactions         BankTransaction[]
+  customerCredits      CustomerCredit[]
+  sourceTransfers      FinanceTransfer[]          @relation("FinanceTransferSourceBank")
+  destinationTransfers FinanceTransfer[]          @relation("FinanceTransferDestinationBank")
+  statementLines       BankStatementLine[]
+  statementImports     BankStatementImportBatch[]
 
   @@unique([organizationId, branchId, name])
   @@index([organizationId, isActive])
@@ -1207,29 +1239,38 @@ model BankAccount {
 }
 
 model BankTransaction {
-  id               String          @id @default(uuid()) @db.Uuid
-  organizationId   String          @db.Uuid
-  branchId         String          @db.Uuid
-  bankAccountId    String          @db.Uuid
-  actorId          String          @db.Uuid
-  salePaymentId    String?         @unique @db.Uuid
-  customerCreditId String?         @unique @db.Uuid
-  type             String
-  amount           Decimal         @db.Decimal(14, 2)
-  reference        String?
-  description      String
-  occurredAt       DateTime        @default(now())
-  createdAt        DateTime        @default(now())
-  organization     Organization    @relation(fields: [organizationId], references: [id])
-  branch           Branch          @relation(fields: [branchId], references: [id])
-  bankAccount      BankAccount     @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
-  actor            User            @relation(fields: [actorId], references: [id])
-  salePayment      SalePayment?    @relation(fields: [salePaymentId], references: [id], onDelete: Restrict)
-  customerCredit   CustomerCredit? @relation(fields: [customerCreditId], references: [id], onDelete: Restrict)
+  id                String             @id @default(uuid()) @db.Uuid
+  organizationId    String             @db.Uuid
+  branchId          String             @db.Uuid
+  bankAccountId     String             @db.Uuid
+  actorId           String             @db.Uuid
+  salePaymentId     String?            @unique @db.Uuid
+  customerCreditId  String?            @unique @db.Uuid
+  financeEntryId    String?            @unique @db.Uuid
+  supplierPaymentId String?            @unique @db.Uuid
+  financeTransferId String?            @db.Uuid
+  type              String
+  amount            Decimal            @db.Decimal(14, 2)
+  reference         String?
+  description       String
+  occurredAt        DateTime           @default(now())
+  createdAt         DateTime           @default(now())
+  organization      Organization       @relation(fields: [organizationId], references: [id])
+  branch            Branch             @relation(fields: [branchId], references: [id])
+  bankAccount       BankAccount        @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  actor             User               @relation(fields: [actorId], references: [id])
+  salePayment       SalePayment?       @relation(fields: [salePaymentId], references: [id], onDelete: Restrict)
+  customerCredit    CustomerCredit?    @relation(fields: [customerCreditId], references: [id], onDelete: Restrict)
+  financeEntry      FinanceEntry?      @relation(fields: [financeEntryId], references: [id], onDelete: Restrict)
+  supplierPayment   SupplierPayment?   @relation(fields: [supplierPaymentId], references: [id], onDelete: Restrict)
+  financeTransfer   FinanceTransfer?   @relation(fields: [financeTransferId], references: [id], onDelete: Restrict)
+  statementLine     BankStatementLine?
 
   @@index([organizationId, occurredAt])
+  @@index([organizationId, branchId, bankAccountId])
   @@index([bankAccountId, occurredAt])
   @@index([branchId, occurredAt])
+  @@index([financeTransferId])
 }
 
 model PaymentReversal {
@@ -1589,6 +1630,7 @@ model SupplierInvoice {
 
   @@unique([supplierId, supplierInvoiceNumber])
   @@index([organizationId, status, dueAt])
+  @@index([organizationId, branchId, dueAt, status])
   @@index([branchId, issuedAt])
 }
 
@@ -1619,6 +1661,8 @@ model SupplierPayment {
   reference          String?
   paidAt             DateTime
   actorId            String?          @db.Uuid
+  cashMovement       CashMovement?
+  bankTransaction    BankTransaction?
   createdAt          DateTime         @default(now())
   organization       Organization     @relation(fields: [organizationId], references: [id])
   supplier           Supplier         @relation(fields: [supplierId], references: [id])
@@ -1880,8 +1924,42 @@ enum FinanceEntryType {
   EXPENSE
 }
 
+enum FinanceEntryStatus {
+  PENDING_APPROVAL
+  APPROVED
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+enum FinanceEndpointType {
+  CASH_REGISTER
+  BANK_ACCOUNT
+}
+
+enum FinanceTransferStatus {
+  PENDING_APPROVAL
+  APPROVED
+  COMPLETED
+  REJECTED
+}
+
+enum BankStatementLineStatus {
+  UNMATCHED
+  MATCHED
+  IGNORED
+}
+
+enum RecurringExpenseInterval {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
 enum CashSessionStatus {
   OPEN
+  PENDING_APPROVAL
   CLOSED
 }
 
@@ -1922,26 +2000,224 @@ enum LeaveRequestStatus {
 }
 
 model FinanceEntry {
-  id             String           @id @default(uuid()) @db.Uuid
-  organizationId String           @db.Uuid
-  branchId       String           @db.Uuid
-  recordedById   String           @db.Uuid
-  type           FinanceEntryType
-  category       String
-  description    String
-  amount         Decimal          @db.Decimal(14, 2)
-  method         String
-  reference      String?
-  sourceType     String?
-  sourceId       String?
-  incurredAt     DateTime
-  createdAt      DateTime         @default(now())
-  organization   Organization     @relation(fields: [organizationId], references: [id])
-  branch         Branch           @relation(fields: [branchId], references: [id])
-  recordedBy     User             @relation("FinanceEntryRecorder", fields: [recordedById], references: [id])
+  id                  String                      @id @default(uuid()) @db.Uuid
+  organizationId      String                      @db.Uuid
+  branchId            String                      @db.Uuid
+  recordedById        String                      @db.Uuid
+  type                FinanceEntryType
+  category            String
+  description         String
+  amount              Decimal                     @db.Decimal(14, 2)
+  method              String
+  reference           String?
+  sourceType          String?
+  sourceId            String?
+  status              FinanceEntryStatus          @default(APPROVED)
+  approvedById        String?                     @db.Uuid
+  approvedAt          DateTime?
+  paidById            String?                     @db.Uuid
+  paidAt              DateTime?
+  cancelledById       String?                     @db.Uuid
+  cancelledAt         DateTime?
+  cancellationReason  String?
+  incurredAt          DateTime
+  createdAt           DateTime                    @default(now())
+  organization        Organization                @relation(fields: [organizationId], references: [id])
+  branch              Branch                      @relation(fields: [branchId], references: [id])
+  recordedBy          User                        @relation("FinanceEntryRecorder", fields: [recordedById], references: [id])
+  approvedBy          User?                       @relation("FinanceEntryApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  paidBy              User?                       @relation("FinanceEntryPayer", fields: [paidById], references: [id], onDelete: SetNull)
+  cancelledBy         User?                       @relation("FinanceEntryCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
+  attachments         FinanceDocument[]
+  bankTransaction     BankTransaction?
+  cashMovement        CashMovement?
+  recurringOccurrence RecurringExpenseOccurrence?
 
   @@index([organizationId, type, incurredAt])
+  @@index([organizationId, status, incurredAt])
   @@index([branchId, incurredAt])
+}
+
+model FinanceDocument {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  branchId       String       @db.Uuid
+  financeEntryId String       @db.Uuid
+  uploadedById   String       @db.Uuid
+  storageKey     String       @unique
+  originalName   String
+  mediaType      String
+  byteSize       Int
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch         Branch       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  financeEntry   FinanceEntry @relation(fields: [financeEntryId], references: [id], onDelete: Cascade)
+  uploadedBy     User         @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, branchId, createdAt])
+  @@index([financeEntryId, createdAt])
+}
+
+model FinanceTransfer {
+  id                       String                @id @default(uuid()) @db.Uuid
+  organizationId           String                @db.Uuid
+  sourceBranchId           String                @db.Uuid
+  destinationBranchId      String                @db.Uuid
+  sourceType               FinanceEndpointType
+  destinationType          FinanceEndpointType
+  sourceCashSessionId      String?               @db.Uuid
+  sourceBankAccountId      String?               @db.Uuid
+  destinationCashSessionId String?               @db.Uuid
+  destinationBankAccountId String?               @db.Uuid
+  amount                   Decimal               @db.Decimal(14, 2)
+  currencyCode             String
+  reference                String?
+  description              String
+  status                   FinanceTransferStatus @default(PENDING_APPROVAL)
+  requestedById            String                @db.Uuid
+  approvedById             String?               @db.Uuid
+  completedById            String?               @db.Uuid
+  occurredAt               DateTime
+  approvedAt               DateTime?
+  completedAt              DateTime?
+  createdAt                DateTime              @default(now())
+  organization             Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sourceBranch             Branch                @relation("FinanceTransferSourceBranch", fields: [sourceBranchId], references: [id], onDelete: Restrict)
+  destinationBranch        Branch                @relation("FinanceTransferDestinationBranch", fields: [destinationBranchId], references: [id], onDelete: Restrict)
+  sourceCashSession        CashSession?          @relation("FinanceTransferSourceCash", fields: [sourceCashSessionId], references: [id], onDelete: Restrict)
+  destinationCashSession   CashSession?          @relation("FinanceTransferDestinationCash", fields: [destinationCashSessionId], references: [id], onDelete: Restrict)
+  sourceBankAccount        BankAccount?          @relation("FinanceTransferSourceBank", fields: [sourceBankAccountId], references: [id], onDelete: Restrict)
+  destinationBankAccount   BankAccount?          @relation("FinanceTransferDestinationBank", fields: [destinationBankAccountId], references: [id], onDelete: Restrict)
+  requestedBy              User                  @relation("FinanceTransferCreator", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy               User?                 @relation("FinanceTransferApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  completedBy              User?                 @relation("FinanceTransferCompleter", fields: [completedById], references: [id], onDelete: SetNull)
+  bankTransactions         BankTransaction[]
+  cashMovements            CashMovement[]
+
+  @@index([organizationId, status, occurredAt])
+  @@index([sourceBranchId, occurredAt])
+  @@index([destinationBranchId, occurredAt])
+}
+
+model BankStatementLine {
+  id                   String                    @id @default(uuid()) @db.Uuid
+  organizationId       String                    @db.Uuid
+  bankAccountId        String                    @db.Uuid
+  importBatchId        String?                   @db.Uuid
+  lineNumber           Int?
+  importedById         String                    @db.Uuid
+  matchedById          String?                   @db.Uuid
+  matchedTransactionId String?                   @unique @db.Uuid
+  occurredAt           DateTime
+  amount               Decimal                   @db.Decimal(14, 2)
+  reference            String?
+  description          String
+  status               BankStatementLineStatus   @default(UNMATCHED)
+  matchedAt            DateTime?
+  createdAt            DateTime                  @default(now())
+  organization         Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  bankAccount          BankAccount               @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  importBatch          BankStatementImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  importedBy           User                      @relation("BankStatementImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  matchedBy            User?                     @relation("BankStatementMatcher", fields: [matchedById], references: [id], onDelete: SetNull)
+  matchedTransaction   BankTransaction?          @relation(fields: [matchedTransactionId], references: [id], onDelete: Restrict)
+
+  @@unique([importBatchId, lineNumber])
+  @@index([organizationId, bankAccountId, status, occurredAt])
+}
+
+model BankStatementImportBatch {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  bankAccountId  String              @db.Uuid
+  importedById   String              @db.Uuid
+  fileName       String
+  fileHash       String
+  rowCount       Int
+  importedCount  Int
+  createdAt      DateTime            @default(now())
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  bankAccount    BankAccount         @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  importedBy     User                @relation("BankStatementBatchImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  lines          BankStatementLine[]
+
+  @@unique([bankAccountId, fileHash])
+  @@index([organizationId, createdAt])
+}
+
+model UserNotification {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  branchId       String?      @db.Uuid
+  type           String
+  title          String
+  message        String
+  href           String
+  sourceId       String
+  createdAt      DateTime     @default(now())
+  readAt         DateTime?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch         Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, type, sourceId])
+  @@index([organizationId, userId, readAt, createdAt])
+}
+
+model RecurringExpense {
+  id             String                       @id @default(uuid()) @db.Uuid
+  organizationId String                       @db.Uuid
+  branchId       String                       @db.Uuid
+  createdById    String                       @db.Uuid
+  title          String
+  category       String
+  description    String
+  amount         Decimal                      @db.Decimal(14, 2)
+  method         String
+  interval       RecurringExpenseInterval
+  nextDueAt      DateTime                     @db.Date
+  isActive       Boolean                      @default(true)
+  createdAt      DateTime                     @default(now())
+  organization   Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch         Branch                       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy      User                         @relation("RecurringExpenseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  occurrences    RecurringExpenseOccurrence[]
+
+  @@index([organizationId, branchId, isActive, nextDueAt])
+}
+
+model RecurringExpenseOccurrence {
+  id             String           @id @default(uuid()) @db.Uuid
+  scheduleId     String           @db.Uuid
+  financeEntryId String           @unique @db.Uuid
+  occurrenceDate DateTime         @db.Date
+  createdAt      DateTime         @default(now())
+  schedule       RecurringExpense @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  financeEntry   FinanceEntry     @relation(fields: [financeEntryId], references: [id], onDelete: Restrict)
+
+  @@unique([scheduleId, occurrenceDate])
+}
+
+model FinanceAccountingRule {
+  id              String           @id @default(uuid()) @db.Uuid
+  organizationId  String           @db.Uuid
+  branchId        String?          @db.Uuid
+  createdById     String           @db.Uuid
+  entryType       FinanceEntryType
+  category        String
+  debitAccountId  String           @db.Uuid
+  creditAccountId String           @db.Uuid
+  isActive        Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch          Branch?          @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  createdBy       User             @relation("FinanceAccountingRuleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  debitAccount    Account          @relation("FinanceDebitAccount", fields: [debitAccountId], references: [id], onDelete: Restrict)
+  creditAccount   Account          @relation("FinanceCreditAccount", fields: [creditAccountId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, branchId, entryType, category, isActive])
 }
 
 model Budget {
@@ -2234,54 +2510,68 @@ model WarehouseLocationMovement {
 }
 
 model CashSession {
-  id              String            @id @default(uuid()) @db.Uuid
-  organizationId  String            @db.Uuid
-  branchId        String            @db.Uuid
-  openedById      String            @db.Uuid
-  closedById      String?           @db.Uuid
-  status          CashSessionStatus @default(OPEN)
-  openingBalance  Decimal           @db.Decimal(14, 2)
-  expectedBalance Decimal?          @db.Decimal(14, 2)
-  countedBalance  Decimal?          @db.Decimal(14, 2)
-  difference      Decimal?          @db.Decimal(14, 2)
-  notes           String?
-  openedAt        DateTime          @default(now())
-  closedAt        DateTime?
-  organization    Organization      @relation(fields: [organizationId], references: [id])
-  branch          Branch            @relation(fields: [branchId], references: [id])
-  openedBy        User              @relation("CashSessionOpener", fields: [openedById], references: [id])
-  closedBy        User?             @relation("CashSessionCloser", fields: [closedById], references: [id])
-  movements       CashMovement[]
+  id                   String            @id @default(uuid()) @db.Uuid
+  organizationId       String            @db.Uuid
+  branchId             String            @db.Uuid
+  openedById           String            @db.Uuid
+  closedById           String?           @db.Uuid
+  registerName         String            @default("Main")
+  status               CashSessionStatus @default(OPEN)
+  openingBalance       Decimal           @db.Decimal(14, 2)
+  expectedBalance      Decimal?          @db.Decimal(14, 2)
+  countedBalance       Decimal?          @db.Decimal(14, 2)
+  difference           Decimal?          @db.Decimal(14, 2)
+  notes                String?
+  openedAt             DateTime          @default(now())
+  closedAt             DateTime?
+  organization         Organization      @relation(fields: [organizationId], references: [id])
+  branch               Branch            @relation(fields: [branchId], references: [id])
+  openedBy             User              @relation("CashSessionOpener", fields: [openedById], references: [id])
+  closedBy             User?             @relation("CashSessionCloser", fields: [closedById], references: [id])
+  movements            CashMovement[]
+  sourceTransfers      FinanceTransfer[] @relation("FinanceTransferSourceCash")
+  destinationTransfers FinanceTransfer[] @relation("FinanceTransferDestinationCash")
 
   @@index([organizationId, status, openedAt])
   @@index([branchId, status, openedAt])
+  @@index([branchId, registerName, status])
 }
 
 model CashMovement {
-  id          String           @id @default(uuid()) @db.Uuid
-  sessionId   String           @db.Uuid
-  actorId     String           @db.Uuid
-  type        CashMovementType
-  amount      Decimal          @db.Decimal(14, 2)
-  reference   String?
-  description String?
-  createdAt   DateTime         @default(now())
-  session     CashSession      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
-  actor       User             @relation(fields: [actorId], references: [id])
+  id                String           @id @default(uuid()) @db.Uuid
+  sessionId         String           @db.Uuid
+  actorId           String           @db.Uuid
+  financeEntryId    String?          @unique @db.Uuid
+  type              CashMovementType
+  amount            Decimal          @db.Decimal(14, 2)
+  reference         String?
+  description       String?
+  createdAt         DateTime         @default(now())
+  session           CashSession      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  actor             User             @relation(fields: [actorId], references: [id])
+  financeEntry      FinanceEntry?    @relation(fields: [financeEntryId], references: [id], onDelete: Restrict)
+  financeTransferId String?          @db.Uuid
+  financeTransfer   FinanceTransfer? @relation(fields: [financeTransferId], references: [id], onDelete: Restrict)
+  supplierPaymentId String?          @unique @db.Uuid
+  supplierPayment   SupplierPayment? @relation(fields: [supplierPaymentId], references: [id], onDelete: Restrict)
 
   @@index([sessionId, createdAt])
+  @@index([createdAt, sessionId])
+  @@index([financeTransferId])
 }
 
 model Account {
-  id             String        @id @default(uuid()) @db.Uuid
-  organizationId String        @db.Uuid
-  code           String
-  name           String
-  type           AccountType
-  isActive       Boolean       @default(true)
-  createdAt      DateTime      @default(now())
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  journalLines   JournalLine[]
+  id                 String                  @id @default(uuid()) @db.Uuid
+  organizationId     String                  @db.Uuid
+  code               String
+  name               String
+  type               AccountType
+  isActive           Boolean                 @default(true)
+  createdAt          DateTime                @default(now())
+  organization       Organization            @relation(fields: [organizationId], references: [id])
+  journalLines       JournalLine[]
+  financeDebitRules  FinanceAccountingRule[] @relation("FinanceDebitAccount")
+  financeCreditRules FinanceAccountingRule[] @relation("FinanceCreditAccount")
 
   @@unique([organizationId, code])
   @@index([organizationId, type, isActive])

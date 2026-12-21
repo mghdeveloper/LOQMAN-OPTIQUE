@@ -21,6 +21,10 @@ services:
         value: /var/data/postgres
       - key: PRODUCT_IMAGE_STORAGE_DIR
         value: /var/data/product-images
+      - key: FINANCE_DOCUMENT_STORAGE_DIR
+        value: /var/data/finance-documents
+      - key: CRON_SECRET
+        sync: false
       - key: NEXT_PUBLIC_APP_URL
         sync: false
       - key: BOOTSTRAP_ADMIN_EMAIL
@@ -28,4 +32,17 @@ services:
       - key: BOOTSTRAP_ADMIN_NAME
         sync: false
       - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+  - type: cron
+    name: loqman-optique-finance-drafts
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    schedule: "0 6 * * *"
+    envVars:
+      - key: RUN_FINANCE_CRON
+        value: "true"
+      - key: FINANCE_CRON_URL
+        sync: false
+      - key: CRON_SECRET
         sync: false

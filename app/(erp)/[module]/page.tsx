@@ -20,6 +20,8 @@ import { OpticalOrderWorkspace } from "@/components/optical-order-workspace";
 import { AppointmentWorkspace } from "@/components/appointment-workspace";
 import { ReturnsWorkspace } from "@/components/returns-workspace";
 import { FinanceWorkspace } from "@/components/finance-workspace";
+import { calculateRecurringExpenseForecast } from "@/lib/finance-recurring";
+import { calculateLatestCashBalances, reconcileControlBalance } from "@/lib/accounting-reconciliation";
 import { AccountingWorkspace } from "@/components/accounting-workspace";
 import { HrWorkspace } from "@/components/hr-workspace";
 import { ManagementReportsWorkspace } from "@/components/management-reports-workspace";
@@ -32,6 +34,9 @@ import { OperationsWorkspace } from "@/components/operations-workspace";
 import { WarehouseLocationWorkspace } from "@/components/warehouse-location-workspace";
 import { LocalizedText } from "@/components/language-provider";
 import { InsuranceRequestsWorkspace } from "@/components/insurance-requests-workspace";
+import { NotificationCenter } from "@/components/notification-center";
+import { getFinanceDateRange } from "@/lib/finance-date-range";
+import { calculateCashSessionBalance, calculateMovementTotals, calculateOutstandingBalance, calculateSimplifiedOperatingResult } from "@/lib/finance-metrics";
 
 export const instant = false;
 
@@ -73,7 +78,10 @@ const money = (amount: unknown) => `${new Intl.NumberFormat("en", { minimumFract
 const productVariantLabel = (variant: { color: string | null; size: string | null; sph: Prisma.Decimal | null; cyl: Prisma.Decimal | null; axis: number | null; baseCurve: Prisma.Decimal | null; diameter: Prisma.Decimal | null }) =>
   [variant.color, variant.size, variant.sph ? `SPH ${variant.sph}` : "", variant.cyl ? `CYL ${variant.cyl}` : "", variant.axis ? `AXIS ${variant.axis}` : "", variant.baseCurve ? `BC ${variant.baseCurve}` : "", variant.diameter ? `DIA ${variant.diameter}` : ""].filter(Boolean).join(" ");
 
-export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
+export default async function ModulePage({ params, searchParams }: {
+  params: Promise<{ module: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const { module } = await params;
   const config = pages[module];
   if (!config) {
@@ -83,6 +91,8 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
 
   const user = module === "insurance"
     ? await requireAnyPermission(["view_insurance_requests", "manage_insurance_requests"])
+    : module === "notifications"
+      ? await requireAnyPermission(["view_notifications", "view_finances", "manage_payments"])
     : await requirePermission(config.permission);
   const prisma = getPrisma();
   let columns: string[] = [];
@@ -104,9 +114,29 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
   let reportsContent: React.ReactNode = null;
   let usersContent: React.ReactNode = null;
   let insuranceRequestsContent: React.ReactNode = null;
+  let notificationContent: React.ReactNode = null;
   let emptyMessage = `No ${config.title.toLocaleLowerCase()} records have been created yet.`;
 
-  if (module === "branches") {
+  if (module === "notifications") {
+    const notifications = await prisma.userNotification.findMany({
+      where: {
+        organizationId: user.organizationId,
+        userId: user.id,
+        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    });
+    notificationContent = <NotificationCenter notifications={notifications.map((notification) => ({
+      id: notification.id,
+      type: notification.type,
+      title: notification.title,
+      message: notification.message,
+      href: notification.href,
+      createdAt: notification.createdAt.toISOString(),
+      readAt: notification.readAt?.toISOString() ?? null,
+    }))}/>;
+  } else if (module === "branches") {
     const [data, inventory, monthlySales] = await Promise.all([
       prisma.branch.findMany({
       where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
@@ -568,7 +598,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
     />;
   } else if (module === "suppliers") {
     columns = ["Supplier", "Country", "Email", "Phone", "Balance", "Status"];
-    const [data, orderSummaries, invoices] = await Promise.all([
+    const [data, orderSummaries, invoices, paymentBranches, paymentBankAccounts, organization] = await Promise.all([
       prisma.supplier.findMany({ where: { organizationId: user.organizationId }, orderBy: { name: "asc" }, take: 500 }),
       prisma.purchaseOrder.groupBy({
         by: ["supplierId", "status"],
@@ -579,10 +609,21 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
       }),
       prisma.supplierInvoice.findMany({
         where: { organizationId: user.organizationId, status: { not: "VOID" }, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
-        select: { id: true, supplierId: true, supplierInvoiceNumber: true, total: true, paidAmount: true, status: true, dueAt: true },
+        select: { id: true, supplierId: true, branchId: true, supplierInvoiceNumber: true, total: true, paidAmount: true, status: true, dueAt: true },
         orderBy: { issuedAt: "desc" },
         take: 500,
       }),
+      prisma.branch.findMany({
+        where: { organizationId: user.organizationId, status: "ACTIVE", ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.bankAccount.findMany({
+        where: { organizationId: user.organizationId, isActive: true, ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}) },
+        select: { id: true, branchId: true, name: true, currencyCode: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.organization.findUniqueOrThrow({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
     ]);
     rows = data.map((record) => [record.name, record.countryCode, record.email ?? "—", record.phone ?? "—", money(record.balance), record.status]);
     const summaryBySupplier = new Map<string, { total: number; orders: number; openOrders: number; lastPurchase: Date | null }>();
@@ -594,9 +635,10 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
       if (summary._max.createdAt && (!current.lastPurchase || summary._max.createdAt > current.lastPurchase)) current.lastPurchase = summary._max.createdAt;
       summaryBySupplier.set(summary.supplierId, current);
     }
-    supplierDirectory = <SupplierDirectory invoices={invoices.map((invoice) => ({
+    supplierDirectory = <SupplierDirectory branches={paymentBranches} bankAccounts={paymentBankAccounts} baseCurrencyCode={organization.baseCurrencyCode} invoices={invoices.map((invoice) => ({
       id: invoice.id,
       supplierId: invoice.supplierId,
+      branchId: invoice.branchId,
       number: invoice.supplierInvoiceNumber,
       total: invoice.total.toString(),
       paidAmount: invoice.paidAmount.toString(),
@@ -1297,76 +1339,427 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
       }))}
     />;
   } else if (module === "finance" || module === "accounting") {
-    const branchFilter = user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
     if (module === "finance") {
-      const monthStart = new Date();
-      monthStart.setDate(1);
-      monthStart.setHours(0, 0, 0, 0);
-      const [branches, entries, legacyExpenses, cashSessions, sales, purchases, supplierInvoices, customerPayments, expenseSums, receivablesSales] = await Promise.all([
-        prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-        prisma.financeEntry.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, recordedBy: { select: { fullName: true } } }, orderBy: { incurredAt: "desc" }, take: 250 }),
-        prisma.expense.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" } }, orderBy: { incurredAt: "desc" }, take: 250 }),
-        prisma.cashSession.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, openedBy: { select: { fullName: true } }, movements: { orderBy: { createdAt: "desc" } } }, orderBy: { openedAt: "desc" }, take: 100 }),
-        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, createdAt: { gte: monthStart } }, _sum: { total: true } }),
-        prisma.supplierInvoice.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, issuedAt: { gte: monthStart } }, _sum: { total: true } }),
-        prisma.supplierInvoice.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { in: ["OPEN", "PARTIALLY_PAID"] } }, _sum: { total: true, paidAmount: true } }),
-        prisma.salePayment.aggregate({ where: { sale: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" } } }, _sum: { amount: true } }),
-        Promise.all([
-          prisma.financeEntry.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, type: "EXPENSE", incurredAt: { gte: monthStart } }, _sum: { amount: true } }),
-          prisma.expense.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, incurredAt: { gte: monthStart }, status: { not: "VOID" } }, _sum: { amount: true } }),
-          prisma.financeEntry.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, type: "INCOME", incurredAt: { gte: monthStart } }, _sum: { amount: true } }),
-        ]),
-        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" } }, _sum: { total: true } }),
+      const filters = await searchParams;
+      const branches = await prisma.branch.findMany({
+        where: { organizationId: user.organizationId, status: "ACTIVE", ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      });
+      const requestedBranchId = typeof filters.branchId === "string" ? filters.branchId : "";
+      const selectedBranchId = branches.some((branch) => branch.id === requestedBranchId) ? requestedBranchId : "";
+      const dateRange = getFinanceDateRange({
+        period: typeof filters.period === "string" ? filters.period : undefined,
+        dateFrom: typeof filters.dateFrom === "string" ? filters.dateFrom : undefined,
+        dateTo: typeof filters.dateTo === "string" ? filters.dateTo : undefined,
+      });
+      const organization = await prisma.organization.findUnique({
+        where: { id: user.organizationId },
+        select: { baseCurrencyCode: true },
+      });
+      if (!organization) throw new Error("Finance organization was not found.");
+      const dateFilter = dateRange.startAt && dateRange.endBefore ? { gte: dateRange.startAt, lt: dateRange.endBefore } : undefined;
+      const branchFilter = selectedBranchId
+        ? { branchId: selectedBranchId }
+        : user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
+      const accessibleBankAccountWhere = {
+        organizationId: user.organizationId,
+        ...(selectedBranchId
+          ? { OR: [{ branchId: null }, { branchId: selectedBranchId }] }
+          : !user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}),
+      };
+      const openSaleWhere = {
+        organizationId: user.organizationId,
+        ...branchFilter,
+        status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+        balanceAmount: { gt: 0 },
+      };
+      const openSupplierInvoiceWhere = {
+        organizationId: user.organizationId,
+        ...branchFilter,
+        status: { in: ["OPEN", "PARTIALLY_PAID"] as ["OPEN", "PARTIALLY_PAID"] },
+      };
+      const forecastThrough = new Date();
+      forecastThrough.setUTCHours(23, 59, 59, 999);
+      forecastThrough.setUTCDate(forecastThrough.getUTCDate() + 30);
+      const forecastSupplierInvoiceWhere = { ...openSupplierInvoiceWhere, dueAt: { lte: forecastThrough } };
+      const [entries, legacyExpenses, cashSessions, sales, salesCogs, purchases, bankAccounts, bankBalanceRows,
+        bankFlowRows, cashFlowRows, operatingExpenseEntries, legacyExpenseTotal, otherIncomeEntries,
+        receivableSummary, receivableRows, payableSummary, supplierPaymentBaseTotal, payableRows,
+        financeTransfers, statementLines, unmatchedBankTransactions, forecastReceivableSummary,
+        forecastPayableSummary, forecastSupplierPaymentTotal, recurringExpenses, paidFinanceEntryCount,
+        financeJournalCount, financeJournalDraftCount] = await Promise.all([
+        prisma.financeEntry.findMany({ where: { organizationId: user.organizationId, ...branchFilter, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, include: { branch: { select: { name: true } }, recordedBy: { select: { fullName: true } }, attachments: { select: { id: true, originalName: true } } }, orderBy: { incurredAt: "desc" }, take: 250 }),
+        prisma.expense.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, orderBy: { incurredAt: "desc" }, take: 250 }),
+        prisma.cashSession.findMany({ where: { organizationId: user.organizationId, ...branchFilter, OR: [{ status: { in: ["OPEN", "PENDING_APPROVAL"] } }, ...(dateFilter ? [{ openedAt: dateFilter }] : [])] }, include: { branch: { select: { name: true } }, openedBy: { select: { fullName: true } }, movements: { orderBy: { createdAt: "asc" } } }, orderBy: { openedAt: "desc" }, take: 100 }),
+        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { total: true } }),
+        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { costAmount: true } }),
+        prisma.supplierInvoice.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { issuedAt: dateFilter } : {}) }, _sum: { baseCurrencyTotal: true } }),
+        prisma.bankAccount.findMany({ where: accessibleBankAccountWhere, include: { branch: { select: { name: true } } }, orderBy: [{ branchId: "asc" }, { name: "asc" }] }),
+        prisma.bankTransaction.groupBy({ by: ["bankAccountId"], where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) }, _sum: { amount: true } }),
+        prisma.bankTransaction.findMany({ where: { organizationId: user.organizationId, ...branchFilter, bankAccount: { currencyCode: organization.baseCurrencyCode }, type: { notIn: ["INTERNAL_TRANSFER_IN", "INTERNAL_TRANSFER_OUT"] }, ...(dateFilter ? { occurredAt: dateFilter } : {}) }, select: { amount: true } }),
+        prisma.cashMovement.findMany({ where: { session: { organizationId: user.organizationId, ...branchFilter }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, select: { type: true, amount: true } }),
+        prisma.financeEntry.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, type: "EXPENSE", status: { in: ["APPROVED", "PAID"] }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, _sum: { amount: true } }),
+        prisma.expense.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, _sum: { amount: true } }),
+        prisma.financeEntry.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, type: "INCOME", status: { in: ["APPROVED", "PAID"] }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, _sum: { amount: true } }),
+        prisma.sale.aggregate({ where: openSaleWhere, _sum: { balanceAmount: true } }),
+        prisma.sale.findMany({ where: openSaleWhere, include: { customer: { select: { fullName: true } }, branch: { select: { name: true } } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 300 }),
+        prisma.supplierInvoice.aggregate({ where: openSupplierInvoiceWhere, _sum: { baseCurrencyTotal: true } }),
+        prisma.supplierPayment.aggregate({ where: { organizationId: user.organizationId, invoice: { organizationId: user.organizationId, ...branchFilter, status: { in: ["OPEN", "PARTIALLY_PAID"] } } }, _sum: { baseCurrencyAmount: true } }),
+        prisma.supplierInvoice.findMany({ where: openSupplierInvoiceWhere, include: { supplier: { select: { name: true } }, branch: { select: { name: true } }, payments: { select: { amount: true } } }, orderBy: [{ dueAt: "asc" }, { issuedAt: "asc" }], take: 300 }),
+        prisma.financeTransfer.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...(user.scopeAllBranches ? {} : { sourceBranchId: { in: user.branchIds }, destinationBranchId: { in: user.branchIds } }),
+            ...(selectedBranchId ? { OR: [{ sourceBranchId: selectedBranchId }, { destinationBranchId: selectedBranchId }] } : {}),
+          },
+          include: {
+            sourceBranch: { select: { name: true } },
+            destinationBranch: { select: { name: true } },
+            sourceCashSession: { select: { registerName: true } },
+            destinationCashSession: { select: { registerName: true } },
+            sourceBankAccount: { select: { name: true } },
+            destinationBankAccount: { select: { name: true } },
+            requestedBy: { select: { fullName: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 100,
+        }),
+        prisma.bankStatementLine.findMany({
+          where: {
+            organizationId: user.organizationId,
+            bankAccount: selectedBranchId
+              ? { ...accessibleBankAccountWhere, OR: [{ branchId: null }, { branchId: selectedBranchId }] }
+              : accessibleBankAccountWhere,
+          },
+          include: { bankAccount: { select: { name: true, currencyCode: true } } },
+          orderBy: { occurredAt: "desc" },
+          take: 500,
+        }),
+        prisma.bankTransaction.findMany({
+          where: {
+            organizationId: user.organizationId,
+            bankAccount: accessibleBankAccountWhere,
+            statementLine: null,
+            ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+          },
+          select: { id: true, bankAccountId: true, amount: true, occurredAt: true, reference: true, description: true },
+          orderBy: { occurredAt: "desc" },
+          take: 1000,
+        }),
+        prisma.sale.aggregate({ where: { ...openSaleWhere, dueAt: { lte: forecastThrough } }, _sum: { balanceAmount: true } }),
+        prisma.supplierInvoice.aggregate({ where: forecastSupplierInvoiceWhere, _sum: { baseCurrencyTotal: true } }),
+        prisma.supplierPayment.aggregate({
+          where: {
+            organizationId: user.organizationId,
+            invoice: { ...forecastSupplierInvoiceWhere },
+          },
+          _sum: { baseCurrencyAmount: true },
+        }),
+        prisma.recurringExpense.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...branchFilter,
+          },
+          include: { branch: { select: { name: true } } },
+          orderBy: [{ isActive: "desc" }, { nextDueAt: "asc" }],
+          take: 250,
+        }),
+        prisma.financeEntry.count({ where: { organizationId: user.organizationId, ...branchFilter, status: "PAID" } }),
+        prisma.journalEntry.count({ where: { organizationId: user.organizationId, ...branchFilter, sourceType: "FINANCE_ENTRY" } }),
+        prisma.journalEntry.count({ where: { organizationId: user.organizationId, ...branchFilter, sourceType: "FINANCE_ENTRY", status: "DRAFT" } }),
       ]);
-      const openCashSessions = cashSessions.filter((session) => session.status === "OPEN");
-      const cashBalance = openCashSessions.reduce((total, session) => total + session.movements.reduce((balance, movement) => {
-        if (["OPENING", "INCOME", "DEPOSIT"].includes(movement.type)) return balance + Number(movement.amount);
-        if (["EXPENSE", "WITHDRAWAL"].includes(movement.type)) return balance - Number(movement.amount);
-        return balance + Number(movement.amount);
-      }, 0), 0);
-      const revenue = Number(sales._sum.total ?? 0);
-      const expenseTotal = Number(expenseSums[0]._sum.amount ?? 0) + Number(expenseSums[1]._sum.amount ?? 0);
-      const incomeTotal = Number(expenseSums[2]._sum.amount ?? 0);
-      const payables = Math.max(0, Number(supplierInvoices._sum?.total ?? 0) - Number(supplierInvoices._sum?.paidAmount ?? 0));
-      const receivables = Math.max(0, Number(receivablesSales._sum.total ?? 0) - Number(customerPayments._sum.amount ?? 0));
+      const zero = new Prisma.Decimal(0);
+      const revenue = sales._sum.total ?? zero;
+      const costOfGoodsSold = salesCogs._sum.costAmount ?? zero;
+      const expenseTotal = (operatingExpenseEntries._sum.amount ?? zero).plus(legacyExpenseTotal._sum.amount ?? zero);
+      const incomeTotal = otherIncomeEntries._sum.amount ?? zero;
+      const payableBase = calculateOutstandingBalance(payableSummary._sum.baseCurrencyTotal ?? zero, supplierPaymentBaseTotal._sum.baseCurrencyAmount ?? zero);
+      const cashBalance = cashSessions.filter((session) => session.status === "OPEN").reduce((total, session) =>
+        total.plus(calculateCashSessionBalance(session.movements)), zero);
+      const bankTotalsByAccount = new Map(bankBalanceRows.map((row) => [row.bankAccountId, row._sum.amount ?? zero]));
+      const bankBalances = bankAccounts.map((account) => ({
+        id: account.id,
+        name: account.name,
+        bankName: account.bankName,
+        branchId: account.branchId,
+        branch: account.branch?.name ?? "Organization-wide",
+        currencyCode: account.currencyCode,
+        balance: account.openingBalance.plus(bankTotalsByAccount.get(account.id) ?? zero).toFixed(2),
+        isActive: account.isActive,
+      }));
+      const cashFlows = calculateMovementTotals([
+        ...cashFlowRows,
+        ...bankFlowRows.map(({ amount }) => ({ type: amount.greaterThanOrEqualTo(0) ? "INCOME" : "EXPENSE", amount: amount.abs() })),
+      ]);
+      const forecastInflows = forecastReceivableSummary._sum.balanceAmount ?? zero;
+      const forecastOutflows = calculateOutstandingBalance(
+        forecastPayableSummary._sum.baseCurrencyTotal ?? zero,
+        forecastSupplierPaymentTotal._sum.baseCurrencyAmount ?? zero,
+      );
+      const forecastRecurringExpenses = calculateRecurringExpenseForecast(
+        recurringExpenses,
+        new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())),
+        forecastThrough,
+      );
+      const forecastBankBalance = bankBalances
+        .filter((account) => account.currencyCode === organization.baseCurrencyCode && (!selectedBranchId || account.branchId === selectedBranchId))
+        .reduce((total, account) => total.plus(account.balance), zero);
       const branchNames = new Map(branches.map((branch) => [branch.id, branch.name]));
+      const receivables = receivableRows.map((invoice) => ({
+        id: invoice.id,
+        number: invoice.number,
+        customer: invoice.customer?.fullName ?? "Walk-in customer",
+        branch: invoice.branch.name,
+        total: invoice.total.toFixed(2),
+        balance: invoice.balanceAmount.toFixed(2),
+        dueAt: invoice.dueAt?.toISOString() ?? null,
+      }));
+      const payables = payableRows.map((invoice) => {
+        const paid = invoice.payments.reduce((total, payment) => total.plus(payment.amount), zero);
+        return {
+          id: invoice.id,
+          number: invoice.supplierInvoiceNumber,
+          supplier: invoice.supplier.name,
+          branch: invoice.branch.name,
+          currencyCode: invoice.currencyCode,
+          total: invoice.total.toFixed(2),
+          paid: paid.toFixed(2),
+          balance: calculateOutstandingBalance(invoice.total, paid).toFixed(2),
+          dueAt: invoice.dueAt?.toISOString() ?? null,
+        };
+      });
+      const reconciliationLines = statementLines.map((line) => ({
+        id: line.id,
+        account: line.bankAccount.name,
+        currencyCode: line.bankAccount.currencyCode,
+        status: line.status,
+        occurredAt: line.occurredAt.toISOString(),
+        amount: line.amount.toFixed(2),
+        reference: line.reference,
+        description: line.description,
+        candidates: unmatchedBankTransactions.filter((transaction) =>
+          transaction.bankAccountId === line.bankAccountId
+          && transaction.amount.equals(line.amount)
+          && transaction.occurredAt.toISOString().slice(0, 10) === line.occurredAt.toISOString().slice(0, 10),
+        ).map((transaction) => ({
+          id: transaction.id,
+          label: `${transaction.occurredAt.toISOString().slice(0, 10)} · ${transaction.amount.toFixed(2)} · ${transaction.reference ?? transaction.description}`,
+        })),
+      }));
       financeContent = <FinanceWorkspace
         branches={branches}
-        entries={[...entries.map((entry) => ({ id: entry.id, type: entry.type, category: entry.category, description: entry.description, amount: entry.amount.toString(), method: entry.method, reference: entry.reference, incurredAt: entry.incurredAt.toISOString(), branch: entry.branch.name, recorder: entry.recordedBy.fullName })), ...legacyExpenses.map((entry) => ({ id: entry.id, type: "EXPENSE", category: entry.category, description: "Legacy expense record", amount: entry.amount.toString(), method: "LEGACY", reference: null, incurredAt: entry.incurredAt.toISOString(), branch: branchNames.get(entry.branchId) ?? "Branch", recorder: "Legacy expense" }))].sort((a, b) => b.incurredAt.localeCompare(a.incurredAt)).slice(0, 250)}
+        entries={[...entries.map((entry) => ({ id: entry.id, type: entry.type, category: entry.category, description: entry.description, amount: entry.amount.toString(), method: entry.method, reference: entry.reference, incurredAt: entry.incurredAt.toISOString(), branchId: entry.branchId, branch: entry.branch.name, recorder: entry.recordedBy.fullName, status: entry.status, attachments: entry.attachments })), ...legacyExpenses.map((entry) => ({ id: entry.id, type: "EXPENSE", category: entry.category, description: "Legacy expense record", amount: entry.amount.toString(), method: "LEGACY", reference: null, incurredAt: entry.incurredAt.toISOString(), branchId: entry.branchId, branch: branchNames.get(entry.branchId) ?? "Branch", recorder: "Legacy expense", status: entry.status, attachments: [] }))].sort((a, b) => b.incurredAt.localeCompare(a.incurredAt)).slice(0, 250)}
+        receivables={receivables}
+        payables={payables}
+        bankBalances={bankBalances}
+        transfers={financeTransfers.map((transfer) => ({
+          id: transfer.id,
+          sourceBranch: transfer.sourceBranch.name,
+          destinationBranch: transfer.destinationBranch.name,
+          source: transfer.sourceType === "CASH_REGISTER" ? transfer.sourceCashSession?.registerName ?? "Cash register" : transfer.sourceBankAccount?.name ?? "Bank account",
+          destination: transfer.destinationType === "CASH_REGISTER" ? transfer.destinationCashSession?.registerName ?? "Cash register" : transfer.destinationBankAccount?.name ?? "Bank account",
+          sourceType: transfer.sourceType,
+          destinationType: transfer.destinationType,
+          amount: transfer.amount.toFixed(2),
+          currencyCode: transfer.currencyCode,
+          status: transfer.status,
+          reference: transfer.reference,
+          description: transfer.description,
+          requester: transfer.requestedBy.fullName,
+          occurredAt: transfer.occurredAt.toISOString(),
+        }))}
+        statementLines={reconciliationLines}
+        unmatchedTransactions={unmatchedBankTransactions.map((transaction) => ({
+          id: transaction.id,
+          accountId: transaction.bankAccountId,
+          date: transaction.occurredAt.toISOString(),
+          amount: transaction.amount.toFixed(2),
+          reference: transaction.reference,
+          description: transaction.description,
+        }))}
+        recurringExpenses={recurringExpenses.map((schedule) => ({
+          id: schedule.id,
+          title: schedule.title,
+          category: schedule.category,
+          description: schedule.description,
+          amount: schedule.amount.toFixed(2),
+          method: schedule.method,
+          interval: schedule.interval,
+          nextDueAt: schedule.nextDueAt.toISOString(),
+          isActive: schedule.isActive,
+          branch: schedule.branch.name,
+        }))}
+        selectedBranchId={selectedBranchId}
+        currencyCode={organization.baseCurrencyCode}
+        period={dateRange.period}
+        dateFrom={dateRange.dateFrom}
+        dateTo={dateRange.dateTo}
+        filterNotice={dateRange.notice}
         sessions={cashSessions.map((session) => {
-          const expected = session.status === "OPEN" ? session.movements.reduce((balance, movement) => {
-            if (["OPENING", "INCOME", "DEPOSIT"].includes(movement.type)) return balance + Number(movement.amount);
-            if (["EXPENSE", "WITHDRAWAL", "CLOSING"].includes(movement.type)) return balance - Number(movement.amount);
-            return balance + Number(movement.amount);
-          }, 0) : Number(session.expectedBalance ?? 0);
+          const expected = session.status === "OPEN" ? calculateCashSessionBalance(session.movements) : session.expectedBalance ?? zero;
           return {
-            id: session.id, branchId: session.branchId, branch: session.branch.name, status: session.status,
+            id: session.id, branchId: session.branchId, registerName: session.registerName, branch: session.branch.name, status: session.status,
             openingBalance: session.openingBalance.toString(), expectedBalance: session.status === "OPEN" ? expected.toFixed(2) : session.expectedBalance?.toString() ?? null,
             countedBalance: session.countedBalance?.toString() ?? null, difference: session.difference?.toString() ?? null,
             openedAt: session.openedAt.toISOString(), openedBy: session.openedBy.fullName,
             movements: session.movements.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map((movement) => ({ id: movement.id, type: movement.type, amount: movement.amount.toString(), description: movement.description, reference: movement.reference, createdAt: movement.createdAt.toISOString() })),
           };
         })}
-        metrics={{ revenue: revenue.toFixed(2), purchases: Number(purchases._sum.total ?? 0).toFixed(2), expenses: expenseTotal.toFixed(2), grossProfit: (revenue + incomeTotal - expenseTotal).toFixed(2), receivables: receivables.toFixed(2), payables: payables.toFixed(2), cashBalance: cashBalance.toFixed(2), otherIncome: incomeTotal.toFixed(2), cashFlow: (incomeTotal - expenseTotal).toFixed(2) }}
+        metrics={{
+          revenue: revenue.toFixed(2),
+          costOfGoodsSold: costOfGoodsSold.toFixed(2),
+          purchases: (purchases._sum.baseCurrencyTotal ?? zero).toFixed(2),
+          expenses: expenseTotal.toFixed(2),
+          simplifiedOperatingResult: calculateSimplifiedOperatingResult({ salesRevenue: revenue, costOfGoodsSold, otherIncome: incomeTotal, operatingExpenses: expenseTotal }).toFixed(2),
+          receivables: (receivableSummary._sum.balanceAmount ?? zero).toFixed(2),
+          payables: payableBase.toFixed(2),
+          cashBalance: cashBalance.toFixed(2),
+          otherIncome: incomeTotal.toFixed(2),
+          cashInflows: cashFlows.inflows.toFixed(2),
+          cashOutflows: cashFlows.outflows.toFixed(2),
+          forecastInflows: forecastInflows.toFixed(2),
+          forecastOutflows: forecastOutflows.toFixed(2),
+          forecastRecurringExpenses: forecastRecurringExpenses.toFixed(2),
+          projectedLiquidity: cashBalance.plus(forecastBankBalance).plus(forecastInflows).minus(forecastOutflows).minus(forecastRecurringExpenses).toFixed(2),
+          accountingMissingJournals: Math.max(0, paidFinanceEntryCount - financeJournalCount),
+          accountingDraftJournals: financeJournalDraftCount,
+        }}
         canManage={user.permissions.has("manage_payments")}
+        canManageBankAccounts={user.permissions.has("manage_bank_accounts")}
       />;
     } else {
       const journalScope = { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}) };
-      const [accounts, periods, journals, branches, accountTotals, postedCount] = await Promise.all([
+      const branchDataScope = !user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {};
+      const relatedBranchScope = !user.scopeAllBranches ? { id: { in: user.branchIds } } : {};
+      const bankAccountScope = !user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {};
+      const [accounts, periods, journals, branches, accountTotals, controlAccountTotals, postedCount, financeRules, cashSessions, bankAccounts, bankBalanceRows, receivables, supplierInvoices, inventoryBalances, organization] = await Promise.all([
         prisma.account.findMany({ where: { organizationId: user.organizationId }, orderBy: { code: "asc" } }),
         prisma.fiscalPeriod.findMany({ where: { organizationId: user.organizationId }, orderBy: { startsAt: "desc" } }),
         prisma.journalEntry.findMany({ where: { ...journalScope }, include: { lines: { include: { account: { select: { id: true, code: true, name: true } } } } }, orderBy: { entryDate: "desc" }, take: 300 }),
         prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
         prisma.journalLine.groupBy({ by: ["accountId"], where: { entry: { ...journalScope, status: "POSTED" } }, _sum: { debit: true, credit: true } }),
+        prisma.journalLine.groupBy({
+          by: ["accountId"],
+          where: {
+            entry: {
+              organizationId: user.organizationId,
+              status: "POSTED",
+              ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+            },
+          },
+          _sum: { debit: true, credit: true },
+        }),
         prisma.journalEntry.count({ where: { ...journalScope, status: "POSTED" } }),
+        prisma.financeAccountingRule.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}),
+          },
+          include: {
+            branch: { select: { name: true } },
+            debitAccount: { select: { code: true, name: true } },
+            creditAccount: { select: { code: true, name: true } },
+          },
+          orderBy: [{ entryType: "asc" }, { category: "asc" }],
+        }),
+        prisma.cashSession.findMany({
+          where: { organizationId: user.organizationId, branch: { organizationId: user.organizationId, ...relatedBranchScope } },
+          select: { id: true, branchId: true, registerName: true, status: true, openingBalance: true, expectedBalance: true, countedBalance: true, openedAt: true, movements: { select: { type: true, amount: true } } },
+          orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+        }),
+        prisma.bankAccount.findMany({
+          where: { organizationId: user.organizationId, ...bankAccountScope },
+          select: { id: true, branchId: true, currencyCode: true, openingBalance: true },
+        }),
+        prisma.bankTransaction.groupBy({
+          by: ["bankAccountId"],
+          where: { organizationId: user.organizationId, ...branchDataScope },
+          _sum: { amount: true },
+        }),
+        prisma.sale.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...branchDataScope,
+            status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+            balanceAmount: { gt: 0 },
+          },
+          select: { balanceAmount: true, exchangeRate: true },
+        }),
+        prisma.supplierInvoice.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...branchDataScope,
+            status: { in: ["OPEN", "PARTIALLY_PAID"] },
+          },
+          select: { baseCurrencyTotal: true, payments: { select: { baseCurrencyAmount: true } } },
+        }),
+        prisma.inventoryBalance.findMany({
+          where: { branch: { organizationId: user.organizationId, ...relatedBranchScope } },
+          select: { currentCost: true, onHand: true },
+        }),
+        prisma.organization.findUniqueOrThrow({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
       ]);
+      const ledgerByCode = new Map<string, Prisma.Decimal>();
+      const accountCodeById = new Map(accounts.map((account) => [account.id, account.code]));
+      for (const total of controlAccountTotals) {
+        const code = accountCodeById.get(total.accountId);
+        if (!code) continue;
+        ledgerByCode.set(code, (ledgerByCode.get(code) ?? new Prisma.Decimal(0))
+          .plus(total._sum.debit ?? new Prisma.Decimal(0))
+          .minus(total._sum.credit ?? new Prisma.Decimal(0)));
+      }
+      const latestCash = calculateLatestCashBalances(cashSessions);
+      const bankMovementsByAccount = new Map(bankBalanceRows.map((row) => [row.bankAccountId, row._sum.amount ?? new Prisma.Decimal(0)]));
+      const baseCurrencyBankAccounts = bankAccounts.filter((account) => account.currencyCode === organization.baseCurrencyCode);
+      const bankActual = baseCurrencyBankAccounts.reduce((total, account) =>
+        total.plus(account.openingBalance).plus(bankMovementsByAccount.get(account.id) ?? new Prisma.Decimal(0)),
+      new Prisma.Decimal(0));
+      const receivableActual = receivables.reduce((total, sale) =>
+        total.plus(sale.balanceAmount.mul(sale.exchangeRate)),
+      new Prisma.Decimal(0));
+      const payableActual = supplierInvoices.reduce((total, invoice) => {
+        const paid = invoice.payments.reduce((sum, payment) => sum.plus(payment.baseCurrencyAmount), new Prisma.Decimal(0));
+        return total.plus(Prisma.Decimal.max(invoice.baseCurrencyTotal.minus(paid), new Prisma.Decimal(0)));
+      }, new Prisma.Decimal(0));
+      const inventoryActual = inventoryBalances.reduce((total, balance) =>
+        total.plus(balance.currentCost.mul(balance.onHand)),
+      new Prisma.Decimal(0));
+      const controlReconciliations = [
+        { label: "Cash registers", actual: latestCash.balance, ledger: ledgerByCode.get("1000") ?? new Prisma.Decimal(0), detail: `${latestCash.registers} latest register balances · excludes foreign currency` },
+        { label: "Bank accounts", actual: bankActual, ledger: ledgerByCode.get("1010") ?? new Prisma.Decimal(0), detail: `${baseCurrencyBankAccounts.length} base-currency accounts · ${bankAccounts.length - baseCurrencyBankAccounts.length} foreign-currency accounts excluded` },
+        { label: "Customer receivables", actual: receivableActual, ledger: ledgerByCode.get("1100") ?? new Prisma.Decimal(0), detail: "Open sale invoices converted at their recorded exchange rates" },
+        { label: "Supplier payables", actual: payableActual, ledger: (ledgerByCode.get("2000") ?? new Prisma.Decimal(0)).negated(), detail: "Open supplier invoices less linked payments, in base currency" },
+        { label: "Inventory valuation", actual: inventoryActual, ledger: ledgerByCode.get("1200") ?? new Prisma.Decimal(0), detail: "Operational inventory value versus posted inventory control account" },
+      ].map((row) => ({ ...row, ...reconcileControlBalance(row.actual, row.ledger) }));
       const accountTotalById = new Map(accountTotals.map((total) => [total.accountId, Number(total._sum.debit ?? 0) - Number(total._sum.credit ?? 0)]));
       accountingContent = <AccountingWorkspace
         accounts={accounts.map((account) => ({ id: account.id, code: account.code, name: account.name, type: account.type, isActive: account.isActive, balance: accountTotalById.get(account.id) ?? 0 }))}
         periods={periods.map((period) => ({ id: period.id, name: period.name, startsAt: period.startsAt.toISOString(), endsAt: period.endsAt.toISOString(), status: period.status }))}
         journals={journals.map((journal) => ({ id: journal.id, number: journal.number, description: journal.description, status: journal.status, entryDate: journal.entryDate.toISOString(), debitTotal: journal.lines.reduce((sum, line) => sum.plus(line.debit), new Prisma.Decimal(0)).toString(), creditTotal: journal.lines.reduce((sum, line) => sum.plus(line.credit), new Prisma.Decimal(0)).toString(), lines: journal.lines.map((line) => ({ accountId: line.accountId, code: line.account.code, account: line.account.name, debit: line.debit.toString(), credit: line.credit.toString(), description: line.description })) }))}
         branches={branches}
+        financeRules={financeRules.map((rule) => ({
+          id: rule.id,
+          branchId: rule.branchId,
+          branchName: rule.branch?.name ?? "Company wide",
+          entryType: rule.entryType,
+          category: rule.category,
+          debitAccountId: rule.debitAccountId,
+          debitAccount: `${rule.debitAccount.code} · ${rule.debitAccount.name}`,
+          creditAccountId: rule.creditAccountId,
+          creditAccount: `${rule.creditAccount.code} · ${rule.creditAccount.name}`,
+          isActive: rule.isActive,
+        }))}
         postedCount={postedCount}
+        controlReconciliations={controlReconciliations.map((row) => ({
+          label: row.label,
+          actual: row.actual.toFixed(2),
+          ledger: row.ledger.toFixed(2),
+          variance: row.variance.toFixed(2),
+          isReconciled: row.isReconciled,
+          detail: row.detail,
+        }))}
+        baseCurrencyCode={organization.baseCurrencyCode}
         canManage={user.permissions.has("manage_accounting")}
       />;
     }
@@ -1582,7 +1975,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
           requester: requestUserNames.get(request.requestedById) ?? "User", requestedAt: request.requestedAt.toISOString(),
           decisionNote: request.decisionNote,
         }))}
-        manageableApprovals={["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "manage_payments"].filter((permission) => user.permissions.has(permission))}
+        manageableApprovals={["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "approve_finance_entries"].filter((permission) => user.permissions.has(permission))}
         canManage={canManageByModule[module]}
       />;
     } else {
@@ -1825,8 +2218,9 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
         {reportsContent}
         {usersContent}
         {insuranceRequestsContent}
+        {notificationContent}
         {showTable && <ModuleTable columns={columns} rows={rows} emptyMessage={emptyMessage}/>}
-        {!supported && !["branches", "products", "customers", "suppliers", "inventory", "warehouses", "pos", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support"].includes(module) && (
+        {!supported && !["branches", "products", "customers", "suppliers", "inventory", "warehouses", "pos", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support", "notifications"].includes(module) && (
           <div className="module-info"><CheckCircle2 size={16}/>{unconnectedModuleMessages[module] ?? "This area is permission-protected. Its records will populate when the corresponding business workflow is connected."}</div>
         )}
       </section>

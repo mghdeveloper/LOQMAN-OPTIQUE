@@ -654,10 +654,25 @@ const translations: Record<Locale, Record<string, string>> = {
     "Duplicate customer": "Client en doublon", "Internal note": "Note interne", "Maintenance": "Entretien",
     "Reminder": "Rappel", "Search customers to merge": "Rechercher des clients à fusionner",
     "Timeline event type": "Type d’événement de la chronologie",
-    "Cash drawer floats": "Fonds de caisse", "Cash movement type": "Type de mouvement de caisse",
+    "Cash drawer floats": "Fonds de caisse", "Open cash register balances": "Soldes des caisses ouvertes", "Cash movement type": "Type de mouvement de caisse",
     "Customer receivables": "Créances clients", "Operating expenses": "Charges d’exploitation",
     "Operating result": "Résultat d’exploitation", "Other": "Autre", "Other recorded income": "Autres revenus enregistrés",
-    "Sales revenue": "Chiffre d’affaires", "Supplier payables": "Dettes fournisseurs",
+    "Sales revenue": "Chiffre d’affaires", "Inventory purchases": "Achats de stock", "Supplier payables": "Dettes fournisseurs",
+    "All dates": "Toutes les dates", "Apply filters": "Appliquer les filtres", "Configure bank accounts and opening balances to see recorded balances.": "Configurez les comptes bancaires et les soldes d’ouverture pour afficher les soldes enregistrés.",
+    "Current balances · selected branch scope": "Soldes actuels · périmètre des succursales sélectionnées", "Custom range": "Période personnalisée",
+    "Invalid date range. Showing the current month instead.": "Période invalide. Affichage du mois en cours.",
+    "Recorded bank balances": "Soldes bancaires enregistrés", "Recorded balance": "Solde enregistré",
+    "Recorded cash inflows · selected period": "Entrées de trésorerie enregistrées · période sélectionnée",
+    "Recorded cash outflows · selected period": "Sorties de trésorerie enregistrées · période sélectionnée",
+    "Reporting period": "Période de reporting", "Simplified operating result · not net profit": "Résultat opérationnel simplifié · pas un bénéfice net",
+    "Simplified operating result formula": "Formule du résultat opérationnel simplifié", "This quarter": "Ce trimestre", "This year": "Cette année",
+    "sales revenue − cost of goods sold + other income − operating expenses": "chiffre d’affaires − coût des marchandises vendues + autres revenus − charges d’exploitation",
+    "Cash flow uses recorded register movements and bank transactions. Opening floats are excluded. This is not a forecast.": "Le flux de trésorerie utilise les mouvements de caisse et transactions bancaires enregistrés. Les fonds d’ouverture sont exclus. Il ne s’agit pas d’une prévision.",
+    "Inventory purchases are shown separately and are not deducted again. This is not net profit; taxes and other accounting adjustments may be excluded.": "Les achats de stock sont présentés séparément et ne sont pas déduits une seconde fois. Il ne s’agit pas d’un bénéfice net ; les impôts et ajustements comptables peuvent être exclus.",
+    "These balances are opening balances plus recorded bank transactions. Reconcile them with your bank statements.": "Ces soldes correspondent aux soldes d’ouverture plus les transactions bancaires enregistrées. Rapprochez-les de vos relevés bancaires.",
+    "No outstanding customer invoices.": "Aucune facture client impayée.", "No outstanding supplier invoices.": "Aucune facture fournisseur impayée.",
+    "Outstanding customer invoices": "Factures clients impayées", "Outstanding supplier invoices": "Factures fournisseurs impayées",
+    "Supplier invoice": "Facture fournisseur",
     "Award points": "Attribuer des points", "Budget branch": "Succursale du budget", "Coupon campaign": "Campagne de coupons",
     "Manual adjustment": "Ajustement manuel", "Points action": "Action sur les points", "Redeem points": "Échanger des points",
     "Shipment branch": "Succursale d’expédition", "Shipment linked record type": "Type d’enregistrement associé à l’expédition",
@@ -697,6 +712,71 @@ const translations: Record<Locale, Record<string, string>> = {
     "Sales this month": "Ventes du mois", "Sales today": "Ventes du jour", "Active branches": "Succursales actives",
     "Inventory at cost": "Valeur du stock au coût", "transactions recorded": "transactions enregistrées",
     "branches in your scope": "succursales dans votre périmètre", "active catalog products": "produits actifs au catalogue",
+    "Sales total (incl. tax)": "Total des ventes (TTC)", "Net revenue": "Chiffre d’affaires net",
+    "Gross profit estimate": "Estimation de la marge brute", "Total sales": "Nombre de ventes",
+    "Average order value": "Panier moyen", "Total customers": "Nombre de clients", "New customers": "Nouveaux clients",
+    "Active products": "Produits actifs",
+    "Posted-ledger result": "Résultat du grand livre (validé)", "Comparison unavailable": "Comparaison indisponible",
+    "vs previous period": "par rapport à la période précédente",
+    "Active customer records created in selected period": "Fiches clients actives créées sur la période",
+    "Active customers registered or served in scope": "Clients actifs enregistrés ou servis dans le périmètre",
+    "Catalog products in the selected category": "Produits du catalogue dans la catégorie sélectionnée",
+    "In your authorized selection": "Dans votre périmètre autorisé",
+    "Employees in the selected branch scope": "Employés dans le périmètre des succursales sélectionnées",
+    "After discounts and recorded returns; before tax": "Après remises et retours enregistrés, hors taxes",
+    "Net sales less recorded product cost; not net profit": "Ventes nettes moins coût produit enregistré ; ce n’est pas le bénéfice net",
+    "Full-invoice estimate for matching sales; not net profit": "Estimation sur les factures correspondantes ; ce n’est pas le bénéfice net",
+    "Less recorded product cost; return cost adjustments may differ": "Moins le coût produit enregistré ; les ajustements de retours peuvent différer",
+    "Outstanding sale balances, converted to base currency": "Soldes clients dus, convertis dans la devise de base",
+    "Posted income less expense accounts; not audited net profit": "Produits moins charges validés ; résultat non audité, pas un bénéfice net",
+    "Non-cancelled, non-refunded invoices in selected period": "Factures non annulées et non remboursées sur la période",
+    "Revenue divided by recorded sales": "Chiffre d’affaires divisé par le nombre de ventes",
+    "Sales total trend · last six months": "Évolution des ventes · six derniers mois",
+    "Includes tax · base currency": "TTC · devise de base", "Recent sales in selected period": "Ventes récentes sur la période",
+    "Branch sales performance": "Ventes par succursale", "Includes tax · selected period": "TTC · période sélectionnée",
+    "Cash and bank balances": "Soldes de caisse et bancaires", "Open cash registers": "Caisses ouvertes",
+    "No open cash registers.": "Aucune caisse ouverte.", "No bank accounts in this scope.": "Aucun compte bancaire dans ce périmètre.",
+    "Cash and bank balances are listed separately in each account's currency.": "Les soldes de caisse et bancaires sont présentés séparément dans la devise de chaque compte.",
+    "Management attention": "Points nécessitant une attention", "No actionable alerts in your authorized scope.": "Aucune alerte nécessitant une action dans votre périmètre autorisé.",
+    "Top brands": "Meilleures marques", "Sales by product type": "Ventes par type de produit",
+    "Units invoiced · selected period": "Unités facturées · période sélectionnée",
+    "Received payments by method": "Encaissements par mode de paiement",
+    "Positive recorded payments · base currency": "Paiements positifs enregistrés · devise de base",
+    "No positive customer payments recorded in this period.": "Aucun paiement client positif enregistré sur cette période.",
+    "Sales and supplier invoices": "Ventes et factures fournisseurs",
+    "Selected period · base currency": "Période sélectionnée · devise de base",
+    "Supplier invoice amounts are purchases, not operating expenses. This chart is not affected by the employee filter; category filtering matches invoices but does not apportion their full totals.": "Les factures fournisseurs représentent des achats, pas des charges d’exploitation. Ce graphique n’est pas filtré par employé ; le filtre de catégorie sélectionne les factures sans répartir leur montant total.",
+    "Inventory value by branch": "Valeur du stock par succursale", "Current recorded cost": "Coût actuellement enregistré",
+    "No inventory values recorded in this scope.": "Aucune valeur de stock enregistrée dans ce périmètre.",
+    "Sales by employee": "Ventes par employé", "Recorded sales · selected period": "Ventes enregistrées · période sélectionnée",
+    "No employee-attributed sales in this period.": "Aucune vente attribuée à un employé sur cette période.",
+    "Global overview": "Vue globale", "Branch overview": "Vue de la succursale",
+    "All branches in your selected scope are active.": "Toutes les succursales de votre périmètre sélectionné sont actives.",
+    "branches active in the selected scope": "succursales actives dans le périmètre sélectionné",
+    "No branch sales recorded in this period.": "Aucune vente de succursale enregistrée sur cette période.",
+    "No brand sales recorded in this period.": "Aucune vente de marque enregistrée sur cette période.",
+    "No product sales recorded in this period.": "Aucune vente de produit enregistrée sur cette période.",
+    "Period": "Période", "Last 7 days": "7 derniers jours", "Last 30 days": "30 derniers jours",
+    "Quarter to date": "Depuis le début du trimestre",
+    "Year to date": "Depuis le début de l’année", "Custom dates": "Dates personnalisées",
+    "Company": "Société", "Company-wide": "Toute l’organisation", "All companies": "Toutes les sociétés", "Country": "Pays", "All countries": "Tous les pays",
+    "Region": "Région", "All regions": "Toutes les régions",
+    "All authorized branches": "Toutes les succursales autorisées",
+    "Invalid custom date range. Showing month to date.": "Période personnalisée invalide. Affichage du mois en cours.",
+    "This week": "Cette semaine", "January": "Janvier", "February": "Février", "March": "Mars",
+    "April": "Avril", "May": "Mai", "June": "Juin", "July": "Juillet", "August": "Août",
+    "September": "Septembre", "October": "Octobre", "November": "Novembre", "December": "Décembre",
+    "COMPLETE PRESCRIPTION GLASSES": "Lunettes correctrices complètes",
+    "OPHTHALMIC LENS": "Verres ophtalmiques", "CONTACT LENS": "Lentilles de contact",
+    "SUNGLASSES": "Lunettes de soleil", "OPTICAL FRAME": "Monture optique",
+    "READING GLASSES": "Lunettes de lecture", "OPTICAL SERVICE": "Service optique",
+    "Low or out-of-stock inventory records": "références en stock faible ou épuisé",
+    "Overdue supplier invoices": "factures fournisseurs en retard",
+    "Purchase orders awaiting approval": "commandes d’achat en attente d’approbation",
+    "Stock transfers awaiting action": "transferts de stock en attente d’action",
+    "Optical orders past their due date": "commandes optiques en retard",
+    "Employee access requests awaiting review": "demandes d’accès employé à examiner",
+    "Completed stock counts contain variances": "inventaires terminés avec des écarts",
     "Provide requested information": "Fournir les informations demandées",
     "Submit your response to the administrator. This secure link expires after 48 hours and can only be used once.": "Transmettez votre réponse à l’administrateur. Ce lien sécurisé expire après 48 heures et ne peut être utilisé qu’une seule fois.",
     "Your response": "Votre réponse", "Provide the information requested by the administrator.": "Fournissez les informations demandées par l’administrateur.",
@@ -1693,10 +1773,25 @@ const translations: Record<Locale, Record<string, string>> = {
     "Duplicate customer": "عميل مكرر", "Internal note": "ملاحظة داخلية", "Maintenance": "صيانة",
     "Reminder": "تذكير", "Search customers to merge": "ابحث عن عملاء لدمجهم",
     "Timeline event type": "نوع حدث الخط الزمني",
-    "Cash drawer floats": "أرصدة أدراج النقد", "Cash movement type": "نوع الحركة النقدية",
+    "Cash drawer floats": "أرصدة أدراج النقد", "Open cash register balances": "أرصدة صناديق النقد المفتوحة", "Cash movement type": "نوع الحركة النقدية",
     "Customer receivables": "مستحقات العملاء", "Operating expenses": "مصاريف التشغيل",
     "Operating result": "نتيجة التشغيل", "Other": "أخرى", "Other recorded income": "إيرادات أخرى مسجلة",
-    "Sales revenue": "إيرادات المبيعات", "Supplier payables": "مستحقات الموردين",
+    "Sales revenue": "إيرادات المبيعات", "Inventory purchases": "مشتريات المخزون", "Supplier payables": "مستحقات الموردين",
+    "All dates": "كل التواريخ", "Apply filters": "تطبيق عوامل التصفية", "Configure bank accounts and opening balances to see recorded balances.": "قم بإعداد الحسابات البنكية والأرصدة الافتتاحية لعرض الأرصدة المسجلة.",
+    "Current balances · selected branch scope": "الأرصدة الحالية · نطاق الفروع المحددة", "Custom range": "نطاق مخصص",
+    "Invalid date range. Showing the current month instead.": "نطاق التاريخ غير صالح. يتم عرض الشهر الحالي.",
+    "Recorded bank balances": "الأرصدة البنكية المسجلة", "Recorded balance": "الرصيد المسجل",
+    "Recorded cash inflows · selected period": "التدفقات النقدية الداخلة المسجلة · الفترة المحددة",
+    "Recorded cash outflows · selected period": "التدفقات النقدية الخارجة المسجلة · الفترة المحددة",
+    "Reporting period": "الفترة المالية", "Simplified operating result · not net profit": "نتيجة تشغيل مبسطة · ليست صافي الربح",
+    "Simplified operating result formula": "معادلة نتيجة التشغيل المبسطة", "This quarter": "هذا الربع", "This year": "هذه السنة",
+    "sales revenue − cost of goods sold + other income − operating expenses": "إيرادات المبيعات − تكلفة البضاعة المباعة + الإيرادات الأخرى − مصاريف التشغيل",
+    "Cash flow uses recorded register movements and bank transactions. Opening floats are excluded. This is not a forecast.": "يعتمد التدفق النقدي على حركات الصندوق والمعاملات البنكية المسجلة. لا تشمل الأرصدة الافتتاحية. هذه ليست توقعات.",
+    "Inventory purchases are shown separately and are not deducted again. This is not net profit; taxes and other accounting adjustments may be excluded.": "تُعرض مشتريات المخزون بشكل منفصل ولا تُخصم مرة أخرى. هذه ليست صافي أرباح؛ قد لا تشمل الضرائب والتعديلات المحاسبية الأخرى.",
+    "These balances are opening balances plus recorded bank transactions. Reconcile them with your bank statements.": "تتكون هذه الأرصدة من الأرصدة الافتتاحية والمعاملات البنكية المسجلة. طابقها مع كشوف حسابك البنكي.",
+    "No outstanding customer invoices.": "لا توجد فواتير عملاء مستحقة.", "No outstanding supplier invoices.": "لا توجد فواتير موردين مستحقة.",
+    "Outstanding customer invoices": "فواتير العملاء المستحقة", "Outstanding supplier invoices": "فواتير الموردين المستحقة",
+    "Supplier invoice": "فاتورة المورد",
     "Award points": "منح نقاط", "Budget branch": "فرع الميزانية", "Coupon campaign": "حملة القسائم",
     "Manual adjustment": "تعديل يدوي", "Points action": "إجراء النقاط", "Redeem points": "استبدال النقاط",
     "Shipment branch": "فرع الشحنة", "Shipment linked record type": "نوع السجل المرتبط بالشحنة",
@@ -1736,6 +1831,64 @@ const translations: Record<Locale, Record<string, string>> = {
     "Sales this month": "مبيعات هذا الشهر", "Sales today": "مبيعات اليوم", "Active branches": "الفروع النشطة",
     "Inventory at cost": "قيمة المخزون بالتكلفة", "transactions recorded": "معاملة مسجلة",
     "branches in your scope": "فروع ضمن نطاقك", "active catalog products": "منتجات نشطة في الكتالوج",
+    "Sales total (incl. tax)": "إجمالي المبيعات (شامل الضريبة)", "Net revenue": "صافي الإيرادات",
+    "Gross profit estimate": "تقدير إجمالي الربح", "Total sales": "عدد عمليات البيع",
+    "Average order value": "متوسط قيمة الطلب", "Total customers": "إجمالي العملاء", "New customers": "العملاء الجدد",
+    "Active products": "المنتجات النشطة",
+    "Posted-ledger result": "نتيجة دفتر الأستاذ المُرحّلة", "Comparison unavailable": "المقارنة غير متاحة",
+    "vs previous period": "مقارنة بالفترة السابقة",
+    "Active customer records created in selected period": "سجلات العملاء النشطين المنشأة خلال الفترة المحددة",
+    "Active customers registered or served in scope": "العملاء النشطون المسجلون أو المخدومون ضمن النطاق",
+    "Catalog products in the selected category": "منتجات الكتالوج ضمن الفئة المحددة",
+    "In your authorized selection": "ضمن النطاق المصرح به",
+    "Employees in the selected branch scope": "الموظفون ضمن نطاق الفروع المحددة",
+    "After discounts and recorded returns; before tax": "بعد الخصومات والمرتجعات المسجلة وقبل الضريبة",
+    "Net sales less recorded product cost; not net profit": "صافي المبيعات ناقص تكلفة المنتجات المسجلة؛ وليس صافي الربح",
+    "Full-invoice estimate for matching sales; not net profit": "تقدير للفواتير المطابقة بالكامل؛ وليس صافي الربح",
+    "Less recorded product cost; return cost adjustments may differ": "ناقص تكلفة المنتجات المسجلة؛ وقد تختلف تعديلات تكلفة المرتجعات",
+    "Outstanding sale balances, converted to base currency": "أرصدة المبيعات المستحقة محولة إلى العملة الأساسية",
+    "Posted income less expense accounts; not audited net profit": "الإيرادات المرحلة ناقص المصروفات؛ ليست صافي ربح مدقق",
+    "Non-cancelled, non-refunded invoices in selected period": "الفواتير غير الملغاة وغير المستردة خلال الفترة المحددة",
+    "Revenue divided by recorded sales": "الإيرادات مقسومة على عدد المبيعات المسجلة",
+    "Sales total trend · last six months": "اتجاه إجمالي المبيعات · آخر ستة أشهر",
+    "Includes tax · base currency": "شامل الضريبة · العملة الأساسية", "Recent sales in selected period": "أحدث المبيعات خلال الفترة المحددة",
+    "Branch sales performance": "أداء المبيعات حسب الفرع", "Includes tax · selected period": "شامل الضريبة · الفترة المحددة",
+    "Cash and bank balances": "أرصدة النقدية والبنوك", "Open cash registers": "الصناديق النقدية المفتوحة",
+    "No open cash registers.": "لا توجد صناديق نقدية مفتوحة.", "No bank accounts in this scope.": "لا توجد حسابات بنكية ضمن هذا النطاق.",
+    "Cash and bank balances are listed separately in each account's currency.": "تُعرض أرصدة النقدية والبنوك منفصلةً بعملة كل حساب.",
+    "Management attention": "تنبيهات إدارية", "No actionable alerts in your authorized scope.": "لا توجد تنبيهات تتطلب إجراءً ضمن نطاقك المصرح به.",
+    "Top brands": "العلامات التجارية الأكثر مبيعاً", "Sales by product type": "المبيعات حسب نوع المنتج",
+    "Units invoiced · selected period": "الوحدات المفوترة · الفترة المحددة",
+    "Received payments by method": "المدفوعات المستلمة حسب الطريقة",
+    "Positive recorded payments · base currency": "المدفوعات الإيجابية المسجلة · العملة الأساسية",
+    "No positive customer payments recorded in this period.": "لا توجد مدفوعات عملاء إيجابية مسجلة خلال هذه الفترة.",
+    "Sales and supplier invoices": "المبيعات وفواتير الموردين",
+    "Selected period · base currency": "الفترة المحددة · العملة الأساسية",
+    "Supplier invoice amounts are purchases, not operating expenses. This chart is not affected by the employee filter; category filtering matches invoices but does not apportion their full totals.": "مبالغ فواتير الموردين مشتريات وليست مصاريف تشغيلية. لا يتأثر هذا الرسم بمرشح الموظف؛ ويطابق مرشح الفئة الفواتير دون توزيع كامل مبالغها.",
+    "Inventory value by branch": "قيمة المخزون حسب الفرع", "Current recorded cost": "التكلفة المسجلة حالياً",
+    "No inventory values recorded in this scope.": "لا توجد قيم مخزون مسجلة ضمن هذا النطاق.",
+    "Sales by employee": "المبيعات حسب الموظف", "Recorded sales · selected period": "المبيعات المسجلة · الفترة المحددة",
+    "No employee-attributed sales in this period.": "لا توجد مبيعات منسوبة إلى موظف خلال هذه الفترة.",
+    "Global overview": "نظرة عامة شاملة", "Branch overview": "نظرة عامة على الفرع",
+    "All branches in your selected scope are active.": "جميع الفروع ضمن النطاق المحدد نشطة.",
+    "branches active in the selected scope": "فروع نشطة ضمن النطاق المحدد",
+    "No branch sales recorded in this period.": "لا توجد مبيعات فروع مسجلة خلال هذه الفترة.",
+    "No brand sales recorded in this period.": "لا توجد مبيعات علامات تجارية مسجلة خلال هذه الفترة.",
+    "No product sales recorded in this period.": "لا توجد مبيعات منتجات مسجلة خلال هذه الفترة.",
+    "Period": "الفترة", "Last 7 days": "آخر 7 أيام", "Last 30 days": "آخر 30 يوماً",
+    "Quarter to date": "من بداية الربع",
+    "Year to date": "من بداية السنة", "Custom dates": "تواريخ مخصصة",
+    "Company": "الشركة", "Company-wide": "على مستوى الشركة", "All companies": "كل الشركات", "Country": "الدولة", "All countries": "كل الدول",
+    "Region": "المنطقة", "All regions": "كل المناطق",
+    "All authorized branches": "كل الفروع المصرح بها",
+    "Invalid custom date range. Showing month to date.": "نطاق التواريخ المخصص غير صالح. يتم عرض الفترة منذ بداية الشهر.",
+    "January": "يناير", "February": "فبراير", "March": "مارس", "April": "أبريل",
+    "May": "مايو", "June": "يونيو", "July": "يوليو", "August": "أغسطس",
+    "September": "سبتمبر", "October": "أكتوبر", "November": "نوفمبر", "December": "ديسمبر",
+    "COMPLETE PRESCRIPTION GLASSES": "نظارات طبية متكاملة",
+    "OPHTHALMIC LENS": "عدسات طبية", "CONTACT LENS": "عدسات لاصقة",
+    "SUNGLASSES": "نظارات شمسية", "OPTICAL FRAME": "إطار نظارات",
+    "READING GLASSES": "نظارات قراءة", "OPTICAL SERVICE": "خدمة بصرية",
     "Provide requested information": "تقديم المعلومات المطلوبة",
     "Submit your response to the administrator. This secure link expires after 48 hours and can only be used once.": "أرسل ردك إلى المسؤول. تنتهي صلاحية هذا الرابط الآمن بعد 48 ساعة ويمكن استخدامه مرة واحدة فقط.",
     "Your response": "ردك", "Provide the information requested by the administrator.": "قدّم المعلومات التي طلبها المسؤول.",
@@ -2132,6 +2285,12 @@ function translateMessage(locale: Locale, message: string): string {
     return `${labels[dynamicLabel[1]]} ${dynamicLabel[2]}`;
   }
   if (locale === "fr") {
+    const change = message.match(/^(-?\d+(?:[.,]\d+)?)% vs previous period$/);
+    if (change) return `${change[1]} % par rapport à la période précédente`;
+    const sales = message.match(/^(\d+) sales in selected period$/);
+    if (sales) return `${sales[1]} ventes sur la période sélectionnée`;
+    const invoices = message.match(/^(\d+) full invoices containing the selected category$/);
+    if (invoices) return `${invoices[1]} factures complètes contenant la catégorie sélectionnée`;
     const transactions = message.match(/^(\d+) transactions recorded$/);
     if (transactions) return `${transactions[1]} transactions enregistrées`;
     const branches = message.match(/^of (\d+) branches in your scope$/);
@@ -2140,12 +2299,46 @@ function translateMessage(locale: Locale, message: string): string {
     if (products) return `${products[1]} produits actifs au catalogue`;
   }
   if (locale === "ar") {
+    const change = message.match(/^(-?\d+(?:[.,]\d+)?)% vs previous period$/);
+    if (change) return `${change[1]}٪ مقارنة بالفترة السابقة`;
+    const sales = message.match(/^(\d+) sales in selected period$/);
+    if (sales) return `${sales[1]} عملية بيع خلال الفترة المحددة`;
+    const invoices = message.match(/^(\d+) full invoices containing the selected category$/);
+    if (invoices) return `${invoices[1]} فاتورة كاملة تتضمن الفئة المحددة`;
+    const alertCount = message.match(/^(\d+) (low or out-of-stock inventory records|overdue supplier invoices|purchase orders awaiting approval|stock transfers awaiting action|optical orders past their due date|employee access requests awaiting review|completed stock counts contain variances)$/);
+    if (alertCount) {
+      const labels: Record<string, string> = {
+        "low or out-of-stock inventory records": "سجلات مخزون منخفض أو نافد",
+        "overdue supplier invoices": "فواتير موردين متأخرة",
+        "purchase orders awaiting approval": "طلبات شراء بانتظار الموافقة",
+        "stock transfers awaiting action": "تحويلات مخزون بانتظار الإجراء",
+        "optical orders past their due date": "طلبات نظارات تجاوزت موعد التسليم",
+        "employee access requests awaiting review": "طلبات وصول الموظفين بانتظار المراجعة",
+        "completed stock counts contain variances": "عمليات جرد مكتملة بها فروقات",
+      };
+      return `${alertCount[1]} ${labels[alertCount[2]]}`;
+    }
     const transactions = message.match(/^(\d+) transactions recorded$/);
     if (transactions) return `${transactions[1]} معاملات مسجلة`;
     const branches = message.match(/^of (\d+) branches in your scope$/);
     if (branches) return `من ${branches[1]} فرعاً ضمن نطاقك`;
     const products = message.match(/^(\d+) active catalog products$/);
     if (products) return `${products[1]} منتج نشط في الكتالوج`;
+  }
+  if (locale === "fr") {
+    const alertCount = message.match(/^(\d+) (low or out-of-stock inventory records|overdue supplier invoices|purchase orders awaiting approval|stock transfers awaiting action|optical orders past their due date|employee access requests awaiting review|completed stock counts contain variances)$/);
+    if (alertCount) {
+      const labels: Record<string, string> = {
+        "low or out-of-stock inventory records": "références en stock faible ou épuisé",
+        "overdue supplier invoices": "factures fournisseurs en retard",
+        "purchase orders awaiting approval": "commandes d’achat en attente d’approbation",
+        "stock transfers awaiting action": "transferts de stock en attente d’action",
+        "optical orders past their due date": "commandes optiques en retard",
+        "employee access requests awaiting review": "demandes d’accès employé à examiner",
+        "completed stock counts contain variances": "inventaires terminés avec des écarts",
+      };
+      return `${alertCount[1]} ${labels[alertCount[2]]}`;
+    }
   }
   const words = message.match(/[A-Za-z]+(?:['’][A-Za-z]+)*/g) ?? [];
   if (words.length > 0) {

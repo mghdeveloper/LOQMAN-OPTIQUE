@@ -44,6 +44,8 @@ During Blueprint setup, provide `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL`,
 
 After confirming that the first administrator can sign in, remove the three `BOOTSTRAP_ADMIN_*` values from the Render environment. The bootstrap is guarded by the user count and will not replace an existing account, but removing those credentials is still recommended. Keep the disk attached across deploys; deleting it deletes the database and uploaded images. This single-container database is for testing only; use Render Postgres or another managed database for production.
 
+The Blueprint also defines a daily recurring-finance cron service. Set the same `CRON_SECRET` (at least 32 characters) on the web and cron services, and set `FINANCE_CRON_URL` on the cron service to `https://<your-web-service-host>/api/cron/finance-recurring`. The job creates due expense drafts and in-app reminders for their schedule owners; drafts are never marked paid automatically. Review them in Finance. The Accounting workspace's control checks compare operational balances with posted ledger balances; they flag differences and do not create adjustment entries.
+
 For local Docker testing:
 
 ```sh

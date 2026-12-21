@@ -1,11 +1,15 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
-import { AccountType, BranchOnboardingStatus, CashMovementType, CashSessionStatus, FinanceEntryType, FiscalPeriodStatus, JournalEntryStatus, Prisma } from "@prisma/client";
+import { AccountType, BranchOnboardingStatus, CashMovementType, CashSessionStatus, FinanceEndpointType, FinanceEntryStatus, FinanceEntryType, FinanceTransferStatus, FiscalPeriodStatus, JournalEntryStatus, Prisma, RecurringExpenseInterval } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth";
+import { createAccountingDraft } from "@/lib/accounting-drafts";
+import { getFinanceApprovalDecision } from "@/lib/finance-approval";
+import { calculateCashMovementBalance, calculateCashSessionBalance } from "@/lib/finance-metrics";
 import { getPrisma } from "@/lib/prisma";
+import { generateDueRecurringExpenseDrafts } from "@/lib/recurring-expense-service";
 
 const branchScope = (user: Awaited<ReturnType<typeof requirePermission>>, branchId: string) => ({
   id: branchId,
@@ -37,6 +41,18 @@ export async function createFinanceEntryAction(input: {
   const branch = await prisma.branch.findFirst({ where: branchScope(user, parsed.data.branchId), select: { id: true } });
   if (!branch) return { error: "Select a branch within your access." };
   const entry = await prisma.$transaction(async (tx) => {
+    const rules = await tx.workflowRule.findMany({
+      where: {
+        organizationId: user.organizationId,
+        entityType: "FINANCE_ENTRY",
+        isActive: true,
+        OR: [{ branchId: branch.id }, { branchId: null }],
+      },
+      orderBy: { thresholdAmount: "desc" },
+    });
+    const approvalDecision = getFinanceApprovalDecision(rules, branch.id, amount);
+    const approvalRule = approvalDecision.rule;
+    const requiresApproval = approvalDecision.requiresApproval;
     const created = await tx.financeEntry.create({
       data: {
         organizationId: user.organizationId,
@@ -48,20 +64,720 @@ export async function createFinanceEntryAction(input: {
         amount,
         method: parsed.data.method,
         reference: parsed.data.reference || null,
+        status: requiresApproval ? FinanceEntryStatus.PENDING_APPROVAL : FinanceEntryStatus.APPROVED,
+        ...(!requiresApproval ? { approvedById: user.id, approvedAt: new Date() } : {}),
         incurredAt: new Date(`${parsed.data.incurredAt}T00:00:00.000Z`),
       },
     });
-    await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: `finance.${parsed.data.type.toLowerCase()}_recorded`, entity: "FinanceEntry", entityId: created.id, branchId: branch.id, metadata: { amount: amount.toFixed(2), category: parsed.data.category, method: parsed.data.method } } });
+    if (requiresApproval) {
+      await tx.workflowRequest.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          ruleId: approvalRule?.id ?? null,
+          entityType: "FINANCE_ENTRY",
+          entityId: created.id,
+          title: `${parsed.data.type === FinanceEntryType.EXPENSE ? "Expense" : "Income"}: ${parsed.data.category}`,
+          amount,
+          approverPermission: approvalRule?.approverPermission ?? "approve_finance_entries",
+          requestedById: user.id,
+        },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: requiresApproval ? "finance.entry_submitted" : `finance.${parsed.data.type.toLowerCase()}_approved`,
+        entity: "FinanceEntry",
+        entityId: created.id,
+        branchId: branch.id,
+        metadata: { amount: amount.toFixed(2), category: parsed.data.category, method: parsed.data.method, status: created.status },
+      },
+    });
+    return { ...created, requiresApproval };
+  });
+  revalidatePath("/finance");
+  if (entry.requiresApproval) revalidatePath("/workflow-center");
+  revalidatePath("/reports");
+  return {
+    success: entry.requiresApproval
+      ? `${parsed.data.type === "INCOME" ? "Income" : "Expense"} submitted for approval.`
+      : `${parsed.data.type === "INCOME" ? "Income" : "Expense"} approved and recorded.`,
+    entryId: entry.id,
+  };
+}
+
+export async function payFinanceEntryAction(input: {
+  entryId: string; channel: string; cashSessionId: string; bankAccountId: string; method: string; paidAt: string;
+}) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({
+    entryId: z.uuid(),
+    channel: z.enum(["CASH", "BANK"]),
+    cashSessionId: z.union([z.uuid(), z.literal("")]),
+    bankAccountId: z.union([z.uuid(), z.literal("")]),
+    method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
+    paidAt: z.iso.date(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the payment details." };
+  if ((parsed.data.channel === "CASH") !== (parsed.data.method === "CASH")) return { error: "Choose a payment method that matches the selected cash or bank account." };
+  const prisma = getPrisma();
+  const paidAt = new Date(`${parsed.data.paidAt}T00:00:00.000Z`);
+  let accountingJournalId: string | null = null;
+  let accountingWarning = "";
+  try {
+    await prisma.$transaction(async (tx) => {
+      const entry = await tx.financeEntry.findFirst({
+        where: {
+          id: parsed.data.entryId,
+          organizationId: user.organizationId,
+          status: FinanceEntryStatus.APPROVED,
+          branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+        },
+      });
+      if (!entry) throw new Error("Approved finance entry not found in your branch scope.");
+      const changed = await tx.financeEntry.updateMany({
+        where: { id: entry.id, organizationId: user.organizationId, status: FinanceEntryStatus.APPROVED },
+        data: { status: FinanceEntryStatus.PAID, paidById: user.id, paidAt, method: parsed.data.method },
+      });
+      if (changed.count !== 1) throw new Error("Finance entry was settled concurrently. Refresh and retry.");
+
+      const signedAmount = entry.type === FinanceEntryType.INCOME ? entry.amount : entry.amount.negated();
+      if (parsed.data.channel === "CASH") {
+        if (!parsed.data.cashSessionId) throw new Error("Select an open cash register.");
+        const session = await tx.cashSession.findFirst({
+          where: {
+            id: parsed.data.cashSessionId,
+            organizationId: user.organizationId,
+            branchId: entry.branchId,
+            status: CashSessionStatus.OPEN,
+          },
+          select: { id: true },
+        });
+        if (!session) throw new Error("Select an open cash register for this branch.");
+        await tx.cashMovement.create({
+          data: {
+            sessionId: session.id,
+            actorId: user.id,
+            financeEntryId: entry.id,
+            type: entry.type === FinanceEntryType.INCOME ? CashMovementType.INCOME : CashMovementType.EXPENSE,
+            amount: entry.amount,
+            description: `${entry.type === FinanceEntryType.INCOME ? "Receipt" : "Payment"} · ${entry.category}`,
+            reference: entry.reference,
+            createdAt: paidAt,
+          },
+        });
+      } else {
+        if (!parsed.data.bankAccountId) throw new Error("Select a bank account.");
+        const organization = await tx.organization.findUnique({
+          where: { id: user.organizationId },
+          select: { baseCurrencyCode: true },
+        });
+        if (!organization) throw new Error("Finance organization was not found.");
+        const bankAccount = await tx.bankAccount.findFirst({
+          where: {
+            id: parsed.data.bankAccountId,
+            organizationId: user.organizationId,
+            isActive: true,
+            currencyCode: organization.baseCurrencyCode,
+            OR: [{ branchId: null }, { branchId: entry.branchId }],
+          },
+          select: { id: true },
+        });
+        if (!bankAccount) throw new Error("Select an active base-currency bank account available to this branch.");
+        await tx.bankTransaction.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: entry.branchId,
+            bankAccountId: bankAccount.id,
+            actorId: user.id,
+            financeEntryId: entry.id,
+            type: entry.type === FinanceEntryType.INCOME ? "FINANCE_RECEIPT" : "FINANCE_PAYMENT",
+            amount: signedAmount,
+            reference: entry.reference,
+            description: `${entry.type === FinanceEntryType.INCOME ? "Receipt" : "Payment"} · ${entry.category}`,
+            occurredAt: paidAt,
+          },
+        });
+      }
+      const specificRule = await tx.financeAccountingRule.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          branchId: entry.branchId,
+          entryType: entry.type,
+          category: entry.category,
+          isActive: true,
+        },
+        select: { debitAccountId: true, creditAccountId: true },
+      });
+      const globalRule = specificRule ? null : await tx.financeAccountingRule.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          branchId: null,
+          entryType: entry.type,
+          category: entry.category,
+          isActive: true,
+        },
+        select: { debitAccountId: true, creditAccountId: true },
+      });
+      const mapping = specificRule ?? globalRule;
+      const cashAccount = await tx.account.findFirst({
+        where: { organizationId: user.organizationId, code: parsed.data.channel === "CASH" ? "1000" : "1010", isActive: true },
+        select: { id: true },
+      });
+      const configuredAccounts = mapping
+        ? await tx.account.findMany({
+          where: { id: { in: [mapping.debitAccountId, mapping.creditAccountId] }, organizationId: user.organizationId, isActive: true },
+          select: { id: true },
+        })
+        : [];
+      const defaultBusinessAccount = await tx.account.findFirst({
+        where: { organizationId: user.organizationId, code: entry.type === FinanceEntryType.EXPENSE ? "6000" : "4100", isActive: true },
+        select: { id: true },
+      });
+      const debitAccountId = mapping
+        ? (configuredAccounts.some((account) => account.id === mapping.debitAccountId) ? mapping.debitAccountId : null)
+        : entry.type === FinanceEntryType.EXPENSE ? defaultBusinessAccount?.id ?? null : cashAccount?.id ?? null;
+      const creditAccountId = mapping
+        ? (configuredAccounts.some((account) => account.id === mapping.creditAccountId) ? mapping.creditAccountId : null)
+        : entry.type === FinanceEntryType.EXPENSE ? cashAccount?.id ?? null : defaultBusinessAccount?.id ?? null;
+      const period = await tx.fiscalPeriod.findFirst({
+        where: { organizationId: user.organizationId, startsAt: { lte: paidAt }, endsAt: { gte: paidAt }, status: FiscalPeriodStatus.OPEN },
+        select: { id: true },
+      });
+      if (!debitAccountId || !creditAccountId) {
+        accountingWarning = mapping
+          ? " Accounting draft was not created: the mapped account is inactive or unavailable."
+          : " Accounting draft was not created: initialize the chart of accounts or configure a mapping.";
+      } else if (!period) {
+        accountingWarning = " Accounting draft was not created: no open fiscal period covers the payment date.";
+      } else {
+        const journal = await createAccountingDraft(tx, {
+            organizationId: user.organizationId,
+            branchId: entry.branchId,
+            periodId: period.id,
+            createdById: user.id,
+            number: `FIN-${entry.id}`,
+            entryDate: paidAt,
+            description: `${entry.type === FinanceEntryType.INCOME ? "Finance receipt" : "Finance expense"} · ${entry.category} · ${entry.description}`,
+            sourceType: "FINANCE_ENTRY",
+            sourceId: entry.id,
+            lines: [
+              { accountId: debitAccountId, debit: entry.amount, credit: new Prisma.Decimal(0), description: entry.description },
+              { accountId: creditAccountId, debit: new Prisma.Decimal(0), credit: entry.amount, description: entry.description },
+            ],
+        });
+        accountingJournalId = journal.id;
+      }
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: entry.type === FinanceEntryType.INCOME ? "finance.income_received" : "finance.expense_paid",
+          entity: "FinanceEntry",
+          entityId: entry.id,
+          branchId: entry.branchId,
+          metadata: { amount: entry.amount.toFixed(2), method: parsed.data.method, channel: parsed.data.channel, paidAt: paidAt.toISOString(), accountingJournalId, accountingWarning: accountingWarning || null },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("Approved finance entry") || error.message.startsWith("Finance entry was settled") || error.message.startsWith("Select ") || error.message.startsWith("Select an active"))) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Financial records changed concurrently. Refresh and retry." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "This finance entry has already been settled." };
+    throw error;
+  }
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
+  revalidatePath("/reports");
+  return { success: `Financial payment recorded.${accountingWarning}` };
+}
+
+export async function cancelFinanceEntryAction(input: { entryId: string; reason: string }) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({ entryId: z.uuid(), reason: z.string().trim().min(5).max(500) }).safeParse(input);
+  if (!parsed.success) return { error: "Enter a cancellation reason." };
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const entry = await tx.financeEntry.findFirst({
+        where: {
+          id: parsed.data.entryId,
+          organizationId: user.organizationId,
+          status: { in: [FinanceEntryStatus.PENDING_APPROVAL, FinanceEntryStatus.APPROVED] },
+          branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+        },
+        select: { id: true, branchId: true },
+      });
+      if (!entry) throw new Error("Only an unpaid pending or approved entry in your branch scope can be cancelled.");
+      const updated = await tx.financeEntry.updateMany({
+        where: { id: entry.id, organizationId: user.organizationId, status: { in: [FinanceEntryStatus.PENDING_APPROVAL, FinanceEntryStatus.APPROVED] } },
+        data: { status: FinanceEntryStatus.CANCELLED, cancelledById: user.id, cancelledAt: new Date(), cancellationReason: parsed.data.reason },
+      });
+      if (updated.count !== 1) throw new Error("Finance entry changed while being cancelled. Refresh and retry.");
+      await tx.workflowRequest.updateMany({
+        where: { organizationId: user.organizationId, entityType: "FINANCE_ENTRY", entityId: entry.id, status: "PENDING" },
+        data: { status: "CANCELLED", decidedById: user.id, decidedAt: new Date(), decisionNote: parsed.data.reason },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "finance.entry_cancelled",
+          entity: "FinanceEntry",
+          entityId: entry.id,
+          branchId: entry.branchId,
+          metadata: { reason: parsed.data.reason },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("Only an unpaid") || error.message.startsWith("Finance entry changed"))) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Finance entry changed while being cancelled. Refresh and retry." };
+    throw error;
+  }
+  revalidatePath("/finance");
+  revalidatePath("/workflow-center");
+  return { success: "Finance entry cancelled with an audit record." };
+}
+
+export async function createFinanceTransferAction(input: {
+  sourceBranchId: string; destinationBranchId: string; sourceType: string; sourceId: string;
+  destinationType: string; destinationId: string; amount: string; currencyCode: string;
+  reference: string; description: string; occurredAt: string;
+}) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({
+    sourceBranchId: z.uuid(),
+    destinationBranchId: z.uuid(),
+    sourceType: z.nativeEnum(FinanceEndpointType),
+    sourceId: z.uuid(),
+    destinationType: z.nativeEnum(FinanceEndpointType),
+    destinationId: z.uuid(),
+    amount: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/),
+    currencyCode: z.string().trim().regex(/^[A-Z]{3}$/),
+    reference: z.string().trim().max(100),
+    description: z.string().trim().min(3).max(300),
+    occurredAt: z.iso.date(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the transfer details." };
+  const amount = new Prisma.Decimal(parsed.data.amount);
+  if (amount.lessThanOrEqualTo(0)) return { error: "Transfer amount must be greater than zero." };
+  if (parsed.data.sourceType === parsed.data.destinationType && parsed.data.sourceId === parsed.data.destinationId) {
+    return { error: "A financial transfer must have different source and destination accounts." };
+  }
+  const prisma = getPrisma();
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const branches = await tx.branch.findMany({
+        where: {
+          organizationId: user.organizationId,
+          id: { in: [parsed.data.sourceBranchId, parsed.data.destinationBranchId] },
+          status: "ACTIVE",
+          onboardingStatus: BranchOnboardingStatus.ACTIVE,
+          ...(user.scopeAllBranches ? {} : { userAccess: { some: { userId: user.id } } }),
+        },
+        select: { id: true },
+      });
+      if (new Set(branches.map((branch) => branch.id)).size !== 2) throw new Error("Both transfer branches must be active and within your access.");
+      const organization = await tx.organization.findUnique({
+        where: { id: user.organizationId },
+        select: { baseCurrencyCode: true },
+      });
+      if (!organization) throw new Error("Finance organization was not found.");
+
+      const validateEndpoint = async (type: FinanceEndpointType, id: string, branchId: string) => {
+        if (type === FinanceEndpointType.CASH_REGISTER) {
+          if (parsed.data.currencyCode !== organization.baseCurrencyCode) throw new Error("Cash registers use the organization base currency.");
+          const session = await tx.cashSession.findFirst({
+            where: { id, organizationId: user.organizationId, branchId, status: CashSessionStatus.OPEN },
+            select: { id: true },
+          });
+          if (!session) throw new Error("Select an open cash register in the transfer branch.");
+          return { cashSessionId: session.id, bankAccountId: null };
+        }
+        const account = await tx.bankAccount.findFirst({
+          where: {
+            id,
+            organizationId: user.organizationId,
+            isActive: true,
+            currencyCode: parsed.data.currencyCode,
+            OR: [{ branchId: null }, { branchId }],
+          },
+          select: { id: true },
+        });
+        if (!account) throw new Error("Select an active bank account in the transfer currency and branch scope.");
+        return { cashSessionId: null, bankAccountId: account.id };
+      };
+
+      const source = await validateEndpoint(parsed.data.sourceType, parsed.data.sourceId, parsed.data.sourceBranchId);
+      const destination = await validateEndpoint(parsed.data.destinationType, parsed.data.destinationId, parsed.data.destinationBranchId);
+      const rules = await tx.workflowRule.findMany({
+        where: {
+          organizationId: user.organizationId,
+          entityType: "FINANCIAL_TRANSFER",
+          isActive: true,
+          OR: [{ branchId: parsed.data.sourceBranchId }, { branchId: null }],
+        },
+        orderBy: { thresholdAmount: "desc" },
+      });
+      const decision = getFinanceApprovalDecision(rules, parsed.data.sourceBranchId, amount);
+      const requiresApproval = decision.requiresApproval;
+      const request = await tx.financeTransfer.create({
+        data: {
+          organizationId: user.organizationId,
+          sourceBranchId: parsed.data.sourceBranchId,
+          destinationBranchId: parsed.data.destinationBranchId,
+          sourceType: parsed.data.sourceType,
+          destinationType: parsed.data.destinationType,
+          sourceCashSessionId: source.cashSessionId,
+          sourceBankAccountId: source.bankAccountId,
+          destinationCashSessionId: destination.cashSessionId,
+          destinationBankAccountId: destination.bankAccountId,
+          amount,
+          currencyCode: parsed.data.currencyCode,
+          reference: parsed.data.reference || null,
+          description: parsed.data.description,
+          status: requiresApproval ? FinanceTransferStatus.PENDING_APPROVAL : FinanceTransferStatus.APPROVED,
+          requestedById: user.id,
+          ...(!requiresApproval ? { approvedById: user.id, approvedAt: new Date() } : {}),
+          occurredAt: new Date(`${parsed.data.occurredAt}T00:00:00.000Z`),
+        },
+      });
+      if (requiresApproval) {
+        await tx.workflowRequest.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: parsed.data.sourceBranchId,
+            ruleId: decision.rule?.id ?? null,
+            entityType: "FINANCIAL_TRANSFER",
+            entityId: request.id,
+            title: `Internal transfer · ${parsed.data.description}`,
+            amount,
+            approverPermission: decision.rule?.approverPermission ?? "approve_finance_entries",
+            requestedById: user.id,
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: requiresApproval ? "finance.transfer_submitted" : "finance.transfer_auto_approved",
+          entity: "FinanceTransfer",
+          entityId: request.id,
+          branchId: parsed.data.sourceBranchId,
+          metadata: {
+            sourceType: parsed.data.sourceType,
+            destinationType: parsed.data.destinationType,
+            sourceBranchId: parsed.data.sourceBranchId,
+            destinationBranchId: parsed.data.destinationBranchId,
+            amount: amount.toFixed(2),
+            currencyCode: parsed.data.currencyCode,
+          },
+        },
+      });
+      return request;
+    }, { isolationLevel: "Serializable" });
+    revalidatePath("/finance");
+    revalidatePath("/workflow-center");
+    return {
+      success: result.status === FinanceTransferStatus.PENDING_APPROVAL
+        ? "Financial transfer submitted for approval."
+        : "Financial transfer approved by the configured threshold. Complete it to record the movements.",
+      transferId: result.id,
+    };
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("Both transfer") || error.message.startsWith("Finance organization") || error.message.startsWith("Cash registers") || error.message.startsWith("Select "))) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Transfer records changed concurrently. Refresh and retry." };
+    throw error;
+  }
+}
+
+export async function completeFinanceTransferAction(input: { transferId: string }) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({ transferId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { error: "Choose a valid financial transfer." };
+  const prisma = getPrisma();
+  let accountingWarning = "";
+  try {
+    await prisma.$transaction(async (tx) => {
+      const transfer = await tx.financeTransfer.findFirst({
+        where: {
+          id: parsed.data.transferId,
+          organizationId: user.organizationId,
+          status: FinanceTransferStatus.APPROVED,
+          ...(user.scopeAllBranches ? {} : {
+            sourceBranchId: { in: user.branchIds },
+            destinationBranchId: { in: user.branchIds },
+          }),
+        },
+      });
+      if (!transfer) throw new Error("Approved financial transfer not found in your branch scope.");
+      const updated = await tx.financeTransfer.updateMany({
+        where: { id: transfer.id, organizationId: user.organizationId, status: FinanceTransferStatus.APPROVED },
+        data: { status: FinanceTransferStatus.COMPLETED, completedById: user.id, completedAt: new Date() },
+      });
+      if (updated.count !== 1) throw new Error("Transfer changed while being completed. Refresh and retry.");
+
+      if (transfer.sourceType === FinanceEndpointType.CASH_REGISTER) {
+        const sourceSessionId = transfer.sourceCashSessionId;
+        if (!sourceSessionId) throw new Error("The source cash register is no longer open.");
+        const sourceSession = await tx.cashSession.findFirst({
+          where: {
+            id: sourceSessionId,
+            organizationId: user.organizationId,
+            branchId: transfer.sourceBranchId,
+            status: CashSessionStatus.OPEN,
+          },
+          include: { movements: { select: { type: true, amount: true } } },
+        });
+        if (!sourceSession) {
+          throw new Error("The source cash register is no longer open.");
+        }
+        if (calculateCashSessionBalance(sourceSession.movements).lessThan(transfer.amount)) {
+          throw new Error("Transfer amount exceeds the source cash register's available balance.");
+        }
+        await tx.cashMovement.create({
+          data: { sessionId: sourceSessionId, actorId: user.id, financeTransferId: transfer.id, type: CashMovementType.WITHDRAWAL, amount: transfer.amount, reference: transfer.reference, description: `Transfer out · ${transfer.description}`, createdAt: transfer.occurredAt },
+        });
+      } else {
+        if (!transfer.sourceBankAccountId) throw new Error("Source bank account is missing.");
+        const sourceAccount = await tx.bankAccount.findFirst({
+          where: {
+            id: transfer.sourceBankAccountId,
+            organizationId: user.organizationId,
+            isActive: true,
+            currencyCode: transfer.currencyCode,
+            OR: [{ branchId: null }, { branchId: transfer.sourceBranchId }],
+          },
+          select: { openingBalance: true },
+        });
+        if (!sourceAccount) throw new Error("Source bank account is no longer available.");
+        const sourceTransactions = await tx.bankTransaction.aggregate({
+          where: { organizationId: user.organizationId, bankAccountId: transfer.sourceBankAccountId },
+          _sum: { amount: true },
+        });
+        const sourceBalance = sourceAccount.openingBalance.plus(sourceTransactions._sum.amount ?? new Prisma.Decimal(0));
+        if (sourceBalance.lessThan(transfer.amount)) throw new Error("Transfer amount exceeds the source bank account's recorded balance.");
+        await tx.bankTransaction.create({
+          data: { organizationId: user.organizationId, branchId: transfer.sourceBranchId, bankAccountId: transfer.sourceBankAccountId, actorId: user.id, financeTransferId: transfer.id, type: "INTERNAL_TRANSFER_OUT", amount: transfer.amount.negated(), reference: transfer.reference, description: `Transfer out · ${transfer.description}`, occurredAt: transfer.occurredAt },
+        });
+      }
+
+      if (transfer.destinationType === FinanceEndpointType.CASH_REGISTER) {
+        const destinationSessionId = transfer.destinationCashSessionId;
+        if (!destinationSessionId) throw new Error("The destination cash register is no longer open.");
+        const destinationSession = await tx.cashSession.findFirst({
+          where: {
+            id: destinationSessionId,
+            organizationId: user.organizationId,
+            branchId: transfer.destinationBranchId,
+            status: CashSessionStatus.OPEN,
+          },
+          select: { id: true },
+        });
+        if (!destinationSession) {
+          throw new Error("The destination cash register is no longer open.");
+        }
+        await tx.cashMovement.create({
+          data: { sessionId: destinationSessionId, actorId: user.id, financeTransferId: transfer.id, type: CashMovementType.DEPOSIT, amount: transfer.amount, reference: transfer.reference, description: `Transfer in · ${transfer.description}`, createdAt: transfer.occurredAt },
+        });
+      } else {
+        if (!transfer.destinationBankAccountId) throw new Error("Destination bank account is missing.");
+        const destinationAccount = await tx.bankAccount.findFirst({
+          where: {
+            id: transfer.destinationBankAccountId,
+            organizationId: user.organizationId,
+            isActive: true,
+            currencyCode: transfer.currencyCode,
+            OR: [{ branchId: null }, { branchId: transfer.destinationBranchId }],
+          },
+          select: { id: true },
+        });
+        if (!destinationAccount) throw new Error("Destination bank account is no longer available.");
+        await tx.bankTransaction.create({
+          data: { organizationId: user.organizationId, branchId: transfer.destinationBranchId, bankAccountId: transfer.destinationBankAccountId, actorId: user.id, financeTransferId: transfer.id, type: "INTERNAL_TRANSFER_IN", amount: transfer.amount, reference: transfer.reference, description: `Transfer in · ${transfer.description}`, occurredAt: transfer.occurredAt },
+        });
+      }
+      if (transfer.sourceType !== transfer.destinationType) {
+        const [period, accounts] = await Promise.all([
+          tx.fiscalPeriod.findFirst({
+            where: {
+              organizationId: user.organizationId,
+              startsAt: { lte: transfer.occurredAt },
+              endsAt: { gte: transfer.occurredAt },
+              status: FiscalPeriodStatus.OPEN,
+            },
+            select: { id: true },
+          }),
+          tx.account.findMany({
+            where: { organizationId: user.organizationId, code: { in: ["1000", "1010"] }, isActive: true },
+            select: { id: true, code: true },
+          }),
+        ]);
+        const accountsByCode = new Map(accounts.map((account) => [account.code, account.id]));
+        const cashAccountId = accountsByCode.get("1000");
+        const bankAccountId = accountsByCode.get("1010");
+        if (!period || !cashAccountId || !bankAccountId) {
+          accountingWarning = !period
+            ? " Accounting draft was not created: no open fiscal period covers the transfer date."
+            : " Accounting draft was not created: initialize the chart of accounts.";
+        } else {
+          const cashToBank = transfer.sourceType === FinanceEndpointType.CASH_REGISTER;
+          await createAccountingDraft(tx, {
+            organizationId: user.organizationId,
+            branchId: transfer.sourceBranchId === transfer.destinationBranchId ? transfer.sourceBranchId : null,
+            periodId: period.id,
+            createdById: user.id,
+            number: `FIN-TRF-${transfer.id}`,
+            entryDate: transfer.occurredAt,
+            description: `Internal cash/bank transfer · ${transfer.description}`,
+            sourceType: "FINANCIAL_TRANSFER",
+            sourceId: transfer.id,
+            lines: [
+              { accountId: cashToBank ? bankAccountId : cashAccountId, debit: transfer.amount, credit: new Prisma.Decimal(0), description: "Internal transfer between cash and bank" },
+              { accountId: cashToBank ? cashAccountId : bankAccountId, debit: new Prisma.Decimal(0), credit: transfer.amount, description: "Internal transfer between cash and bank" },
+            ],
+          });
+        }
+      }
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "finance.transfer_completed",
+          entity: "FinanceTransfer",
+          entityId: transfer.id,
+          branchId: transfer.sourceBranchId,
+          metadata: { amount: transfer.amount.toFixed(2), currencyCode: transfer.currencyCode, destinationBranchId: transfer.destinationBranchId, accountingWarning: accountingWarning || null },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("Approved financial transfer") || error.message.startsWith("Transfer changed") || error.message.startsWith("The source cash") || error.message.startsWith("The destination cash") || error.message.startsWith("Transfer amount exceeds") || error.message.startsWith("Source bank") || error.message.startsWith("Destination bank"))) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Transfer changed concurrently. Refresh and retry." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "Transfer movements already exist. Refresh the transfer status." };
+    throw error;
+  }
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
+  revalidatePath("/workflow-center");
+  return { success: `Internal transfer completed. It is not recorded as income or expense.${accountingWarning}` };
+}
+
+export async function createRecurringExpenseAction(input: {
+  branchId: string; title: string; category: string; description: string; amount: string;
+  method: string; interval: string; nextDueAt: string;
+}) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({
+    branchId: z.uuid(),
+    title: z.string().trim().min(2).max(120),
+    category: z.string().trim().min(2).max(80),
+    description: z.string().trim().min(3).max(300),
+    amount: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/),
+    method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL", "OTHER"]),
+    interval: z.nativeEnum(RecurringExpenseInterval),
+    nextDueAt: z.iso.date(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the recurring expense schedule." };
+  const amount = new Prisma.Decimal(parsed.data.amount);
+  if (amount.lessThanOrEqualTo(0)) return { error: "Recurring expense amount must be greater than zero." };
+  const branch = await getPrisma().branch.findFirst({
+    where: branchScope(user, parsed.data.branchId),
+    select: { id: true },
+  });
+  if (!branch) return { error: "Select a branch within your access." };
+  const prisma = getPrisma();
+  await prisma.$transaction(async (tx) => {
+    const created = await tx.recurringExpense.create({
+      data: {
+        organizationId: user.organizationId,
+        branchId: branch.id,
+        createdById: user.id,
+        title: parsed.data.title,
+        category: parsed.data.category,
+        description: parsed.data.description,
+        amount,
+        method: parsed.data.method,
+        interval: parsed.data.interval,
+        nextDueAt: new Date(`${parsed.data.nextDueAt}T00:00:00.000Z`),
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "finance.recurring_expense_created",
+        entity: "RecurringExpense",
+        entityId: created.id,
+        branchId: created.branchId,
+        metadata: { title: created.title, amount: amount.toFixed(2), interval: created.interval, nextDueAt: created.nextDueAt.toISOString() },
+      },
+    });
     return created;
   });
   revalidatePath("/finance");
-  revalidatePath("/reports");
-  return { success: `${parsed.data.type === "INCOME" ? "Income" : "Expense"} of ${amount.toFixed(2)} recorded.`, entryId: entry.id };
+  return { success: "Recurring expense schedule created. Payments are never automatic." };
 }
 
-export async function openCashSessionAction(input: { branchId: string; openingBalance: string; notes: string }) {
+export async function setRecurringExpenseActiveAction(input: { scheduleId: string; isActive: boolean }) {
   const user = await requirePermission("manage_payments");
-  const parsed = z.object({ branchId: z.uuid(), openingBalance: z.string().regex(/^\d+(?:\.\d{1,2})?$/), notes: z.string().trim().max(300) }).safeParse(input);
+  const parsed = z.object({ scheduleId: z.uuid(), isActive: z.boolean() }).safeParse(input);
+  if (!parsed.success) return { error: "Choose a valid recurring expense schedule." };
+  const prisma = getPrisma();
+  const found = await prisma.$transaction(async (tx) => {
+    const schedule = await tx.recurringExpense.findFirst({
+      where: {
+        id: parsed.data.scheduleId,
+        organizationId: user.organizationId,
+        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      },
+      select: { id: true, branchId: true },
+    });
+    if (!schedule) return false;
+    await tx.recurringExpense.update({ where: { id: schedule.id }, data: { isActive: parsed.data.isActive } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: parsed.data.isActive ? "finance.recurring_expense_activated" : "finance.recurring_expense_paused",
+        entity: "RecurringExpense",
+        entityId: schedule.id,
+        branchId: schedule.branchId,
+      },
+    });
+    return true;
+  });
+  if (!found) return { error: "Recurring expense schedule was not found in your branch scope." };
+  revalidatePath("/finance");
+  return { success: parsed.data.isActive ? "Recurring expense schedule activated." : "Recurring expense schedule paused." };
+}
+
+export async function generateRecurringExpenseDraftsAction() {
+  const user = await requirePermission("manage_payments");
+  const result = await generateDueRecurringExpenseDrafts({
+    organizationId: user.organizationId,
+    actorId: user.id,
+    ...(!user.scopeAllBranches ? { branchIds: user.branchIds } : {}),
+  });
+  revalidatePath("/finance");
+  revalidatePath("/workflow-center");
+  return {
+    success: `${result.generated} recurring expense draft${result.generated === 1 ? "" : "s"} generated. No payment was made.${result.skippedConcurrent ? ` ${result.skippedConcurrent} changed concurrently and can be retried.` : ""}`,
+  };
+}
+
+export async function openCashSessionAction(input: { branchId: string; registerName: string; openingBalance: string; notes: string }) {
+  const user = await requirePermission("manage_payments");
+  const parsed = z.object({
+    branchId: z.uuid(),
+    registerName: z.string().trim().min(2).max(80),
+    openingBalance: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
+    notes: z.string().trim().max(300),
+  }).safeParse(input);
   if (!parsed.success) return { error: "Enter a valid opening balance and branch." };
   const openingBalance = new Prisma.Decimal(parsed.data.openingBalance);
   if (openingBalance.lessThan(0)) return { error: "Opening balance cannot be negative." };
@@ -70,24 +786,27 @@ export async function openCashSessionAction(input: { branchId: string; openingBa
   if (!branch) return { error: "Select a branch within your access." };
   try {
     const session = await prisma.$transaction(async (tx) => {
-      const open = await tx.cashSession.findFirst({ where: { branchId: branch.id, status: CashSessionStatus.OPEN }, select: { id: true } });
-      if (open) throw new Error("A cash drawer is already open for this branch.");
+      const open = await tx.cashSession.findFirst({
+        where: { branchId: branch.id, registerName: parsed.data.registerName, status: { in: [CashSessionStatus.OPEN, CashSessionStatus.PENDING_APPROVAL] } },
+        select: { id: true },
+      });
+      if (open) throw new Error("This cash register is already active or awaiting close approval at the selected branch.");
       const created = await tx.cashSession.create({
         data: {
           organizationId: user.organizationId, branchId: branch.id, openedById: user.id,
-          openingBalance, notes: parsed.data.notes || null,
+          registerName: parsed.data.registerName, openingBalance, notes: parsed.data.notes || null,
           movements: { create: { actorId: user.id, type: CashMovementType.OPENING, amount: openingBalance, description: parsed.data.notes || "Opening float" } },
         },
       });
-      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "cash_session.opened", entity: "CashSession", entityId: created.id, branchId: branch.id, metadata: { openingBalance: openingBalance.toFixed(2) } } });
+      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "cash_session.opened", entity: "CashSession", entityId: created.id, branchId: branch.id, metadata: { registerName: created.registerName, openingBalance: openingBalance.toFixed(2) } } });
       return created;
     }, { isolationLevel: "Serializable" });
     revalidatePath("/finance");
     return { success: "Cash drawer opened.", sessionId: session.id };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "The cash drawer changed concurrently. Refresh and retry." };
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "A cash drawer is already open for this branch." };
-    if (error instanceof Error && error.message.startsWith("A cash drawer")) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "This cash register is already active or awaiting close approval at the selected branch." };
+    if (error instanceof Error && error.message.startsWith("This cash register")) return { error: error.message };
     throw error;
   }
 }
@@ -105,15 +824,24 @@ export async function recordCashMovementAction(input: { sessionId: string; type:
   const amount = new Prisma.Decimal(parsed.data.amount);
   if (amount.isZero() || (parsed.data.type !== "ADJUSTMENT" && amount.lessThan(0))) return { error: "Enter a positive amount. Only adjustments may be negative." };
   const prisma = getPrisma();
-  const session = await prisma.cashSession.findFirst({
-    where: { id: parsed.data.sessionId, organizationId: user.organizationId, status: CashSessionStatus.OPEN, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-    select: { id: true, branchId: true },
-  });
-  if (!session) return { error: "Open cash drawer not found in your branch scope." };
-  await prisma.$transaction(async (tx) => {
-    await tx.cashMovement.create({ data: { sessionId: session.id, actorId: user.id, type: parsed.data.type as CashMovementType, amount, description: parsed.data.description, reference: parsed.data.reference || null } });
-    await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "cash_movement.recorded", entity: "CashSession", entityId: session.id, branchId: session.branchId, metadata: { type: parsed.data.type, amount: amount.toFixed(2), reference: parsed.data.reference } } });
-  });
+  try {
+    await prisma.$transaction(async (tx) => {
+      const session = await tx.cashSession.findFirst({
+        where: { id: parsed.data.sessionId, organizationId: user.organizationId, status: CashSessionStatus.OPEN, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
+        include: { movements: { select: { type: true, amount: true } } },
+      });
+      if (!session) throw new Error("Open cash drawer not found in your branch scope.");
+      const currentBalance = calculateCashSessionBalance(session.movements);
+      const resultingBalance = calculateCashMovementBalance(currentBalance, parsed.data.type, amount);
+      if (resultingBalance.lessThan(0)) throw new Error("Cash movement exceeds the drawer's available balance.");
+      await tx.cashMovement.create({ data: { sessionId: session.id, actorId: user.id, type: parsed.data.type as CashMovementType, amount, description: parsed.data.description, reference: parsed.data.reference || null } });
+      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "cash_movement.recorded", entity: "CashSession", entityId: session.id, branchId: session.branchId, metadata: { type: parsed.data.type, amount: amount.toFixed(2), reference: parsed.data.reference } } });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("Open cash drawer") || error.message.startsWith("Cash movement exceeds"))) return { error: error.message };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Cash drawer changed concurrently. Refresh and retry." };
+    throw error;
+  }
   revalidatePath("/finance");
   return { success: "Cash movement recorded." };
 }
@@ -125,7 +853,7 @@ export async function closeCashSessionAction(input: { sessionId: string; counted
   const counted = new Prisma.Decimal(parsed.data.countedBalance);
   const prisma = getPrisma();
   try {
-    const difference = await prisma.$transaction(async (tx) => {
+    const closeResult = await prisma.$transaction(async (tx) => {
       const session = await tx.cashSession.findFirst({
         where: { id: parsed.data.sessionId, organizationId: user.organizationId, status: CashSessionStatus.OPEN, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
         include: { movements: { select: { type: true, amount: true } } },
@@ -137,17 +865,67 @@ export async function closeCashSessionAction(input: { sessionId: string; counted
         return balance.plus(movement.amount);
       }, new Prisma.Decimal(0));
       const delta = counted.minus(expected).toDecimalPlaces(2);
+      const rules = await tx.workflowRule.findMany({
+        where: {
+          organizationId: user.organizationId,
+          entityType: "CASH_SESSION_CLOSE",
+          isActive: true,
+          OR: [{ branchId: session.branchId }, { branchId: null }],
+        },
+        orderBy: { thresholdAmount: "desc" },
+      });
+      const approvalDecision = getFinanceApprovalDecision(rules, session.branchId, delta.abs());
+      const requiresApproval = rules.length > 0 && approvalDecision.rule !== null;
       const updated = await tx.cashSession.updateMany({
         where: { id: session.id, status: CashSessionStatus.OPEN },
-        data: { status: CashSessionStatus.CLOSED, expectedBalance: expected, countedBalance: counted, difference: delta, closedAt: new Date(), closedById: user.id, notes: parsed.data.notes || session.notes },
+        data: {
+          status: requiresApproval ? CashSessionStatus.PENDING_APPROVAL : CashSessionStatus.CLOSED,
+          expectedBalance: expected,
+          countedBalance: counted,
+          difference: delta,
+          closedAt: requiresApproval ? null : new Date(),
+          closedById: requiresApproval ? null : user.id,
+          notes: parsed.data.notes || session.notes,
+        },
       });
       if (updated.count !== 1) throw new Error("Cash drawer was closed concurrently. Refresh and retry.");
-      await tx.cashMovement.create({ data: { sessionId: session.id, actorId: user.id, type: CashMovementType.CLOSING, amount: new Prisma.Decimal(0), description: `Expected ${expected.toFixed(2)}, counted ${counted.toFixed(2)}.` } });
-      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "cash_session.closed", entity: "CashSession", entityId: session.id, branchId: session.branchId, metadata: { expected: expected.toFixed(2), counted: counted.toFixed(2), difference: delta.toFixed(2) } } });
-      return delta;
+      if (requiresApproval) {
+        await tx.workflowRequest.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: session.branchId,
+            ruleId: approvalDecision.rule?.id,
+            entityType: "CASH_SESSION_CLOSE",
+            entityId: session.id,
+            title: `Cash close · ${session.registerName} · expected ${expected.toFixed(2)}, counted ${counted.toFixed(2)}, variance ${delta.toFixed(2)}`,
+            amount: delta.abs(),
+            approverPermission: approvalDecision.rule?.approverPermission ?? "approve_finance_entries",
+            requestedById: user.id,
+          },
+        });
+      } else {
+        await tx.cashMovement.create({ data: { sessionId: session.id, actorId: user.id, type: CashMovementType.CLOSING, amount: new Prisma.Decimal(0), description: `Expected ${expected.toFixed(2)}, counted ${counted.toFixed(2)}.` } });
+      }
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: requiresApproval ? "cash_session.close_requested" : "cash_session.closed",
+          entity: "CashSession",
+          entityId: session.id,
+          branchId: session.branchId,
+          metadata: { registerName: session.registerName, expected: expected.toFixed(2), counted: counted.toFixed(2), difference: delta.toFixed(2), status: requiresApproval ? "PENDING_APPROVAL" : "CLOSED" },
+        },
+      });
+      return { difference: delta, requiresApproval };
     }, { isolationLevel: "Serializable" });
     revalidatePath("/finance");
-    return { success: `Cash drawer closed. Variance: ${difference.toFixed(2)}.` };
+    if (closeResult.requiresApproval) revalidatePath("/workflow-center");
+    return {
+      success: closeResult.requiresApproval
+        ? `Cash drawer close submitted for approval. Variance: ${closeResult.difference.toFixed(2)}.`
+        : `Cash drawer closed. Variance: ${closeResult.difference.toFixed(2)}.`,
+    };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Cash drawer changed concurrently. Refresh and retry." };
     if (error instanceof Error && (error.message.startsWith("Open cash drawer") || error.message.startsWith("Cash drawer was closed"))) return { error: error.message };
@@ -156,7 +934,7 @@ export async function closeCashSessionAction(input: { sessionId: string; counted
 }
 
 const defaultAccounts = [
-  ["1000", "Cash on hand", "ASSET"], ["1010", "Bank accounts", "ASSET"], ["1100", "Customer receivables", "ASSET"],
+  ["1000", "Cash on hand", "ASSET"], ["1010", "Bank accounts", "ASSET"], ["1100", "Customer receivables", "ASSET"], ["1110", "Input tax receivable", "ASSET"],
   ["1200", "Inventory", "ASSET"], ["2000", "Supplier payables", "LIABILITY"], ["2100", "Output tax payable", "LIABILITY"], ["2200", "Customer advances", "LIABILITY"], ["3000", "Owner equity", "EQUITY"],
   ["4000", "Sales revenue", "INCOME"], ["4100", "Other income", "INCOME"], ["4200", "Sales returns and allowances", "INCOME"], ["5000", "Cost of goods sold", "EXPENSE"],
   ["6000", "Operating expenses", "EXPENSE"],
@@ -198,6 +976,85 @@ export async function createAccountAction(input: { code: string; name: string; t
   }
   revalidatePath("/accounting");
   return { success: "Account created." };
+}
+
+export async function saveFinanceAccountingRuleAction(input: {
+  branchId: string; entryType: string; category: string; debitAccountId: string; creditAccountId: string;
+}) {
+  const user = await requirePermission("manage_accounting");
+  const parsed = z.object({
+    branchId: z.union([z.uuid(), z.literal("")]),
+    entryType: z.nativeEnum(FinanceEntryType),
+    category: z.string().trim().min(2).max(80),
+    debitAccountId: z.uuid(),
+    creditAccountId: z.uuid(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the accounting mapping." };
+  if (parsed.data.debitAccountId === parsed.data.creditAccountId) return { error: "Debit and credit accounts must be different." };
+  const prisma = getPrisma();
+  const [branch, accounts] = await Promise.all([
+    parsed.data.branchId ? prisma.branch.findFirst({ where: branchScope(user, parsed.data.branchId), select: { id: true } }) : Promise.resolve(null),
+    prisma.account.findMany({
+      where: { id: { in: [parsed.data.debitAccountId, parsed.data.creditAccountId] }, organizationId: user.organizationId, isActive: true },
+      select: { id: true, type: true },
+    }),
+  ]);
+  if (parsed.data.branchId && !branch) return { error: "Select a branch within your access." };
+  const debitAccount = accounts.find((account) => account.id === parsed.data.debitAccountId);
+  const creditAccount = accounts.find((account) => account.id === parsed.data.creditAccountId);
+  if (!debitAccount || !creditAccount) return { error: "Select active accounts from this organization." };
+  const expectedDebitType = parsed.data.entryType === FinanceEntryType.EXPENSE ? AccountType.EXPENSE : AccountType.ASSET;
+  const expectedCreditType = parsed.data.entryType === FinanceEntryType.EXPENSE ? AccountType.ASSET : AccountType.INCOME;
+  if (debitAccount.type !== expectedDebitType || creditAccount.type !== expectedCreditType) {
+    return { error: `For ${parsed.data.entryType.toLowerCase()} entries, map a ${expectedDebitType.toLowerCase()} debit and ${expectedCreditType.toLowerCase()} credit.` };
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.financeAccountingRule.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          branchId: branch?.id ?? null,
+          entryType: parsed.data.entryType,
+          category: parsed.data.category,
+        },
+        select: { id: true },
+      });
+      const rule = existing
+        ? await tx.financeAccountingRule.update({
+          where: { id: existing.id },
+          data: { debitAccountId: debitAccount.id, creditAccountId: creditAccount.id, createdById: user.id, isActive: true },
+        })
+        : await tx.financeAccountingRule.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch?.id ?? null,
+            createdById: user.id,
+            entryType: parsed.data.entryType,
+            category: parsed.data.category,
+            debitAccountId: debitAccount.id,
+            creditAccountId: creditAccount.id,
+          },
+        });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: existing ? "accounting.finance_mapping_updated" : "accounting.finance_mapping_created",
+          entity: "FinanceAccountingRule",
+          entityId: rule.id,
+          branchId: branch?.id,
+          metadata: { entryType: rule.entryType, category: rule.category, debitAccountId: rule.debitAccountId, creditAccountId: rule.creditAccountId },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "This accounting mapping already exists. Refresh and edit it instead." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Accounting mappings changed concurrently. Refresh and retry." };
+    throw error;
+  }
+  revalidatePath("/accounting");
+  revalidatePath("/finance");
+  return { success: "Finance accounting mapping saved." };
 }
 
 export async function createJournalEntryAction(input: {

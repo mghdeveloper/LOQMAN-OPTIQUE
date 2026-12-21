@@ -284,9 +284,9 @@ export function OperationsWorkspace({
     }}>
       <h2><Workflow size={17}/>Configure approval threshold</h2>
       <input name="ruleName" required minLength={2} maxLength={120} placeholder="Rule name"/>
-      <SearchableSelect ariaLabel="Workflow record type" name="entityType" options={["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "EXPENSE", "OTHER"].map((value) => ({ value, label: value.replaceAll("_", " ") }))}/>
+      <SearchableSelect ariaLabel="Workflow record type" name="entityType" options={["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "FINANCE_ENTRY", "FINANCIAL_TRANSFER", "CASH_SESSION_CLOSE", "EXPENSE", "OTHER"].map((value) => ({ value, label: value.replaceAll("_", " ") }))}/>
       <label>Approval threshold (MAD)<input name="thresholdAmount" type="number" min="0" step="0.01" required/></label>
-      <SearchableSelect ariaLabel="Approver permission" name="approverPermission" options={[{ value: "approve_budgets", label: "Budget approver" }, { value: "approve_purchase_orders", label: "Purchase order approver" }, { value: "approve_stock_transfers", label: "Stock transfer approver" }, { value: "manage_payments", label: "Finance payment manager" }]}/>
+      <SearchableSelect ariaLabel="Approver permission" name="approverPermission" options={[{ value: "approve_budgets", label: "Budget approver" }, { value: "approve_purchase_orders", label: "Purchase order approver" }, { value: "approve_stock_transfers", label: "Stock transfer approver" }, { value: "approve_finance_entries", label: "Finance approver" }]}/>
       <SearchableSelect ariaLabel="Rule branch scope" name="ruleBranchId" options={[{ value: "", label: "All branches" }, ...branches.map((branch) => ({ value: branch.id, label: branch.name }))]}/>
       <button className="primary-button action-button" disabled={busy}><Plus size={14}/>Save rule</button>{feedbackNode()}
     </form>}
@@ -300,10 +300,10 @@ export function OperationsWorkspace({
     }}>
       <h2><Send size={17}/>Submit approval request</h2>
       <SearchableSelect ariaLabel="Approval branch" name="requestBranchId" options={[{ value: "", label: "Organization-wide" }, ...branches.map((branch) => ({ value: branch.id, label: branch.name }))]}/>
-      <SearchableSelect ariaLabel="Approval type" name="requestType" options={["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "EXPENSE", "OTHER"].map((value) => ({ value, label: value.replaceAll("_", " ") }))}/>
+      <SearchableSelect ariaLabel="Approval type" name="requestType" options={["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "FINANCE_ENTRY", "FINANCIAL_TRANSFER", "CASH_SESSION_CLOSE", "EXPENSE", "OTHER"].map((value) => ({ value, label: value.replaceAll("_", " ") }))}/>
       <input name="requestTitle" required minLength={3} maxLength={160} placeholder="Request summary"/>
       <label>Amount (MAD)<input name="requestAmount" type="number" min="0" step="0.01" defaultValue="0"/></label>
-      <SearchableSelect ariaLabel="Required approval capability" name="requestApprover" options={[{ value: "approve_budgets", label: "Budget approver" }, { value: "approve_purchase_orders", label: "Purchase order approver" }, { value: "approve_stock_transfers", label: "Stock transfer approver" }, { value: "manage_payments", label: "Finance payment manager" }]}/>
+      <SearchableSelect ariaLabel="Required approval capability" name="requestApprover" options={[{ value: "approve_budgets", label: "Budget approver" }, { value: "approve_purchase_orders", label: "Purchase order approver" }, { value: "approve_stock_transfers", label: "Stock transfer approver" }, { value: "approve_finance_entries", label: "Finance approver" }]}/>
       <button className="secondary-button action-button" disabled={busy}><Send size={14}/>Submit request</button>
     </form>}
     {feedbackNode()}

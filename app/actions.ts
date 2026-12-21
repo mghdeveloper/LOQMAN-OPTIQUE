@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { createSession, getCurrentUser, hashToken, requirePermission, requireUser } from "@/lib/auth";
+import { getAccessibleLandingPath } from "@/lib/erp-navigation";
 import { getPrisma } from "@/lib/prisma";
 import { decrementInventoryWithBatches, loadSaleableBatchStock } from "@/lib/inventory-batches";
 import { BRANCH_SETUP_STEPS, ORGANIZATION_SETUP_STEPS } from "@/lib/onboarding";
@@ -37,7 +38,8 @@ export async function loginAction(_previous: LoginState, formData: FormData): Pr
   await prisma.auditLog.create({
     data: { organizationId: user.organizationId, actorId: user.id, action: "auth.login", entity: "User", entityId: user.id },
   });
-  redirect("/dashboard");
+  const sessionUser = await getCurrentUser();
+  redirect(getAccessibleLandingPath(sessionUser?.permissions ?? new Set(), sessionUser?.roles ?? []));
 }
 
 export async function logoutAction() {

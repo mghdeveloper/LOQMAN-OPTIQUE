@@ -527,8 +527,8 @@ export async function createWorkflowRuleAction(input: {
 }) {
   const user = await requirePermission("manage_workflows");
   const parsed = z.object({
-    name: z.string().trim().min(2).max(120), entityType: z.enum(["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "EXPENSE", "OTHER"]),
-    thresholdAmount: amountInput, approverPermission: z.enum(["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "manage_payments"]),
+    name: z.string().trim().min(2).max(120), entityType: z.enum(["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "FINANCE_ENTRY", "FINANCIAL_TRANSFER", "CASH_SESSION_CLOSE", "EXPENSE", "OTHER"]),
+    thresholdAmount: amountInput, approverPermission: z.enum(["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "approve_finance_entries", "manage_payments"]),
     branchId: z.union([z.uuid(), z.literal("")]),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review workflow rule details." };
@@ -548,9 +548,9 @@ export async function createWorkflowRequestAction(input: {
 }) {
   const user = await requirePermission("view_workflows");
   const parsed = z.object({
-    branchId: z.union([z.uuid(), z.literal("")]), entityType: z.enum(["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "EXPENSE", "OTHER"]),
+    branchId: z.union([z.uuid(), z.literal("")]), entityType: z.enum(["BUDGET", "BUDGET_SPEND", "PURCHASE_ORDER", "STOCK_TRANSFER", "FINANCE_ENTRY", "FINANCIAL_TRANSFER", "CASH_SESSION_CLOSE", "EXPENSE", "OTHER"]),
     title: z.string().trim().min(3).max(160), amount: amountInput,
-    approverPermission: z.enum(["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "manage_payments"]),
+    approverPermission: z.enum(["approve_budgets", "approve_purchase_orders", "approve_stock_transfers", "approve_finance_entries", "manage_payments"]),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review approval request." };
   if (parsed.data.amount.lessThan(0)) return { error: "Request amount cannot be negative." };
@@ -576,6 +576,7 @@ export async function reviewWorkflowRequestAction(input: { requestId: string; de
     },
   });
   if (!request) return { error: "Pending approval was not found in your authorized scope." };
+  if (request.requestedById === user.id) return { error: "You cannot approve your own request." };
   await requirePermission(request.approverPermission);
   try {
     await prisma.$transaction(async (tx) => {
@@ -589,6 +590,51 @@ export async function reviewWorkflowRequestAction(input: { requestId: string; de
           where: { id: request.entityId, organizationId: user.organizationId, status: "PENDING_APPROVAL" },
           data: { status: parsed.data.decision, reviewedById: user.id, reviewedAt: new Date(), reviewNote: parsed.data.note || null },
         });
+      }
+      if (request.entityType === "FINANCE_ENTRY" && request.entityId) {
+        const financeEntryChanged = await tx.financeEntry.updateMany({
+          where: { id: request.entityId, organizationId: user.organizationId, status: "PENDING_APPROVAL" },
+          data: {
+            status: parsed.data.decision === "APPROVED" ? "APPROVED" : "REJECTED",
+            ...(parsed.data.decision === "APPROVED" ? { approvedById: user.id, approvedAt: new Date() } : {}),
+          },
+        });
+        if (financeEntryChanged.count !== 1) throw new Error("Finance entry is no longer awaiting approval.");
+      }
+      if (request.entityType === "CASH_SESSION_CLOSE" && request.entityId) {
+        const session = await tx.cashSession.findFirst({
+          where: { id: request.entityId, organizationId: user.organizationId, status: "PENDING_APPROVAL" },
+          select: { id: true, branchId: true, expectedBalance: true, countedBalance: true, registerName: true },
+        });
+        if (!session) throw new Error("Cash register close is no longer awaiting approval.");
+        const updated = await tx.cashSession.updateMany({
+          where: { id: session.id, organizationId: user.organizationId, status: "PENDING_APPROVAL" },
+          data: parsed.data.decision === "APPROVED"
+            ? { status: "CLOSED", closedAt: new Date(), closedById: request.requestedById }
+            : { status: "OPEN", expectedBalance: null, countedBalance: null, difference: null, closedAt: null, closedById: null },
+        });
+        if (updated.count !== 1) throw new Error("Cash register close changed while being reviewed.");
+        if (parsed.data.decision === "APPROVED") {
+          await tx.cashMovement.create({
+            data: {
+              sessionId: session.id,
+              actorId: user.id,
+              type: "CLOSING",
+              amount: new Prisma.Decimal(0),
+              description: `Approved close · expected ${session.expectedBalance?.toFixed(2) ?? "0.00"}, counted ${session.countedBalance?.toFixed(2) ?? "0.00"}.`,
+            },
+          });
+        }
+      }
+      if (request.entityType === "FINANCIAL_TRANSFER" && request.entityId) {
+        const transferChanged = await tx.financeTransfer.updateMany({
+          where: { id: request.entityId, organizationId: user.organizationId, status: "PENDING_APPROVAL" },
+          data: {
+            status: parsed.data.decision === "APPROVED" ? "APPROVED" : "REJECTED",
+            ...(parsed.data.decision === "APPROVED" ? { approvedById: user.id, approvedAt: new Date() } : {}),
+          },
+        });
+        if (transferChanged.count !== 1) throw new Error("Financial transfer is no longer awaiting approval.");
       }
       if (request.entityType === "BUDGET_SPEND" && parsed.data.decision === "APPROVED" && request.branchId) {
         await tx.financeEntry.create({ data: {
@@ -606,11 +652,13 @@ export async function reviewWorkflowRequestAction(input: { requestId: string; de
     }, { isolationLevel: "Serializable" });
   } catch (error) {
     if (error instanceof Error && error.message === "This request was already reviewed. Refresh the list.") return { error: error.message };
+    if (error instanceof Error && ["Finance entry is no longer awaiting approval.", "Cash register close is no longer awaiting approval.", "Cash register close changed while being reviewed.", "Financial transfer is no longer awaiting approval."].includes(error.message)) return { error: error.message };
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Request state changed concurrently. Refresh the list." };
     throw error;
   }
   revalidatePath("/workflow-center");
   revalidatePath("/budgets");
+  revalidatePath("/finance");
   return { success: `Request ${parsed.data.decision.toLocaleLowerCase()}.` };
 }
 

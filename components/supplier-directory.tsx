@@ -29,17 +29,22 @@ type SupplierCard = {
   openOrders: number;
   lastPurchase: string | null;
 };
-type InvoiceOption = { id: string; supplierId: string; number: string; total: string; paidAmount: string; status: string; dueAt: string | null };
+type InvoiceOption = { id: string; supplierId: string; branchId: string; number: string; total: string; paidAmount: string; status: string; dueAt: string | null };
+type BranchOption = { id: string; name: string };
+type BankAccountOption = { id: string; branchId: string | null; name: string; currencyCode: string };
 type StatementEntry = { id: string; type: string; reference: string; description: string; amount: string; createdAt: string };
 
 const money = (value: string, currency: string) => `${new Intl.NumberFormat("en", { maximumFractionDigits: 0 }).format(Number(value))} ${currency}`;
 
-export function SupplierDirectory({ suppliers, invoices }: { suppliers: SupplierCard[]; invoices: InvoiceOption[] }) {
+export function SupplierDirectory({ suppliers, invoices, branches, bankAccounts, baseCurrencyCode }: { suppliers: SupplierCard[]; invoices: InvoiceOption[]; branches: BranchOption[]; bankAccounts: BankAccountOption[]; baseCurrencyCode: string }) {
   const [query, setQuery] = useState("");
   const [paymentSupplierId, setPaymentSupplierId] = useState("");
   const [invoiceId, setInvoiceId] = useState("");
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
+  const [paymentBranchId, setPaymentBranchId] = useState(branches[0]?.id ?? "");
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [exchangeRate, setExchangeRate] = useState("1");
   const [paymentReference, setPaymentReference] = useState("");
   const [paidAt, setPaidAt] = useState(new Date().toISOString().slice(0, 10));
   const [statementSupplierId, setStatementSupplierId] = useState("");
@@ -58,11 +63,14 @@ export function SupplierDirectory({ suppliers, invoices }: { suppliers: Supplier
   const active = suppliers.filter((supplier) => supplier.status === "ACTIVE").length;
   const selectedSupplier = suppliers.find((supplier) => supplier.id === paymentSupplierId);
   const selectedInvoices = invoices.filter((invoice) => invoice.supplierId === paymentSupplierId && !["PAID", "VOID"].includes(invoice.status));
+  const availableBankAccounts = bankAccounts.filter((account) =>
+    account.currencyCode === selectedSupplier?.currencyCode && (account.branchId === null || account.branchId === paymentBranchId),
+  );
 
   async function submitPayment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
-      const result = await recordSupplierPaymentAction({ supplierId: paymentSupplierId, invoiceId, amount: paymentAmount, method: paymentMethod, reference: paymentReference, paidAt });
+      const result = await recordSupplierPaymentAction({ supplierId: paymentSupplierId, invoiceId, amount: paymentAmount, method: paymentMethod, branchId: paymentBranchId, bankAccountId, exchangeRate, reference: paymentReference, paidAt });
       setFailed(Boolean(result.error)); setMessage(result.error ?? result.success ?? "");
       if (result.success) { setPaymentSupplierId(""); setPaymentAmount(""); setPaymentReference(""); router.refresh(); }
     } finally { setBusy(false); }
@@ -99,7 +107,7 @@ export function SupplierDirectory({ suppliers, invoices }: { suppliers: Supplier
         <div className="supplier-bottom">{supplier.email && <a href={`mailto:${supplier.email}`}>{supplier.email}</a>}{supplier.website && <a href={supplier.website} target="_blank" rel="noreferrer">Website <ArrowUpRight size={12}/></a>}{average && <span className="supplier-rating">Score {average}/5</span>}{supplier.lastPurchase && <small>Last order {new Date(supplier.lastPurchase).toLocaleDateString()}</small>}</div>
         <div className="purchase-actions">
           <button type="button" className="secondary-button action-button" onClick={() => { setStatementSupplierId(supplier.id); setStatementRows([]); setStatementCursor(""); void loadStatement(supplier.id); }}><FileText size={14}/>Account statement</button>
-          <button type="button" className="secondary-button action-button" disabled={Number(supplier.balance) <= 0} onClick={() => { setPaymentSupplierId(supplier.id); setInvoiceId(""); setPaymentAmount(""); }}><WalletCards size={14}/>Record payment</button>
+          <button type="button" className="secondary-button action-button" disabled={Number(supplier.balance) <= 0} onClick={() => { setPaymentSupplierId(supplier.id); setInvoiceId(""); setPaymentAmount(""); setPaymentMethod("BANK_TRANSFER"); setBankAccountId(""); setExchangeRate("1"); }}><WalletCards size={14}/>Record payment</button>
         </div>
       </article>;
     })}</div>}
@@ -109,9 +117,12 @@ export function SupplierDirectory({ suppliers, invoices }: { suppliers: Supplier
         <div className="modal-head"><div><h2 id="supplier-payment-title">Record supplier payment</h2><p>{selectedSupplier?.name} · outstanding balance {selectedSupplier ? money(selectedSupplier.balance, selectedSupplier.currencyCode) : ""}</p></div><button className="icon-button" aria-label="Close dialog" onClick={() => setPaymentSupplierId("")}><X size={17}/></button></div>
       {message && <p className={failed ? "form-error" : "form-success"} role={failed ? "alert" : "status"}>{message}</p>}
         <form onSubmit={submitPayment}><div className="modal-fields">
-          <div className="field"><label htmlFor="payment-invoice">Apply to invoice</label><SearchableSelect ariaLabel="Apply to invoice" searchPlaceholder="Search invoices" value={invoiceId} options={[{ value: "", label: "Unallocated account payment" }, ...selectedInvoices.map((invoice) => ({ value: invoice.id, label: `${invoice.number} · due ${money(String(Number(invoice.total) - Number(invoice.paidAmount)), selectedSupplier?.currencyCode ?? "MAD")}` }))]} onChange={setInvoiceId}/></div>
+          <div className="field"><label htmlFor="payment-invoice">Apply to invoice</label><SearchableSelect ariaLabel="Apply to invoice" searchPlaceholder="Search invoices" value={invoiceId} options={[{ value: "", label: "Unallocated account payment" }, ...selectedInvoices.map((invoice) => ({ value: invoice.id, label: `${invoice.number} · due ${money(String(Number(invoice.total) - Number(invoice.paidAmount)), selectedSupplier?.currencyCode ?? baseCurrencyCode)}` }))]} onChange={(value) => { setInvoiceId(value); const invoice = invoices.find((item) => item.id === value); if (invoice) { setPaymentBranchId(invoice.branchId); setBankAccountId(""); } }}/></div>
+          <div className="field"><label htmlFor="payment-branch">Branch</label><SearchableSelect ariaLabel="Payment branch" value={paymentBranchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { setPaymentBranchId(value); setBankAccountId(""); }}/></div>
           <div className="field"><label htmlFor="payment-amount">Amount</label><input id="payment-amount" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required/></div>
-          <div className="field"><label htmlFor="payment-method">Method</label><SearchableSelect ariaLabel="Payment method" value={paymentMethod} options={[{ value: "BANK_TRANSFER", label: "Bank transfer" }, { value: "CASH", label: "Cash" }, { value: "CARD", label: "Card" }, { value: "CHEQUE", label: "Cheque" }]} onChange={setPaymentMethod}/></div>
+          <div className="field"><label htmlFor="payment-method">Method</label><SearchableSelect ariaLabel="Payment method" value={paymentMethod} options={[{ value: "BANK_TRANSFER", label: "Bank transfer" }, { value: "CASH", label: "Cash" }, { value: "CARD", label: "Card" }, { value: "CHEQUE", label: "Cheque" }]} onChange={(value) => { setPaymentMethod(value); if (value === "CASH") setBankAccountId(""); }}/></div>
+          {paymentMethod !== "CASH" && <div className="field"><label htmlFor="payment-bank-account">Bank account</label><SearchableSelect ariaLabel="Supplier payment bank account" value={bankAccountId} options={[{ value: "", label: "Choose account" }, ...availableBankAccounts.map((account) => ({ value: account.id, label: `${account.name} · ${account.currencyCode}` }))]} onChange={setBankAccountId}/></div>}
+          {selectedSupplier?.currencyCode !== baseCurrencyCode && <div className="field"><label htmlFor="payment-exchange-rate">Base-currency exchange rate</label><input id="payment-exchange-rate" type="number" min="0.00000001" step="0.00000001" value={exchangeRate} onChange={(event) => setExchangeRate(event.target.value)} required/><small>Base currency amount = payment amount × rate.</small></div>}
           <div className="field"><label htmlFor="payment-reference">Reference</label><input id="payment-reference" value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} maxLength={100}/></div>
           <div className="field"><label htmlFor="payment-date">Payment date</label><input id="payment-date" type="date" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} required/></div>
         </div><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setPaymentSupplierId("")}>Cancel</button><button type="submit" className="primary-button" disabled={busy}>{busy ? "Saving..." : "Record payment"}</button></div></form>
