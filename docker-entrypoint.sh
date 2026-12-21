@@ -8,11 +8,6 @@ PGDATA="${PGDATA:-/var/lib/postgresql/data}"
 PRODUCT_IMAGE_STORAGE_DIR="${PRODUCT_IMAGE_STORAGE_DIR:-/app/data/product-images}"
 PORT="${PORT:-3000}"
 
-if [[ -z "${POSTGRES_PASSWORD:-}" ]]; then
-  echo "POSTGRES_PASSWORD must be set." >&2
-  exit 1
-fi
-
 for identifier in "$POSTGRES_DB" "$POSTGRES_USER"; do
   if [[ ! "$identifier" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
     echo "POSTGRES_DB and POSTGRES_USER must be valid PostgreSQL identifiers." >&2
@@ -49,12 +44,38 @@ if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
     echo "PGDATA is not empty but has no initialized PostgreSQL cluster; refusing to overwrite it." >&2
     exit 1
   fi
+  initialize_database=true
+fi
+
+PASSWORD_FILE="$PGDATA/.app-db-password"
+if [[ -s "$PASSWORD_FILE" ]]; then
+  persisted_password="$(<"$PASSWORD_FILE")"
+  if [[ -n "${POSTGRES_PASSWORD:-}" && "$POSTGRES_PASSWORD" != "$persisted_password" ]]; then
+    echo "POSTGRES_PASSWORD does not match the credential saved with this database. Restore the original Render secret or persistent disk." >&2
+    exit 1
+  fi
+  POSTGRES_PASSWORD="$persisted_password"
+elif [[ -z "${POSTGRES_PASSWORD:-}" ]]; then
+  if [[ "$initialize_database" != true ]]; then
+    echo "POSTGRES_PASSWORD is unset and no saved credential was found in PGDATA; refusing to guess the password for the existing database." >&2
+    exit 1
+  fi
+  POSTGRES_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(48).toString("base64url"))')"
+  echo "POSTGRES_PASSWORD was not configured; generated a random database credential and saved it on the persistent disk."
+fi
+
+if [[ "$initialize_database" == true ]]; then
   runuser -u postgres -- "$POSTGRES_BIN/initdb" \
     --pgdata="$PGDATA" \
     --username=postgres \
     --auth-local=peer \
     --auth-host=scram-sha-256
-  initialize_database=true
+fi
+
+if [[ ! -s "$PASSWORD_FILE" ]]; then
+  (umask 077; printf '%s\n' "$POSTGRES_PASSWORD" > "$PASSWORD_FILE")
+  chown postgres:postgres "$PASSWORD_FILE"
+  chmod 600 "$PASSWORD_FILE"
 fi
 
 runuser -u postgres -- "$POSTGRES_BIN/pg_ctl" \
