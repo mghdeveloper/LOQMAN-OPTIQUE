@@ -6,25 +6,33 @@ if (!url || !secret || secret.length < 32) {
   process.exit(1);
 }
 
-const endpoint = new URL(url);
-if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && ["localhost", "127.0.0.1"].includes(endpoint.hostname))) {
-  console.error("FINANCE_CRON_URL must use HTTPS outside local development.");
-  process.exit(1);
+function validateEndpoint(value, name) {
+  const endpoint = new URL(value);
+  if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && ["localhost", "127.0.0.1"].includes(endpoint.hostname))) {
+    console.error(`${name} must use HTTPS outside local development.`);
+    process.exit(1);
+  }
+  return endpoint;
 }
 
-const response = await fetch(endpoint, {
-  method: "POST",
-  headers: { authorization: `Bearer ${secret}`, accept: "application/json" },
-  signal: AbortSignal.timeout(60_000),
-});
-let result = {};
-try {
-  result = await response.json();
-} catch (error) {
-  if (response.ok) throw error;
+async function trigger(endpoint, serviceName) {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}`, accept: "application/json" },
+    signal: AbortSignal.timeout(60_000),
+  });
+  let result = {};
+  try {
+    result = await response.json();
+  } catch (error) {
+    if (response.ok) throw error;
+  }
+  if (!response.ok) {
+    console.error(result.error ?? `${serviceName} request failed with HTTP ${response.status}.`);
+    process.exit(1);
+  }
+  return result;
 }
-if (!response.ok) {
-  console.error(result.error ?? `Finance recurring schedule request failed with HTTP ${response.status}.`);
-  process.exit(1);
-}
-console.log(`Recurring expense draft job completed: ${result.generated ?? 0} generated; ${result.skippedConcurrent ?? 0} concurrent skips across ${result.organizationsProcessed ?? 0} organizations.`);
+
+const financeResult = await trigger(validateEndpoint(url, "FINANCE_CRON_URL"), "Finance recurring schedule");
+console.log(`Recurring expense draft job completed: ${financeResult.generated ?? 0} generated; ${financeResult.skippedConcurrent ?? 0} concurrent skips across ${financeResult.organizationsProcessed ?? 0} organizations.`);

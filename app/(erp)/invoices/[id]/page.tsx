@@ -129,9 +129,9 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
       balance: sale.balanceAmount.toString(),
       items: sale.items.map((item) => ({
         id: item.id,
-        name: item.product.name,
-        sku: item.product.sku,
-        productType: item.product.productType,
+        name: item.descriptionSnapshot ?? item.product?.name ?? "Custom service",
+        sku: item.skuSnapshot ?? item.product?.sku ?? "",
+        productType: item.product?.productType ?? "OPTICAL_SERVICE",
         variantSku: item.variant?.sku ?? null,
         quantity: item.quantity,
         unitPrice: item.unitPrice.toString(),

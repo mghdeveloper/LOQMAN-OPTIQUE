@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { customLensReceiptMismatches, matchLensAvailability, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
+import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, matchLensAvailability, type LensProcurementFulfillmentEvidence, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
 
 const right: PrescriptionEye = { sph: "-2.00", cyl: "-0.50", axis: "90" };
 const left: PrescriptionEye = { sph: "-1.50", cyl: "-0.25", axis: "80" };
@@ -143,4 +143,41 @@ test("custom lens receiving rejects mismatched Rx, insufficient diameter, and ca
   assert.ok(result.some((message) => message.includes("SPH")));
   assert.ok(result.some((message) => message.includes("diameter")));
   assert.ok(result.some((message) => message.includes("manufacturer")));
+});
+
+test("lens procurement completion requires a real, received supplier purchase-order line and accepted verification", () => {
+  const requirement: LensProcurementFulfillmentEvidence = {
+    status: "RECEIVED",
+    quantity: 2,
+    productId: "lens-product",
+    supplierId: "supplier",
+    receivedAt: new Date(),
+    verifiedSpecifications: { decision: "ACCEPTED" },
+    purchaseOrder: {
+      organizationId: "organization",
+      branchId: "branch",
+      supplierId: "supplier",
+      status: "PARTIALLY_RECEIVED",
+      items: [{ productId: "lens-product", quantityReceived: 2 }],
+    },
+  };
+  assert.equal(areLensProcurementRequirementsFulfilled([requirement], "organization", "branch"), true);
+  assert.equal(areLensProcurementRequirementsFulfilled([{ ...requirement, purchaseOrder: null }], "organization", "branch"), false);
+  assert.equal(areLensProcurementRequirementsFulfilled([{
+    ...requirement,
+    purchaseOrder: { ...requirement.purchaseOrder!, items: [{ productId: "lens-product", quantityReceived: 1 }] },
+  }], "organization", "branch"), false);
+  assert.equal(areLensProcurementRequirementsFulfilled([{
+    ...requirement,
+    verifiedSpecifications: { decision: "REJECTED" },
+  }], "organization", "branch"), false);
+  assert.equal(areLensProcurementRequirementsFulfilled([{
+    ...requirement,
+    purchaseOrder: { ...requirement.purchaseOrder!, supplierId: "different-supplier" },
+  }], "organization", "branch"), false);
+  assert.equal(areLensProcurementRequirementsFulfilled([{
+    ...requirement,
+    purchaseOrder: { ...requirement.purchaseOrder!, status: "PENDING_APPROVAL" },
+  }], "organization", "branch"), false);
+  assert.equal(areLensProcurementRequirementsFulfilled([], "organization", "branch"), false);
 });

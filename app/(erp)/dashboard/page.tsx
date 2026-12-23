@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowUpRight, BadgeDollarSign, Bell, Boxes, Building2, CheckCircle2, CircleAlert, DollarSign, ShoppingBag, TrendingUp, UsersRound } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, BadgeDollarSign, Bell, Boxes, Building2, CheckCircle2, CircleAlert, ClipboardList, Clock3, DollarSign, ShoppingBag, TrendingUp, UsersRound } from "lucide-react";
 import Link from "next/link";
 import { Prisma } from "@prisma/client";
 import { BranchChart, RevenueChart } from "@/components/dashboard-charts";
@@ -32,6 +32,7 @@ export default async function DashboardPage({ searchParams }: {
   const ranges = getDashboardDateRanges(value("period") || "month", value("from"), value("to"));
   const prisma = getPrisma();
   const financeVisible = user.permissions.has("view_finances") || user.permissions.has("manage_payments") || user.roles.includes("Super Administrator");
+  const workflowVisible = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow") || user.roles.includes("Super Administrator");
   const canReviewAccountRequests = user.permissions.has("approve_account_requests") || user.roles.includes("Super Administrator");
   const now = new Date();
 
@@ -113,7 +114,7 @@ export default async function DashboardPage({ searchParams }: {
     return rows[0] ?? { count: 0, total: zero(), net: zero(), cost: zero() };
   };
 
-  const [currentSales, previousSales, operationalBranches, allBranchCount, pendingBranchReviews, activeEmployees, productCount, recentSales, lowStockRows, receivableRows, payableRows, overduePayables, pendingPurchaseOrders, pendingTransfers, lateOpticalOrders, inventoryVariances, ledgerRows, customerCounts, openCashSessions, bankAccounts] = await Promise.all([
+  const [currentSales, previousSales, operationalBranches, allBranchCount, pendingBranchReviews, activeEmployees, productCount, recentSales, lowStockRows, receivableRows, payableRows, overduePayables, pendingPurchaseOrders, pendingTransfers, lateOpticalOrders, inventoryVariances, ledgerRows, customerCounts, openCashSessions, bankAccounts, openOpticalTasks, runningLabTimers, unresolvedCustodyEvents, openOpticalIssues, overdueWorkflowStages, unassignedWorkflowStages] = await Promise.all([
     aggregateSales(ranges.current),
     aggregateSales(ranges.previous),
     prisma.branch.findMany({
@@ -267,6 +268,43 @@ export default async function DashboardPage({ searchParams }: {
           orderBy: [{ branchId: "asc" }, { name: "asc" }],
         })
       : Promise.resolve([]),
+    prisma.opticalTask.count({
+      where: { organizationId: user.organizationId, branchId: { in: scopedBranchIds }, status: { in: ["OPEN", "IN_PROGRESS"] } },
+    }),
+    prisma.labTimerEntry.count({
+      where: { organizationId: user.organizationId, branchId: { in: scopedBranchIds }, status: "RUNNING" },
+    }),
+    prisma.opticalCustodyEvent.count({
+      where: { organizationId: user.organizationId, branchId: { in: scopedBranchIds }, eventType: "CUSTOMER_HANDOVER", status: { not: "CONFIRMED" } },
+    }),
+    workflowVisible && scopedBranchIds.length
+      ? prisma.opticalOrderIssue.count({
+          where: { organizationId: user.organizationId, branchId: { in: scopedBranchIds }, status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] } },
+        })
+      : Promise.resolve(0),
+    workflowVisible && scopedBranchIds.length
+      ? prisma.opticalOrderWorkflowStage.count({
+          where: {
+            organizationId: user.organizationId,
+            branchId: { in: scopedBranchIds },
+            status: { in: ["READY", "IN_PROGRESS"] },
+            dueAt: { lt: now },
+            order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
+          },
+        })
+      : Promise.resolve(0),
+    workflowVisible && scopedBranchIds.length
+      ? prisma.opticalOrderWorkflowStage.count({
+          where: {
+            organizationId: user.organizationId,
+            branchId: { in: scopedBranchIds },
+            status: { in: ["READY", "IN_PROGRESS"] },
+            assignedEmployeeId: null,
+            assignedDepartment: null,
+            order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
+          },
+        })
+      : Promise.resolve(0),
   ]);
   const operationalBranchIds = operationalBranches.map(({ id }) => id);
   const lowStockCount = lowStockRows[0]?.count ?? 0;
@@ -439,6 +477,13 @@ export default async function DashboardPage({ searchParams }: {
     { label: "Active products", value: String(productCount), comparison: null, foot: "Catalog products in the selected category", icon: Boxes, href: "/products" },
     { label: "Active employees", value: String(activeEmployees), comparison: null, foot: "Employees in the selected branch scope", icon: UsersRound, href: "/hr" },
     { label: "Active branches", value: String(operationalBranchIds.length), comparison: null, foot: "In your authorized selection", icon: Building2, href: "/branches" },
+    { label: "Open optical tasks", value: String(openOpticalTasks), comparison: null, foot: "Tasks assigned across authorized optical operations", icon: ClipboardList, href: "/laboratory" },
+    { label: "Running lab timers", value: String(runningLabTimers), comparison: null, foot: "Persisted active workstation sessions", icon: Clock3, href: "/laboratory" },
+    ...(workflowVisible ? [
+      { label: "Unresolved optical issues", value: String(openOpticalIssues), comparison: null, foot: "Issues requiring investigation, correction or independent review", icon: CircleAlert, href: "/orders" },
+      { label: "Overdue workflow stages", value: String(overdueWorkflowStages), comparison: null, foot: "Ready or active stages past their deadline", icon: Clock3, href: "/orders" },
+      { label: "Unassigned workflow stages", value: String(unassignedWorkflowStages), comparison: null, foot: "Ready or active stages without an employee or department owner", icon: ClipboardList, href: "/orders" },
+    ] : []),
     ...(financeVisible ? [
       { label: "Customer receivables", value: money(receivables, organization.baseCurrencyCode), comparison: null, foot: "Outstanding sale balances, converted to base currency", icon: UsersRound, href: "/finance" },
       { label: "Supplier payables", value: money(payables, organization.baseCurrencyCode), comparison: null, foot: `${overduePayables} overdue supplier invoices`, icon: CircleAlert, href: "/finance" },
@@ -453,6 +498,12 @@ export default async function DashboardPage({ searchParams }: {
     ...(pendingPurchaseOrders ? [{ label: `${pendingPurchaseOrders} purchase orders awaiting approval`, href: "/purchasing", icon: ShoppingBag }] : []),
     ...(pendingTransfers ? [{ label: `${pendingTransfers} stock transfers awaiting action`, href: "/transfers", icon: TrendingUp }] : []),
     ...(lateOpticalOrders ? [{ label: `${lateOpticalOrders} optical orders past their due date`, href: "/orders", icon: CircleAlert }] : []),
+    ...(openOpticalTasks ? [{ label: `${openOpticalTasks} open optical operations tasks`, href: "/laboratory", icon: ClipboardList }] : []),
+    ...(runningLabTimers ? [{ label: `${runningLabTimers} laboratory timers currently running`, href: "/laboratory", icon: Clock3 }] : []),
+    ...(workflowVisible && openOpticalIssues ? [{ label: `${openOpticalIssues} unresolved optical workflow issues`, href: "/orders", icon: CircleAlert }] : []),
+    ...(workflowVisible && overdueWorkflowStages ? [{ label: `${overdueWorkflowStages} overdue optical workflow stages`, href: "/orders", icon: Clock3 }] : []),
+    ...(workflowVisible && unassignedWorkflowStages ? [{ label: `${unassignedWorkflowStages} active optical stages without an owner`, href: "/orders", icon: ClipboardList }] : []),
+    ...(unresolvedCustodyEvents ? [{ label: `${unresolvedCustodyEvents} handovers require custody confirmation`, href: "/orders", icon: CircleAlert }] : []),
     ...(pendingAccountRequests ? [{ label: `${pendingAccountRequests} employee access requests awaiting review`, href: "/account-requests", icon: UsersRound }] : []),
     ...(inventoryVariances ? [{ label: `${inventoryVariances} completed stock counts contain variances`, href: "/inventory", icon: Boxes }] : []),
   ];

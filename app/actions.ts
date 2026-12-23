@@ -39,7 +39,7 @@ export async function loginAction(_previous: LoginState, formData: FormData): Pr
     data: { organizationId: user.organizationId, actorId: user.id, action: "auth.login", entity: "User", entityId: user.id },
   });
   const sessionUser = await getCurrentUser();
-  redirect(getAccessibleLandingPath(sessionUser?.permissions ?? new Set(), sessionUser?.roles ?? []));
+  redirect(getAccessibleLandingPath(sessionUser?.permissions ?? new Set(), sessionUser?.roles ?? [], sessionUser?.workspaceOnly));
 }
 
 export async function logoutAction() {
@@ -1149,6 +1149,7 @@ export async function createPurchaseOrderAction(input: {
 }) {
   const user = await requirePermission("view_purchasing");
   await requirePermission("create_purchase_orders");
+  if (user.workspaceOnly) return { error: "Workspace-only accounts can only manage purchase requests linked to an assigned optical workflow step." };
   const parsed = purchaseRequestSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the purchase request." };
   const prisma = getPrisma();
@@ -1234,6 +1235,7 @@ export async function createPurchaseOrderAction(input: {
 
 export async function reviewPurchaseOrderAction(orderId: string, decision: "approve" | "reject") {
   const user = await requirePermission("approve_purchase_orders");
+  if (user.workspaceOnly) return { error: "Purchase order approval is managed from the purchasing workspace, not My Workspace." };
   const parsed = z.object({ orderId: z.uuid(), decision: z.enum(["approve", "reject"]) }).safeParse({ orderId, decision });
   if (!parsed.success) return { error: "Invalid purchase decision." };
   const prisma = getPrisma();
@@ -1244,11 +1246,20 @@ export async function reviewPurchaseOrderAction(orderId: string, decision: "appr
       status: "PENDING_APPROVAL",
       ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
     },
-    select: { id: true, branchId: true, number: true, lensProcurementRequirements: { select: { id: true, quoteSubmittedById: true } } },
+    select: {
+      id: true,
+      branchId: true,
+      number: true,
+      lensProcurementRequirements: { select: { id: true, quoteSubmittedById: true } },
+      opticalFrameProcurements: { select: { id: true, createdById: true } },
+    },
   });
   if (!order) return { error: "This purchase order is no longer awaiting approval or is outside your branch access." };
   if (parsed.data.decision === "approve" && order.lensProcurementRequirements.some((requirement) => requirement.quoteSubmittedById === user.id)) {
     return { error: "The person who submitted the custom-lens quote cannot approve its purchase order." };
+  }
+  if (parsed.data.decision === "approve" && order.opticalFrameProcurements.some((request) => request.createdById === user.id)) {
+    return { error: "The person who requested the frame procurement cannot approve its purchase order." };
   }
   const status = parsed.data.decision === "approve" ? "APPROVED" : "CANCELLED";
   let changed: boolean;
@@ -1265,6 +1276,16 @@ export async function reviewPurchaseOrderAction(orderId: string, decision: "appr
         });
         if (requirements.count !== order.lensProcurementRequirements.length) throw new Error("Linked lens requirements changed during purchase-order review.");
       }
+      if (order.opticalFrameProcurements.length) {
+        const requests = await tx.opticalFrameProcurementRequest.updateMany({
+          where: {
+            id: { in: order.opticalFrameProcurements.map((request) => request.id) },
+            status: "PENDING_APPROVAL",
+          },
+          data: { status: parsed.data.decision === "approve" ? "ORDERED" : "REJECTED" },
+        });
+        if (requests.count !== order.opticalFrameProcurements.length) throw new Error("Linked frame procurement requests changed during purchase-order review.");
+      }
       await tx.auditLog.create({
         data: { organizationId: user.organizationId, actorId: user.id, action: `purchase_order.${parsed.data.decision}d`, entity: "PurchaseOrder", entityId: order.id, branchId: order.branchId },
       });
@@ -1272,7 +1293,7 @@ export async function reviewPurchaseOrderAction(orderId: string, decision: "appr
     }, { isolationLevel: "Serializable" });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "The purchase order changed concurrently. Refresh and retry." };
-    if (error instanceof Error && error.message.startsWith("Linked lens requirements changed")) return { error: error.message };
+    if (error instanceof Error && (error.message.startsWith("Linked lens requirements changed") || error.message.startsWith("Linked frame procurement requests changed"))) return { error: error.message };
     throw error;
   }
   if (!changed) return { error: "The order changed while you were reviewing it. Refresh and retry." };
@@ -1313,10 +1334,45 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
         include: {
           items: { include: { product: { select: { sku: true, productType: true } } } },
           lensProcurementRequirements: { select: { id: true } },
+          opticalFrameProcurements: { select: { id: true, opticalOrderId: true, productId: true, variantId: true, purchaseOrderItemId: true, quantity: true, status: true } },
         },
       });
       if (!order) throw new Error("Purchase order is not approved or is outside your branch access.");
       if (order.lensProcurementRequirements.length) throw new Error("Custom lenses must be received through the specification-verification workflow.");
+      if (user.workspaceOnly) {
+        const employee = await tx.employee.findFirst({
+          where: { userId: user.id, status: "ACTIVE", branchId: order.branchId },
+          select: { id: true },
+        });
+        if (!employee || !order.opticalFrameProcurements.length) throw new Error("Workspace-only accounts can receive only frames linked to an assigned optical order.");
+        const assignedFrameStages = await tx.opticalOrderWorkflowStage.findMany({
+          where: {
+            orderId: { in: order.opticalFrameProcurements.map(({ opticalOrderId }) => opticalOrderId) },
+            assignedEmployeeId: employee.id,
+            code: "FRAME_REQUEST",
+          },
+          select: { orderId: true },
+        });
+        const assignedOrderIds = new Set(assignedFrameStages.map(({ orderId }) => orderId));
+        const assignedProcurements = order.opticalFrameProcurements.filter((request) =>
+          assignedOrderIds.has(request.opticalOrderId) && request.purchaseOrderItemId && request.status === "ORDERED"
+        );
+        const allowedItems = new Map(assignedProcurements.map((request) => [request.purchaseOrderItemId!, request]));
+        if (!assignedProcurements.length || parsed.data.items.some((item) => !allowedItems.has(item.itemId))) {
+          throw new Error("Receive only frame purchase-order lines linked to a frame step assigned to your employee profile.");
+        }
+        for (const receipt of parsed.data.items) {
+          const purchaseOrderItem = order.items.find((item) => item.id === receipt.itemId);
+          const procurement = allowedItems.get(receipt.itemId);
+          if (!purchaseOrderItem || !procurement ||
+            purchaseOrderItem.productId !== procurement.productId || purchaseOrderItem.variantId !== procurement.variantId ||
+            purchaseOrderItem.quantityReceived + receipt.quantity > procurement.quantity ||
+            purchaseOrderItem.quantityRejected + (receipt.rejectedQuantity ?? 0) > procurement.quantity ||
+            purchaseOrderItem.quantityDamaged + (receipt.damagedQuantity ?? 0) > procurement.quantity) {
+            throw new Error("Frame receipt quantities cannot exceed the quantity requested for the assigned optical order.");
+          }
+        }
+      }
       const warehouse = await tx.warehouse.findFirst({ where: { branchId: order.branchId, status: "ACTIVE" }, orderBy: { code: "asc" } });
       if (!warehouse) throw new Error("Create an active branch warehouse before receiving purchases.");
       const inputById = new Map(parsed.data.items.map((item) => [item.itemId, item]));
@@ -1337,12 +1393,12 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
         if (quantity === 0 && rejectedQuantity === 0 && damagedQuantity === 0) continue;
 
         let balance = await tx.inventoryBalance.findFirst({
-          where: { branchId: order.branchId, productId: item.productId, warehouseId: warehouse.id, variantId: null },
+          where: { branchId: order.branchId, productId: item.productId, warehouseId: warehouse.id, variantId: item.variantId },
           select: { id: true, onHand: true, version: true, currentCost: true, totalValue: true },
         });
         if (!balance) {
           balance = await tx.inventoryBalance.create({
-            data: { branchId: order.branchId, productId: item.productId, warehouseId: warehouse.id },
+            data: { branchId: order.branchId, productId: item.productId, variantId: item.variantId, warehouseId: warehouse.id },
             select: { id: true, onHand: true, version: true, currentCost: true, totalValue: true },
           });
         }
@@ -1373,6 +1429,7 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
             warehouseId: warehouse.id,
             inventoryBalanceId: balance.id,
             productId: item.productId,
+            variantId: item.variantId,
             lotNumber,
             expiryDate,
             quantityReceived: quantity,
@@ -1392,6 +1449,40 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
             quantityDamaged: { increment: damagedQuantity },
           },
         });
+        for (const procurement of order.opticalFrameProcurements.filter((request) =>
+          request.purchaseOrderItemId === item.id && request.status === "ORDERED"
+        )) {
+          const receivedAfter = item.quantityReceived + quantity;
+          const rejectedAfter = item.quantityRejected + rejectedQuantity;
+          const damagedAfter = item.quantityDamaged + damagedQuantity;
+          const fullyAccounted = receivedAfter + rejectedAfter + damagedAfter >= procurement.quantity;
+          const nextFrameStatus = receivedAfter >= procurement.quantity
+            ? "RECEIVED"
+            : fullyAccounted
+              ? "REJECTED"
+              : "ORDERED";
+          if (nextFrameStatus !== "ORDERED") {
+            const updatedFrame = await tx.opticalFrameProcurementRequest.updateMany({
+              where: { id: procurement.id, status: "ORDERED" },
+              data: {
+                status: nextFrameStatus,
+                ...(nextFrameStatus === "RECEIVED" ? { receivedAt: new Date() } : {}),
+              },
+            });
+            if (updatedFrame.count !== 1) throw new Error("Frame procurement changed during receipt. Refresh and retry.");
+            await tx.auditLog.create({
+              data: {
+                organizationId: user.organizationId,
+                actorId: user.id,
+                action: `optical_frame_procurement.${nextFrameStatus.toLowerCase()}`,
+                entity: "OpticalFrameProcurementRequest",
+                entityId: procurement.id,
+                branchId: order.branchId,
+                metadata: { purchaseOrderId: order.id, purchaseOrderItemId: item.id, received: receivedAfter, rejected: rejectedAfter, damaged: damagedAfter },
+              },
+            });
+          }
+        }
         const lineNet = item.unitCost.mul(quantity);
         payable = payable.plus(lineNet).plus(lineNet.mul(item.taxRate).div(100).toDecimalPlaces(2));
       }
@@ -1419,6 +1510,7 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
     }, { isolationLevel: "Serializable" });
     revalidatePath("/purchasing");
     revalidatePath("/inventory");
+    revalidatePath("/orders");
     revalidatePath("/suppliers");
     revalidatePath("/dashboard");
     return { success: `${result.number} received. Status: ${result.status.toLowerCase().replaceAll("_", " ")}.` };
@@ -1428,6 +1520,10 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
       error.message.startsWith("Purchase order is not") ||
       error.message.startsWith("Create an active branch") ||
       error.message.startsWith("Custom lenses must be received") ||
+      error.message.startsWith("Workspace-only accounts can receive") ||
+      error.message.startsWith("Receive only frame purchase-order lines") ||
+      error.message.startsWith("Frame receipt quantities") ||
+      error.message.startsWith("Frame procurement changed") ||
       error.message.startsWith("Contact lens receipt") ||
       error.message.startsWith("Received quantity") ||
       error.message.startsWith("Receipt contains") ||
@@ -1542,7 +1638,7 @@ export async function checkoutSaleAction(input: {
 
       const products = await tx.product.findMany({
         where: { id: { in: parsed.data.items.map((item) => item.productId) }, organizationId: user.organizationId, status: "ACTIVE" },
-        select: { id: true, sku: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, retailPrice: true, purchaseCost: true } } },
+        select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, retailPrice: true, purchaseCost: true } } },
       });
       if (products.length !== parsed.data.items.length) throw new Error("One or more selected products are unavailable.");
       if (products.some((product) => product.productType === "COMPLETE_PRESCRIPTION_GLASSES")) {
@@ -1637,6 +1733,8 @@ export async function checkoutSaleAction(input: {
             create: lineItems.map(({ item, product, variant, unitPrice, taxAmount, discountAmount }) => ({
               productId: product.id,
               variantId: variant?.id ?? null,
+              descriptionSnapshot: product.name,
+              skuSnapshot: variant?.sku ?? product.sku,
               quantity: item.quantity,
               unitPrice,
               taxAmount,

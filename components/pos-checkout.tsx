@@ -12,7 +12,7 @@ import { SearchableSelect } from "@/components/searchable-select";
 import { validateMarketingCouponAction } from "@/app/operations-actions";
 
 type BranchOption = { id: string; name: string; paymentMethods: string[] };
-type PosBankAccount = { id: string; name: string; accountLastFour: string | null; currencyCode: string };
+type PosBankAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 type ProductOption = {
   id: string; variantId?: string; sku: string; barcode?: string | null; image?: string | null; name: string; retailPrice: string; taxRate: string; inventoryTracked: boolean;
   inventory: { branchId: string; onHand: number; reserved: number; available?: number }[];
@@ -304,6 +304,7 @@ export function PosCheckout({ branches, products, customers, currencyCode, lensF
         prescriptions={prescriptions}
         lensFamilies={lensFamilies}
         frames={frames}
+        bankAccounts={bankAccounts}
         canEditPrescriptions={canEditPrescriptions}
         currencyCode={currencyCode}
         onClose={() => setOpticalOrderOpen(false)}

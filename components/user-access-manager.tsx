@@ -21,6 +21,7 @@ type UserRow = {
   id: string;
   fullName: string;
   email: string;
+  workspaceOnly: boolean;
   createdAt: string;
   phone: string | null;
   position: string;
@@ -118,6 +119,7 @@ export function UserAccessManager({
   const [userFullName, setUserFullName] = useState("");
   const [userPhone, setUserPhone] = useState("");
   const [userPosition, setUserPosition] = useState("");
+  const [userWorkspaceOnly, setUserWorkspaceOnly] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleDescription, setNewRoleDescription] = useState("");
   const [resetUrl, setResetUrl] = useState("");
@@ -168,6 +170,7 @@ export function UserAccessManager({
     setUserFullName(user.fullName);
     setUserPhone(user.phone ?? "");
     setUserPosition(user.position);
+    setUserWorkspaceOnly(user.workspaceOnly);
   }
 
   function toggle(values: string[], id: string, update: (next: string[]) => void) {
@@ -235,6 +238,10 @@ export function UserAccessManager({
             <label>Position<input value={userPosition} onChange={(event) => setUserPosition(event.target.value)} maxLength={100} required/></label>
             <p>Email changes require identity verification and are not available in this access editor.</p>
           </div>
+          <label className="admin-check user-workspace-only-toggle">
+            <input type="checkbox" checked={userWorkspaceOnly} onChange={(event) => setUserWorkspaceOnly(event.target.checked)}/>
+            <span><strong>Workspace-only account</strong><small>After sign-in, restrict page navigation to My Workspace. Requires a linked, active employee profile and optical workflow access.</small></span>
+          </label>
           <div className="user-policy-columns">
             <fieldset><legend>Roles</legend>{roles.filter((role) => role.name !== "Super Administrator").map((role) => <label className="admin-check" key={role.id}><input type="checkbox" checked={userRoleIds.includes(role.id)} onChange={() => toggle(userRoleIds, role.id, setUserRoleIds)}/><span>{role.name}</span></label>)}</fieldset>
             <fieldset><legend>Branch access</legend>{branches.map((branch) => <label className="admin-check" key={branch.id}><input type="checkbox" checked={userBranchIds.includes(branch.id)} onChange={() => toggle(userBranchIds, branch.id, setUserBranchIds)}/><span>{branch.name} · {branch.city}</span></label>)}</fieldset>
@@ -257,6 +264,7 @@ export function UserAccessManager({
             fullName: userFullName,
             phone: userPhone,
             position: userPosition,
+            workspaceOnly: userWorkspaceOnly,
             roleIds: userRoleIds,
             branchIds: userBranchIds,
             overrides: permissions.map(({ id }) => ({ permissionId: id, granted: userOverrides[id] ?? null })),

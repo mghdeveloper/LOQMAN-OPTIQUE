@@ -8,6 +8,22 @@ export type PrescriptionEye = {
   add?: string;
 };
 
+export type LensProcurementFulfillmentEvidence = {
+  status: string;
+  quantity: number;
+  productId: string;
+  supplierId: string;
+  receivedAt: Date | null;
+  verifiedSpecifications: unknown;
+  purchaseOrder: {
+    organizationId: string;
+    branchId: string;
+    supplierId: string;
+    status: string;
+    items: { productId: string; quantityReceived: number }[];
+  } | null;
+};
+
 export type LensVariantCandidate = {
   id: string;
   sku: string;
@@ -88,6 +104,33 @@ export function customLensReceiptMismatches(input: {
     mismatches.push("Received manufacturer does not match the ordered family.");
   }
   return mismatches;
+}
+
+export function areLensProcurementRequirementsFulfilled(
+  requirements: LensProcurementFulfillmentEvidence[],
+  organizationId: string,
+  branchId: string,
+) {
+  return requirements.length > 0 && requirements.every((requirement) => {
+    const purchaseOrder = requirement.purchaseOrder;
+    const verification = requirement.verifiedSpecifications;
+    const acceptedVerification = verification !== null && typeof verification === "object" && !Array.isArray(verification)
+      && "decision" in verification && verification.decision === "ACCEPTED";
+    const receivedQuantity = purchaseOrder?.items
+      .filter((item) => item.productId === requirement.productId)
+      .reduce((sum, item) => sum + item.quantityReceived, 0) ?? 0;
+
+    return requirement.status === "RECEIVED"
+      && requirement.quantity > 0
+      && requirement.receivedAt !== null
+      && acceptedVerification
+      && purchaseOrder !== null
+      && purchaseOrder.organizationId === organizationId
+      && purchaseOrder.branchId === branchId
+      && purchaseOrder.supplierId === requirement.supplierId
+      && ["PARTIALLY_RECEIVED", "RECEIVED"].includes(purchaseOrder.status)
+      && receivedQuantity >= requirement.quantity;
+  });
 }
 
 function eyeSpecs(variant: LensVariantCandidate, eye: "RIGHT" | "LEFT") {

@@ -92,7 +92,7 @@ export default async function ModulePage({ params, searchParams }: {
   const user = module === "insurance"
     ? await requireAnyPermission(["view_insurance_requests", "manage_insurance_requests"])
     : module === "notifications"
-      ? await requireAnyPermission(["view_notifications", "view_finances", "manage_payments"])
+      ? await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"])
     : await requirePermission(config.permission);
   const prisma = getPrisma();
   let columns: string[] = [];
@@ -388,6 +388,12 @@ export default async function ModulePage({ params, searchParams }: {
             items: { include: { product: { select: { sku: true, name: true } }, variant: { select: { sku: true } } } },
           },
         },
+        opticalOrder: {
+          include: {
+            branch: { select: { name: true } },
+            items: { select: { description: true, quantity: true, unitPrice: true } },
+          },
+        },
       },
       orderBy: { requestedAt: "desc" },
       take: 2000,
@@ -473,17 +479,30 @@ export default async function ModulePage({ params, searchParams }: {
           claimReference: claim.claimReference,
           notes: claim.notes,
           createdAt: claim.requestedAt.toISOString(),
-          sale: {
+          sale: claim.sale ? {
             number: claim.sale.number,
             total: claim.sale.total.toString(),
             createdAt: claim.sale.createdAt.toISOString(),
             branch: claim.sale.branch.name,
             items: claim.sale.items.map((item) => ({
-              description: `${item.variant?.sku ?? item.product.sku} · ${item.product.name}`,
+              description: `${item.skuSnapshot ?? item.variant?.sku ?? item.product?.sku ?? ""} · ${item.descriptionSnapshot ?? item.product?.name ?? "Custom service"}`,
               quantity: item.quantity,
               total: (Number(item.unitPrice) * item.quantity + Number(item.taxAmount)).toFixed(2),
             })),
-          },
+          } : null,
+          opticalOrder: claim.opticalOrder ? {
+            id: claim.opticalOrder.id,
+            number: claim.opticalOrder.number,
+            total: claim.opticalOrder.total.toString(),
+            paidAmount: claim.opticalOrder.paidAmount.toString(),
+            createdAt: claim.opticalOrder.createdAt.toISOString(),
+            branch: claim.opticalOrder.branch.name,
+            items: claim.opticalOrder.items.map((item) => ({
+              description: item.description,
+              quantity: item.quantity,
+              total: (Number(item.unitPrice) * item.quantity).toFixed(2),
+            })),
+          } : null,
         })),
       };
     })}/>;
@@ -497,6 +516,7 @@ export default async function ModulePage({ params, searchParams }: {
         branch: { select: { name: true } },
         customer: { select: { id: true, customerNumber: true, fullName: true, phone: true, email: true } },
         sale: { select: { id: true, number: true, total: true, balanceAmount: true, status: true, createdAt: true } },
+        opticalOrder: { select: { id: true, number: true, total: true, paidAmount: true, createdAt: true, branch: { select: { name: true } } } },
         createdBy: { select: { fullName: true, email: true } },
       },
       orderBy: [{ status: "asc" }, { requestedAt: "asc" }],
@@ -519,12 +539,20 @@ export default async function ModulePage({ params, searchParams }: {
         completedAt: request.completedAt?.toISOString() ?? null,
         branch: request.branch.name,
         customer: { ...request.customer },
-        sale: {
+        sale: request.sale ? {
           ...request.sale,
           total: request.sale.total.toString(),
           balanceAmount: request.sale.balanceAmount.toString(),
           createdAt: request.sale.createdAt.toISOString(),
-        },
+        } : null,
+        opticalOrder: request.opticalOrder ? {
+          id: request.opticalOrder.id,
+          number: request.opticalOrder.number,
+          total: request.opticalOrder.total.toString(),
+          balanceAmount: request.opticalOrder.total.sub(request.opticalOrder.paidAmount).toString(),
+          createdAt: request.opticalOrder.createdAt.toISOString(),
+          branch: request.opticalOrder.branch.name,
+        } : null,
         createdBy: request.createdBy.fullName,
       }))}
     />;
@@ -895,7 +923,7 @@ export default async function ModulePage({ params, searchParams }: {
           include: {
             product: { select: { sku: true, name: true } },
             supplier: { select: { name: true, currencyCode: true } },
-            purchaseOrder: { select: { number: true, status: true } },
+            purchaseOrder: { select: { id: true, number: true, status: true } },
             opticalOrder: {
               select: {
                 id: true,
@@ -961,6 +989,7 @@ export default async function ModulePage({ params, searchParams }: {
             const specifications = family?.specifications;
             return {
               id: requirement.id,
+              orderId: requirement.opticalOrder.id,
               orderNumber: requirement.opticalOrder.number,
               customerName: requirement.opticalOrder.customer.fullName,
               branchName: requirement.opticalOrder.branch.name,
@@ -980,6 +1009,7 @@ export default async function ModulePage({ params, searchParams }: {
               supplierReference: requirement.supplierReference ?? "",
               expectedLeadTimeDays: requirement.expectedLeadTimeDays,
               expectedAt: requirement.expectedAt?.toISOString() ?? null,
+              purchaseOrderId: requirement.purchaseOrder?.id ?? null,
               purchaseOrderNumber: requirement.purchaseOrder?.number ?? null,
               purchaseOrderStatus: requirement.purchaseOrder?.status ?? null,
               sph: readString(eye, "sph"),
@@ -988,7 +1018,7 @@ export default async function ModulePage({ params, searchParams }: {
               add: readString(eye, "add"),
               minimumDiameter: readString(details, "minimumDiameter"),
               familySpecifications: Array.isArray(specifications) ? specifications.filter((value): value is string => typeof value === "string") : [],
-              lastVerificationFailure: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string").join(" ") : null,
+              lastVerificationFailures: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string") : [],
             };
           })}
           canQuote={user.roles.includes("Super Administrator") || user.permissions.has("create_purchase_orders")}
@@ -1017,7 +1047,7 @@ export default async function ModulePage({ params, searchParams }: {
           isActive: true,
           ...(user.scopeAllBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] }),
         },
-        select: { id: true, name: true, accountLastFour: true, currencyCode: true },
+        select: { id: true, branchId: true, name: true, accountLastFour: true, currencyCode: true },
         orderBy: { name: "asc" },
       }),
     ]);
@@ -1152,13 +1182,17 @@ export default async function ModulePage({ params, searchParams }: {
       { opticalOrders: { some: { branchId: { in: user.branchIds } } } },
     ] };
     const canViewMedical = user.roles.includes("Super Administrator") || user.permissions.has("view_prescriptions");
-    const [branches, customers, employees, products, orders, prescriptionRows] = await Promise.all([
-      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    const canCreateOpticalOrders = user.roles.includes("Super Administrator") || user.permissions.has("create_sales");
+    const canViewWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
+    const canManageWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
+    const canViewPurchasing = user.roles.includes("Super Administrator") || user.permissions.has("view_purchasing") || user.permissions.has("create_purchase_orders");
+    const [branches, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents] = await Promise.all([
+      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
       prisma.customer.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...customerScope }, select: { id: true, fullName: true }, orderBy: { fullName: "asc" }, take: 500 }),
       prisma.employee.findMany({ where: { status: "ACTIVE", branch: { organizationId: user.organizationId, ...branchFilter } }, include: { user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" }, take: 300 }),
       prisma.product.findMany({
         where: { organizationId: user.organizationId, status: "ACTIVE" },
-        select: { id: true, sku: true, name: true, retailPrice: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true }, orderBy: { sku: "asc" } } },
+        select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true }, orderBy: { sku: "asc" } } },
         orderBy: { name: "asc" }, take: 500,
       }),
       prisma.opticalOrder.findMany({
@@ -1169,6 +1203,18 @@ export default async function ModulePage({ params, searchParams }: {
           items: { orderBy: { id: "asc" } },
           events: { orderBy: { createdAt: "desc" }, take: 15 },
           payments: { orderBy: { paidAt: "desc" }, take: 10 },
+          sale: { select: { id: true, number: true, paidAmount: true, payments: { orderBy: { paidAt: "desc" }, take: 10 } } },
+          insuranceRequests: { orderBy: { requestedAt: "desc" }, take: 1 },
+          opticalFrameProcurements: {
+            include: {
+              supplier: { select: { name: true } },
+              product: { select: { sku: true, name: true } },
+              purchaseOrder: { select: { id: true, number: true, status: true } },
+              purchaseOrderItem: { select: { quantityReceived: true, quantityRejected: true, quantityDamaged: true } },
+            },
+            orderBy: { createdAt: "desc" },
+          },
+          stockReservations: { select: { productId: true, variantId: true, status: true } },
           labJobs: { include: { events: { orderBy: { createdAt: "desc" }, take: 15 } }, take: 1 },
         },
         orderBy: { createdAt: "desc" }, take: 300,
@@ -1176,11 +1222,188 @@ export default async function ModulePage({ params, searchParams }: {
       canViewMedical
         ? prisma.customerPrescription.findMany({ where: { customer: { organizationId: user.organizationId }, ...orderBranchFilter }, select: { id: true, customerId: true, date: true, doctorName: true }, orderBy: { date: "desc" }, take: 500 })
         : Promise.resolve([]),
+      canViewPurchasing
+        ? prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true, currencyCode: true }, orderBy: { name: "asc" }, take: 300 })
+        : Promise.resolve([]),
+      prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+      canCreateOpticalOrders ? prisma.bankAccount.findMany({
+        where: {
+          organizationId: user.organizationId,
+          isActive: true,
+          ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}),
+        },
+        select: { id: true, branchId: true, name: true, accountLastFour: true, currencyCode: true },
+        orderBy: { name: "asc" },
+      }) : Promise.resolve([]),
+      prisma.labWorkstation.findMany({
+        where: { organizationId: user.organizationId, isActive: true, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
+        select: { id: true, branchId: true, name: true, code: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.opticalTask.findMany({
+        where: { organizationId: user.organizationId, status: { notIn: ["COMPLETED", "CANCELLED"] }, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
+        include: { assignee: { include: { user: { select: { fullName: true } } } }, order: { select: { number: true } }, labJob: { select: { number: true } } },
+        orderBy: [{ dueAt: "asc" }, { priority: "desc" }],
+        take: 300,
+      }),
+      prisma.opticalCustodyEvent.findMany({
+        where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
+        orderBy: { occurredAt: "desc" },
+        take: 200,
+      }),
     ]);
+    const [workflowStages, workflowIssues] = canViewWorkflow && orders.length
+      ? await Promise.all([
+          prisma.opticalOrderWorkflowStage.findMany({
+            where: { organizationId: user.organizationId, orderId: { in: orders.map(({ id }) => id) } },
+            orderBy: [{ orderId: "asc" }, { sequence: "asc" }],
+            include: {
+              assignedEmployee: { include: { user: { select: { fullName: true } } } },
+              events: { orderBy: { createdAt: "desc" }, take: 25 },
+            },
+          }),
+          prisma.opticalOrderIssue.findMany({
+            where: { organizationId: user.organizationId, orderId: { in: orders.map(({ id }) => id) } },
+            orderBy: { createdAt: "desc" },
+            include: {
+              reporter: { select: { fullName: true } },
+              assignedEmployee: { include: { user: { select: { fullName: true } } } },
+            },
+          }),
+        ])
+      : [[], []];
+    const workflowTemplateRows = canViewWorkflow || canManageWorkflow
+        ? await prisma.opticalWorkflowTemplate.findMany({
+            where: {
+              organizationId: user.organizationId,
+              ...(user.scopeAllBranches ? {} : { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] }),
+            },
+            include: { branch: { select: { name: true } } },
+            orderBy: [{ branchId: "asc" }, { name: "asc" }],
+          })
+        : [];
+    const workflowDocumentRows = canViewWorkflow && orders.length
+        ? await prisma.opticalWorkflowDocument.findMany({
+            where: {
+              organizationId: user.organizationId,
+              orderId: { in: orders.map(({ id }) => id) },
+              branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+            },
+            select: {
+              id: true,
+              orderId: true,
+              documentKey: true,
+              version: true,
+              category: true,
+              originalName: true,
+              mediaType: true,
+              byteSize: true,
+              sha256: true,
+              uploadedAt: true,
+              uploadedBy: { select: { fullName: true } },
+            },
+            orderBy: [{ documentKey: "asc" }, { version: "desc" }],
+          })
+        : [];
+    const workflowTaskRows = canViewWorkflow && module === "orders"
+        ? await prisma.opticalOrderWorkflowStage.findMany({
+            where: {
+              organizationId: user.organizationId,
+              branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+              status: { in: ["READY", "IN_PROGRESS"] },
+              dueAt: { not: null },
+              order: { status: { notIn: ["CANCELLED", "DELIVERED"] } },
+            },
+            select: {
+              id: true,
+              orderId: true,
+              label: true,
+              status: true,
+              dueAt: true,
+              assignedDepartment: true,
+              assignedEmployee: { select: { employeeNumber: true, user: { select: { fullName: true } } } },
+              order: { select: { number: true, customer: { select: { fullName: true } }, branch: { select: { name: true } } } },
+            },
+            orderBy: { dueAt: "asc" },
+            take: 1000,
+          })
+        : [];
+    const workflowTemplates = workflowTemplateRows.filter((template) => template.isActive).map((template) => ({
+        id: template.id,
+        branchId: template.branchId,
+        branchName: template.branch?.name ?? null,
+        name: template.name,
+        description: template.description,
+        revision: template.revision,
+        isActive: template.isActive,
+        isDefault: template.isDefault,
+        requiresFrame: template.requiresFrame,
+        requiresInsurance: template.requiresInsurance,
+        requiresLens: template.requiresLens,
+        requiresAccessories: template.requiresAccessories,
+        defaultDueDays: template.defaultDueDays,
+        escalationAfterDays: template.escalationAfterDays,
+        defaultDepartment: template.defaultDepartment,
+    }));
+    const editableWorkflowTemplates = workflowTemplateRows
+        .filter((template) => user.scopeAllBranches || Boolean(template.branchId && user.branchIds.includes(template.branchId)))
+        .map((template) => ({
+          id: template.id,
+          branchId: template.branchId,
+          branchName: template.branch?.name ?? null,
+          name: template.name,
+          description: template.description,
+          revision: template.revision,
+          isActive: template.isActive,
+          isDefault: template.isDefault,
+          requiresFrame: template.requiresFrame,
+          requiresInsurance: template.requiresInsurance,
+          requiresLens: template.requiresLens,
+          requiresAccessories: template.requiresAccessories,
+          defaultDueDays: template.defaultDueDays,
+          escalationAfterDays: template.escalationAfterDays,
+          defaultDepartment: template.defaultDepartment,
+        }));
+    const workflowStagesByOrder = new Map<string, typeof workflowStages>();
+    for (const stage of workflowStages) workflowStagesByOrder.set(stage.orderId, [...(workflowStagesByOrder.get(stage.orderId) ?? []), stage]);
+    const workflowIssuesByOrder = new Map<string, typeof workflowIssues>();
+    for (const issue of workflowIssues) workflowIssuesByOrder.set(issue.orderId, [...(workflowIssuesByOrder.get(issue.orderId) ?? []), issue]);
+    const workflowDocumentsByOrder = new Map<string, typeof workflowDocumentRows>();
+    for (const document of workflowDocumentRows) workflowDocumentsByOrder.set(document.orderId, [...(workflowDocumentsByOrder.get(document.orderId) ?? []), document]);
     opticalSalesContent = <OpticalOrderWorkspace
       view={module}
       canCreate={user.roles.includes("Super Administrator") || user.permissions.has("create_sales")}
-      branches={branches.map((branch) => ({ id: branch.id, label: branch.name }))}
+      canViewWorkflow={canViewWorkflow}
+      canManageWorkflow={canManageWorkflow}
+      canCreateInsuranceRequests={user.roles.includes("Super Administrator") || user.permissions.has("create_insurance_requests")}
+      canManageInsuranceRequests={user.roles.includes("Super Administrator") || user.permissions.has("manage_insurance_requests")}
+      canProcureFrames={canManageWorkflow && canViewPurchasing && (user.roles.includes("Super Administrator") || user.permissions.has("create_purchase_orders"))}
+      canReceiveFrames={user.roles.includes("Super Administrator") || user.permissions.has("receive_goods")}
+      suppliers={suppliers.map((supplier) => ({ id: supplier.id, label: supplier.name, currencyCode: supplier.currencyCode }))}
+      baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
+      workflowTemplates={workflowTemplates}
+      editableWorkflowTemplates={editableWorkflowTemplates}
+      canManageGlobalTemplates={user.scopeAllBranches}
+      workflowTasksAsOf={new Date().toISOString()}
+      workflowTasks={workflowTaskRows.flatMap((task) => task.dueAt ? [{
+        id: task.id,
+        orderId: task.orderId,
+        orderNumber: task.order.number,
+        customer: task.order.customer.fullName,
+        branch: task.order.branch.name,
+        stageLabel: task.label,
+        status: task.status,
+        dueAt: task.dueAt.toISOString(),
+        assignee: task.assignedEmployee?.user?.fullName ?? task.assignedEmployee?.employeeNumber ?? null,
+        department: task.assignedDepartment,
+      }] : [])}
+      branches={branches.map((branch) => ({
+        id: branch.id,
+        label: branch.name,
+        paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
+          ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
+          : [],
+      }))}
       customers={customers.map((customer) => ({ id: customer.id, label: customer.fullName }))}
       employees={employees.map((employee) => ({ id: employee.id, label: employee.user?.fullName ?? employee.employeeNumber, branchId: employee.branchId }))}
       products={products.map((product) => ({
@@ -1188,18 +1411,51 @@ export default async function ModulePage({ params, searchParams }: {
         sku: product.sku,
         name: product.name,
         price: product.retailPrice.toString(),
-        variants: product.variants.map((variant) => ({ id: variant.id, sku: variant.sku, color: variant.color, size: variant.size, price: variant.retailPrice?.toString() ?? null })),
+        purchaseCost: product.purchaseCost.toString(),
+        taxRate: product.taxRate.toString(),
+        productType: product.productType,
+        inventoryTracked: product.inventoryTracked,
+        variants: product.variants.map((variant) => ({ id: variant.id, sku: variant.sku, color: variant.color, size: variant.size, price: variant.retailPrice?.toString() ?? null, purchaseCost: variant.purchaseCost?.toString() ?? null })),
+      }))}
+      bankAccounts={bankAccounts}
+      labWorkstations={labWorkstations}
+      opticalTasks={opticalTasks.map((task) => ({
+        id: task.id,
+        branchId: task.branchId,
+        assigneeId: task.assigneeId,
+        assignee: task.assignee?.fullName ?? task.assignee?.user?.fullName ?? null,
+        orderNumber: task.order?.number ?? null,
+        labJobNumber: task.labJob?.number ?? null,
+        title: task.title,
+        description: task.description,
+        type: task.type,
+        status: task.status,
+        priority: task.priority,
+        dueAt: task.dueAt?.toISOString() ?? null,
+      }))}
+      custodyEvents={custodyEvents.map((event) => ({
+        id: event.id,
+        orderId: event.orderId,
+        eventType: event.eventType,
+        status: event.status,
+        handedToName: event.handedToName,
+        receivedByName: event.receivedByName,
+        identityRef: event.identityRef,
+        occurredAt: event.occurredAt.toISOString(),
       }))}
       prescriptions={prescriptionRows.map((prescription) => ({ id: prescription.id, customerId: prescription.customerId, label: `${prescription.date.toLocaleDateString()}${prescription.doctorName ? ` · ${prescription.doctorName}` : ""}` }))}
       orders={orders.map((order) => {
         const job = order.labJobs[0];
         return {
           id: order.id,
+          branchId: order.branchId,
           number: order.number,
           status: order.status,
           total: order.total.toString(),
           deposit: order.deposit.toString(),
-          paidAmount: order.paidAmount.toString(),
+          paidAmount: order.sale?.paidAmount.toString() ?? order.paidAmount.toString(),
+          invoiceId: order.sale?.id ?? null,
+          invoiceNumber: order.sale?.number ?? null,
           expectedAt: order.expectedAt?.toISOString() ?? null,
           createdAt: order.createdAt.toISOString(),
           branch: order.branch.name,
@@ -1207,9 +1463,95 @@ export default async function ModulePage({ params, searchParams }: {
           customerId: order.customerId,
           prescriptionId: order.prescriptionId,
           notes: order.notes,
+          insuranceRequest: order.insuranceRequests[0] ? {
+            id: order.insuranceRequests[0].id,
+            number: order.insuranceRequests[0].number,
+            status: order.insuranceRequests[0].status,
+            insurerName: order.insuranceRequests[0].insurerName,
+            claimReference: order.insuranceRequests[0].claimReference,
+            notes: order.insuranceRequests[0].notes,
+          } : null,
+          frameProcurement: order.opticalFrameProcurements[0] ? {
+            id: order.opticalFrameProcurements[0].id,
+            status: order.opticalFrameProcurements[0].status,
+            productId: order.opticalFrameProcurements[0].productId,
+            variantId: order.opticalFrameProcurements[0].variantId,
+            quantity: order.opticalFrameProcurements[0].quantity,
+            productName: order.opticalFrameProcurements[0].product.name,
+            productSku: order.opticalFrameProcurements[0].product.sku,
+            supplierName: order.opticalFrameProcurements[0].supplier.name,
+            purchaseOrderId: order.opticalFrameProcurements[0].purchaseOrder?.id ?? null,
+            purchaseOrderItemId: order.opticalFrameProcurements[0].purchaseOrderItemId,
+            purchaseOrderNumber: order.opticalFrameProcurements[0].purchaseOrder?.number ?? null,
+            purchaseOrderStatus: order.opticalFrameProcurements[0].purchaseOrder?.status ?? null,
+            remainingQuantity: Math.max(0, order.opticalFrameProcurements[0].quantity
+              - (order.opticalFrameProcurements[0].purchaseOrderItem?.quantityReceived ?? 0)
+              - (order.opticalFrameProcurements[0].purchaseOrderItem?.quantityRejected ?? 0)
+              - (order.opticalFrameProcurements[0].purchaseOrderItem?.quantityDamaged ?? 0)),
+            stockReserved: order.stockReservations.some((reservation) =>
+              reservation.productId === order.opticalFrameProcurements[0]?.productId &&
+              reservation.variantId === order.opticalFrameProcurements[0]?.variantId &&
+              ["RESERVED", "CONSUMED"].includes(reservation.status)
+            ),
+          } : null,
+          workflowStages: (workflowStagesByOrder.get(order.id) ?? []).map((stage) => ({
+            id: stage.id,
+            code: stage.code,
+            label: stage.label,
+            status: stage.status,
+            required: stage.required,
+            assignedEmployeeId: stage.assignedEmployeeId,
+            assignedEmployeeName: stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.employeeNumber ?? null,
+            assignedDepartment: stage.assignedDepartment,
+            dueAt: stage.dueAt?.toISOString() ?? null,
+            events: stage.events.map((event) => ({
+              id: event.id,
+              action: event.action,
+              actorName: event.actorNameSnapshot,
+              role: event.roleSnapshot,
+              previousStatus: event.previousStatus,
+              newStatus: event.newStatus,
+              notes: event.notes,
+              createdAt: event.createdAt.toISOString(),
+              relatedEventId: event.relatedEventId,
+              previousDueAt: event.previousDueAt?.toISOString() ?? null,
+              newDueAt: event.newDueAt?.toISOString() ?? null,
+              previousAssignee: event.previousAssignedEmployeeNameSnapshot,
+              newAssignee: event.newAssignedEmployeeNameSnapshot,
+            })),
+          })),
+          workflowDocuments: (workflowDocumentsByOrder.get(order.id) ?? []).map((document) => ({
+            id: document.id,
+            documentKey: document.documentKey,
+            version: document.version,
+            category: document.category,
+            originalName: document.originalName,
+            mediaType: document.mediaType,
+            byteSize: document.byteSize,
+            sha256: document.sha256,
+            uploadedAt: document.uploadedAt.toISOString(),
+            uploadedBy: document.uploadedBy.fullName,
+          })),
+          issues: (workflowIssuesByOrder.get(order.id) ?? []).map((issue) => ({
+            id: issue.id,
+            issueNumber: issue.issueNumber,
+            category: issue.category,
+            severity: issue.severity,
+            status: issue.status,
+            description: issue.description,
+            stageId: issue.stageId,
+            linkedEventId: issue.linkedEventId,
+            reporterName: issue.reporter.fullName,
+            assignedEmployeeId: issue.assignedEmployeeId,
+            assignedEmployeeName: issue.assignedEmployee?.user?.fullName ?? issue.assignedEmployee?.employeeNumber ?? null,
+            rootCause: issue.rootCause,
+            correctiveAction: issue.correctiveAction,
+            resolutionNotes: issue.resolutionNotes,
+          })),
           items: order.items.map((item) => ({ id: item.id, description: item.description, quantity: item.quantity, unitPrice: item.unitPrice.toString() })),
           events: order.events.map((event) => ({ id: event.id, status: event.status, description: event.description, createdAt: event.createdAt.toISOString() })),
-          payments: order.payments.map((payment) => ({ id: payment.id, amount: payment.amount.toString(), method: payment.method, createdAt: payment.paidAt.toISOString() })),
+          payments: order.sale?.payments.map((payment) => ({ id: payment.id, amount: payment.amount.toString(), method: payment.method, createdAt: payment.paidAt.toISOString() }))
+            ?? order.payments.map((payment) => ({ id: payment.id, amount: payment.amount.toString(), method: payment.method, createdAt: payment.paidAt.toISOString() })),
           labJob: job ? {
             id: job.id,
             number: job.number,
@@ -1313,7 +1655,15 @@ export default async function ModulePage({ params, searchParams }: {
         customerId: sale.customerId ?? "",
         branch: sale.branch.name,
         createdAt: sale.createdAt.toISOString(),
-        items: sale.items.map((item) => ({ id: item.id, sku: item.variant?.sku ?? item.product.sku, name: item.product.name, quantity: item.quantity, unitPrice: item.unitPrice.toString(), taxAmount: item.taxAmount.toString() })),
+        items: sale.items.map((item) => ({
+          id: item.id,
+          sku: item.skuSnapshot ?? item.variant?.sku ?? item.product?.sku ?? "",
+          name: item.descriptionSnapshot ?? item.product?.name ?? "Custom service",
+          quantity: item.quantity,
+          unitPrice: item.unitPrice.toString(),
+          taxAmount: item.taxAmount.toString(),
+          isCatalogProduct: item.productId !== null,
+        })),
       }))}
       returns={returns.map((record) => ({
         id: record.id,
@@ -1331,8 +1681,8 @@ export default async function ModulePage({ params, searchParams }: {
         items: record.items.map((item) => ({
           id: item.id,
           quantity: item.quantity,
-          sku: item.saleItem.variant?.sku ?? item.saleItem.product.sku,
-          name: item.saleItem.product.name,
+          sku: item.saleItem.variant?.sku ?? item.saleItem.product?.sku ?? item.saleItem.skuSnapshot ?? "",
+          name: item.saleItem.descriptionSnapshot ?? item.saleItem.product?.name ?? "Custom service",
           restock: item.restock,
           itemCondition: item.itemCondition,
         })),
@@ -1766,7 +2116,17 @@ export default async function ModulePage({ params, searchParams }: {
   } else if (module === "hr") {
     const attendanceSince = new Date();
     attendanceSince.setDate(attendanceSince.getDate() - 60);
-    const [data, branches, attendance, shifts, leaves, reviews, employeeHistory] = await Promise.all([
+    const approvedRequests = await prisma.accountRequest.findMany({
+      where: {
+        organizationId: user.organizationId,
+        status: "APPROVED",
+        ...(!user.scopeAllBranches ? { assignedBranchId: { in: user.branchIds } } : {}),
+      },
+      select: { email: true, assignedBranchId: true },
+    });
+    const approvedEmails = [...new Set(approvedRequests.map(({ email }) => email))];
+    const approvedBranchByEmail = new Map(approvedRequests.map(({ email, assignedBranchId }) => [email, assignedBranchId]));
+    const [data, branches, attendance, shifts, leaves, reviews, employeeHistory, accountUsers] = await Promise.all([
       prisma.employee.findMany({
       where: { branch: { organizationId: user.organizationId }, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
       include: { user: { select: { fullName: true, email: true } }, branch: { select: { id: true, name: true } }, department: { select: { name: true } } },
@@ -1778,11 +2138,21 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.leaveRequest.findMany({ where: { organizationId: user.organizationId, employee: { branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } } }, include: { employee: { include: { user: { select: { fullName: true } }, branch: { select: { name: true } } } } }, orderBy: { createdAt: "desc" }, take: 300 }),
       prisma.performanceReview.findMany({ where: { organizationId: user.organizationId, employee: { branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } } }, include: { employee: { include: { user: { select: { fullName: true } }, branch: { select: { name: true } } } } }, orderBy: { createdAt: "desc" }, take: 200 }),
       prisma.auditLog.findMany({ where: { organizationId: user.organizationId, entity: "Employee", ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) }, include: { actor: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 300 }),
+      approvedEmails.length ? prisma.user.findMany({
+        where: { organizationId: user.organizationId, status: "ACTIVE", email: { in: approvedEmails }, ...(!user.scopeAllBranches ? { branches: { some: { branchId: { in: user.branchIds } } } } : {}) },
+        select: { id: true, fullName: true, email: true },
+        orderBy: { fullName: "asc" },
+        take: 500,
+      }) : Promise.resolve([]),
     ]);
     const employeeById = new Map(data.map((record) => [record.id, record]));
     const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
     hrContent = <HrWorkspace
-      employees={data.map((record) => ({ id: record.id, number: record.employeeNumber, name: record.user?.fullName ?? record.fullName ?? "Pending account", email: record.user?.email ?? record.email ?? "", phone: record.phone ?? "", address: record.address ?? "", countryCode: record.countryCode ?? "", emergencyContactName: record.emergencyContactName ?? "", emergencyContactPhone: record.emergencyContactPhone ?? "", photoUrl: record.photoUrl ?? "", position: record.position, department: record.department?.name ?? "", branchId: record.branch.id, branch: record.branch.name, managerId: record.managerId ?? "", status: record.status, joiningDate: record.joiningDate.toISOString() }))}
+      employees={data.map((record) => ({ id: record.id, number: record.employeeNumber, name: record.user?.fullName ?? record.fullName ?? "Pending account", userId: record.userId ?? "", email: record.user?.email ?? record.email ?? "", phone: record.phone ?? "", address: record.address ?? "", countryCode: record.countryCode ?? "", emergencyContactName: record.emergencyContactName ?? "", emergencyContactPhone: record.emergencyContactPhone ?? "", photoUrl: record.photoUrl ?? "", nationalIdNumber: record.nationalIdNumber ?? "", contractType: record.contractType ?? "", contractNumber: record.contractNumber ?? "", contractStartDate: record.contractStartDate?.toISOString().slice(0, 10) ?? "", contractEndDate: record.contractEndDate?.toISOString().slice(0, 10) ?? "", salary: record.salary?.toString() ?? "", salaryCurrencyCode: record.salaryCurrencyCode ?? "", payFrequency: record.payFrequency ?? "", position: record.position, department: record.department?.name ?? "", branchId: record.branch.id, branch: record.branch.name, managerId: record.managerId ?? "", status: record.status, joiningDate: record.joiningDate.toISOString() }))}
+      accounts={accountUsers.flatMap((account) => {
+        const branchId = approvedBranchByEmail.get(account.email);
+        return branchId ? [{ id: account.id, name: account.fullName, email: account.email, branchId }] : [];
+      })}
       branches={branches}
       attendance={attendance.map((record) => ({ id: record.id, date: record.workDate.toISOString(), status: record.status, checkIn: record.checkIn?.toISOString() ?? null, checkOut: record.checkOut?.toISOString() ?? null, employee: record.employee.user?.fullName ?? record.employee.employeeNumber, branch: record.branch.name }))}
       shifts={shifts.map((record) => ({ id: record.id, startsAt: record.startsAt.toISOString(), endsAt: record.endsAt.toISOString(), breakMinutes: record.breakMinutes, status: record.status, notes: record.notes, employee: record.employee.user?.fullName ?? record.employee.fullName ?? record.employee.employeeNumber, branch: record.branch.name }))}
@@ -2176,6 +2546,7 @@ export default async function ModulePage({ params, searchParams }: {
       canManageAccount: user.scopeAllBranches || (
         record.user.branches.length > 0 && record.user.branches.every(({ branchId }) => user.branchIds.includes(branchId))
       ),
+      workspaceOnly: record.user.workspaceOnly,
     }] : [])} roles={roles.map((role) => ({
       id: role.id,
       name: role.name,

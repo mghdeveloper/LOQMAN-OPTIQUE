@@ -8,7 +8,7 @@ import {
   ShoppingCart, Users, Eye, ClipboardList, FlaskConical, CalendarDays,
   RotateCcw, WalletCards, Landmark, UsersRound, BarChart3, Bell,
   ShieldCheck, Settings, LogOut, Warehouse, BadgeDollarSign, Target,
-  Megaphone, ShieldAlert, Workflow, Headset, FileText
+  Megaphone, ShieldAlert, Workflow, Headset, FileText, BookOpen, X
 } from "lucide-react";
 import { GlobalSearch } from "@/components/global-search";
 import { logoutAction } from "@/app/actions";
@@ -16,9 +16,9 @@ import { LanguageSwitcher, useI18n } from "@/components/language-provider";
 import { canAccessNavigationPath, getAccessibleNavigationPaths } from "@/lib/erp-navigation";
 
 const nav = [
-  { title: "Overview", items: [["Dashboard","/dashboard",LayoutDashboard],["Notifications","/notifications",Bell]] },
+  { title: "Overview", items: [["Dashboard","/dashboard",LayoutDashboard],["My Workspace","/my-workspace",Workflow],["Notifications","/notifications",Bell]] },
   { title: "Operations", items: [["Branches","/branches",Building2],["Products","/products",Package],["Warehouses","/warehouses",Warehouse],["Inventory","/inventory",Boxes],["Stock Transfers","/transfers",ArrowLeftRight],["Suppliers","/suppliers",Truck],["Purchasing","/purchasing",ShoppingCart],["Logistics","/logistics",Truck]] },
-  { title: "Optical Sales", items: [["Customers","/customers",Users],["Prescriptions","/prescriptions",Eye],["Point of Sale","/pos",ClipboardList],["Sales Dashboard","/sales-dashboard",BarChart3],["Invoice Management","/invoices",FileText],["Customer Orders","/orders",ClipboardList],["Laboratory","/laboratory",FlaskConical],["Appointments","/appointments",CalendarDays],["Returns & Warranty","/returns",RotateCcw],["Insurance Requests","/insurance",ShieldCheck],["Customer Support","/customer-support",Headset]] },
+  { title: "Optical Sales", items: [["Customers","/customers",Users],["Prescriptions","/prescriptions",Eye],["Point of Sale","/pos",ClipboardList],["Sales Dashboard","/sales-dashboard",BarChart3],["Invoice Management","/invoices",FileText],["Customer Orders","/orders",ClipboardList],["Laboratory","/laboratory",FlaskConical],["Optical Order Guide","/optical-guide",BookOpen],["Appointments","/appointments",CalendarDays],["Returns & Warranty","/returns",RotateCcw],["Insurance Requests","/insurance",ShieldCheck],["Customer Support","/customer-support",Headset]] },
   { title: "Customer Engagement", items: [["Marketing & Loyalty","/marketing-loyalty",Megaphone]] },
   { title: "Management", items: [["Finance","/finance",WalletCards],["Bank Accounts","/bank-accounts",Landmark],["Budgets","/budgets",BadgeDollarSign],["Accounting","/accounting",Landmark],["Human Resources","/hr",UsersRound],["Targets & Commissions","/targets-commissions",Target],["Reports","/reports",BarChart3]] },
   { title: "Administration", items: [["Initial Setup","/setup",Settings],["Users & Roles","/users",ShieldCheck],["Account Requests","/account-requests",Users],["Audit Center","/audit-center",ShieldAlert],["Workflow Center","/workflow-center",Workflow],["System Settings","/settings",Settings]] },
@@ -66,15 +66,67 @@ function RouteProgress() {
   return <div className={`route-progress${loading ? " is-loading" : ""}`} role={loading ? "progressbar" : undefined} aria-label={loading ? "Loading page" : undefined} aria-hidden={!loading}><span/></div>;
 }
 
-export function AppShell({ children, userName, roleName, permissions, roles }: { children: React.ReactNode; userName: string; roleName: string; permissions: string[]; roles: string[] }) {
+export function AppShell({ children, userName, roleName, permissions, roles, workspaceOnly = false }: { children: React.ReactNode; userName: string; roleName: string; permissions: string[]; roles: string[]; workspaceOnly?: boolean }) {
   const { t } = useI18n();
   const pathname = usePathname();
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [liveNotification, setLiveNotification] = useState<{ title: string; message: string; href: string } | null>(null);
+  const notificationState = useRef({ initialized: false, latestId: "", latestCreatedAt: "" });
+  const notificationToastTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initials = userName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const canSeeAll = roles.includes("Super Administrator");
   const permissionSet = new Set(permissions);
-  const visiblePaths = getAccessibleNavigationPaths(permissionSet, roles);
+  const visiblePaths = workspaceOnly ? ["/my-workspace"] : getAccessibleNavigationPaths(permissionSet, roles);
   const showSidebar = visiblePaths.length > 1;
-  const canSeeNotifications = canSeeAll || permissions.some((permission) => ["view_notifications", "view_finances", "manage_payments"].includes(permission));
+  const canSeeNotifications = !workspaceOnly && (canSeeAll || permissions.some((permission) => ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"].includes(permission)));
+
+  useEffect(() => {
+    if (!canSeeNotifications) return;
+    let active = true;
+    const refreshNotifications = async () => {
+      try {
+        const response = await fetch("/api/notifications/unread", { cache: "no-store" });
+        if (!response.ok) throw new Error(`Notification refresh failed with status ${response.status}.`);
+        const result = await response.json() as {
+          unreadCount: number;
+          latest: { id: string; title: string; message: string; href: string; createdAt: string } | null;
+        };
+        if (!active) return;
+        setUnreadNotifications(result.unreadCount);
+        if (!notificationState.current.initialized) {
+          notificationState.current = {
+            initialized: true,
+            latestId: result.latest?.id ?? "",
+            latestCreatedAt: result.latest?.createdAt ?? "",
+          };
+        } else if (result.latest && result.latest.id !== notificationState.current.latestId) {
+          const isNewNotification = result.latest.createdAt > notificationState.current.latestCreatedAt;
+          if (isNewNotification) {
+            setLiveNotification(result.latest);
+            if (notificationToastTimeout.current) clearTimeout(notificationToastTimeout.current);
+            notificationToastTimeout.current = setTimeout(() => setLiveNotification(null), 12000);
+          }
+          notificationState.current = {
+            initialized: true,
+            latestId: result.latest.id,
+            latestCreatedAt: isNewNotification ? result.latest.createdAt : notificationState.current.latestCreatedAt,
+          };
+        }
+      } catch (error) {
+        console.error("Could not refresh notification inbox.", error);
+      }
+    };
+    void refreshNotifications();
+    const interval = window.setInterval(() => void refreshNotifications(), 10000);
+    window.addEventListener("focus", refreshNotifications);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshNotifications);
+      if (notificationToastTimeout.current) clearTimeout(notificationToastTimeout.current);
+    };
+  }, [canSeeNotifications]);
+
   return (
     <div className={`erp-shell${showSidebar ? "" : " without-sidebar"}`}>
       <RouteProgress/>
@@ -94,16 +146,23 @@ export function AppShell({ children, userName, roleName, permissions, roles }: {
       </aside>}
       <main className="erp-main">
         <header className="topbar">
-          <GlobalSearch/>
+          {!workspaceOnly && <GlobalSearch/>}
           <div className="top-spacer" />
           <div className="branch-context"><Building2 size={15}/><span>LOQMAN OPTIQUE</span></div>
           <LanguageSwitcher/>
-          {canSeeNotifications && <Link className="icon-button" href="/notifications" aria-label="Notifications"><Bell size={17}/></Link>}
+          {canSeeNotifications && <Link className="icon-button notification-bell-link" href="/notifications" aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Bell size={17}/>{unreadNotifications > 0 && <span className="notification-badge">{unreadNotifications > 9 ? "9+" : unreadNotifications}</span>}</Link>}
           <div className="profile-context"><div className="avatar">{initials}</div><div className="profile-copy"><strong>{userName}</strong><span>{roleName}</span></div></div>
           <form action={logoutAction}><button className="icon-button" aria-label="Sign out" title="Sign out"><LogOut size={16}/></button></form>
         </header>
         {children}
       </main>
+      {liveNotification && <div className="live-notification-toast" role="status" aria-live="polite">
+        <Bell size={17}/>
+        <Link href={liveNotification.href.startsWith("/") && !liveNotification.href.startsWith("//") ? liveNotification.href : "/notifications"}>
+          <strong>{liveNotification.title}</strong><span>{liveNotification.message}</span>
+        </Link>
+        <button type="button" className="live-notification-dismiss" aria-label="Dismiss notification alert" onClick={() => setLiveNotification(null)}><X size={15}/></button>
+      </div>}
     </div>
   );
 }

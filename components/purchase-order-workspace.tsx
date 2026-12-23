@@ -113,7 +113,7 @@ export function PurchaseOrderWorkspace({ branches, suppliers, products, orders, 
       <div className="purchase-list">{orders.map((order) => {
         const remaining = order.items.reduce((sum, item) => sum + item.quantityOrdered - item.quantityReceived, 0);
         const received = order.items.reduce((sum, item) => sum + item.quantityReceived, 0);
-        return <article className="purchase-card" key={order.id}>
+        return <article className="purchase-card" id={`purchase-order-${order.id}`} key={order.id}>
           <div className="purchase-card-head"><div className="purchase-identity"><span className="purchase-icon"><ShoppingCart size={17}/></span><div><strong>{order.number}</strong><span>{order.supplier.name} · {order.branch.name}</span></div></div><span className={`status ${order.status === "RECEIVED" ? "active" : ["CANCELLED"].includes(order.status) ? "alert" : order.status === "PENDING_APPROVAL" ? "pending" : "neutral"}`}>{order.status.replaceAll("_"," ")}</span></div>
           <div className="purchase-summary"><div><span>ORDER TOTAL</span><strong>{money(order.total)}</strong></div><div><span>LINES</span><strong>{order.items.length} products</strong></div><div><span>UNITS RECEIVED</span><strong>{received} / {order.items.reduce((sum, item) => sum + item.quantityOrdered, 0)}</strong></div><div><span>EXPECTED</span><strong>{order.expectedAt ? new Date(order.expectedAt).toLocaleDateString() : "Not set"}</strong></div></div>
           <div className="purchase-items">{order.items.map((item) => {

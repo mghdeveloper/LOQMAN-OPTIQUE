@@ -4,7 +4,9 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, FileClock, History, Plus, Printer, Save } from "lucide-react";
 import { createCustomerPrescriptionAction, updateCustomerPrescriptionAction } from "@/app/optical-sales-actions";
+import { LocalizedText } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
+import { isStoredPrescriptionAttachmentUrl } from "@/lib/prescription-attachment";
 
 type EyeValues = { sph: string; cyl: string; axis: string; add: string; pd: string; nearPd: string; prism: string; base: string };
 type Prescription = {
@@ -75,6 +77,7 @@ export function PrescriptionWorkspace({
         setEditing("");
         router.refresh();
       }
+      return !result.error;
     } finally {
       setBusy(false);
     }
@@ -131,10 +134,12 @@ function PrescriptionForm({
   branches: Option[];
   busy: boolean;
   onCancel: () => void;
-  onSave: (payload: PrescriptionFields, reason: string) => void;
+  onSave: (payload: PrescriptionFields, reason: string) => Promise<boolean>;
 }) {
   const [reason, setReason] = useState("");
-  return <form className="prescription-form" onSubmit={(event) => {
+  const [uploading, setUploading] = useState(false);
+  const [attachmentError, setAttachmentError] = useState("");
+  return <form className="prescription-form" onSubmit={async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "");
@@ -147,15 +152,63 @@ function PrescriptionForm({
       nextExamAt: text("nextExamAt"),
       doctorName: text("doctorName"),
       pd: text("pd"),
-      attachmentUrl: text("attachmentUrl"),
+      attachmentUrl: form.get("removeAttachment") === "on" ? "" : text("attachmentUrl"),
       notes: text("notes"),
       od: eye("od"),
       os: eye("os"),
     };
     if (prescription && reason.trim().length < 4) return;
-    onSave(payload, reason);
+    setAttachmentError("");
+    const file = form.get("attachmentFile");
+    let uploadedAttachmentUrl = "";
+    let saved = false;
+    try {
+      if (file instanceof File && file.size > 0) {
+        setUploading(true);
+        const uploadData = new FormData();
+        uploadData.set("file", file);
+        const response = await fetch("/api/prescription-attachments", { method: "POST", body: uploadData });
+        const result = await response.json() as { attachmentUrl?: string; error?: string };
+        if (!response.ok || !result.attachmentUrl) throw new Error(result.error ?? "Prescription attachment upload failed.");
+        uploadedAttachmentUrl = result.attachmentUrl;
+        payload.attachmentUrl = uploadedAttachmentUrl;
+        setUploading(false);
+      }
+
+      saved = await onSave(payload, reason);
+      if (saved && prescription?.attachmentUrl && prescription.attachmentUrl !== payload.attachmentUrl && isStoredPrescriptionAttachmentUrl(prescription.attachmentUrl)) {
+        const response = await fetch(prescription.attachmentUrl, { method: "DELETE" });
+        if (!response.ok) {
+          const result = await response.json() as { error?: string };
+          throw new Error(result.error ?? "The previous attachment could not be removed.");
+        }
+      } else if (!saved && uploadedAttachmentUrl) {
+        const response = await fetch(uploadedAttachmentUrl, { method: "DELETE" });
+        if (!response.ok) {
+          const result = await response.json() as { error?: string };
+          throw new Error(result.error ?? "The unused uploaded file could not be removed.");
+        }
+      }
+    } catch (error) {
+      let message = error instanceof Error ? error.message : "The prescription could not be saved.";
+      if (uploadedAttachmentUrl && !saved) {
+        try {
+          const response = await fetch(uploadedAttachmentUrl, { method: "DELETE" });
+          if (!response.ok) {
+            const result = await response.json() as { error?: string };
+            throw new Error(result.error ?? "The unused uploaded file could not be removed.");
+          }
+        } catch (cleanupError) {
+          const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : "The unused uploaded file could not be removed.";
+          message = `${message} ${cleanupMessage}`;
+        }
+      }
+      setAttachmentError(message);
+    } finally {
+      setUploading(false);
+    }
   }}>
-    <div className="prescription-form-head"><div><span className="eyebrow">{prescription ? "REVISE WITH HISTORY" : "NEW MEDICAL RECORD"}</span><h3>{prescription ? "Update prescription" : "Record prescription"}</h3></div><button type="button" className="icon-button" aria-label="Close prescription form" onClick={onCancel}>×</button></div>
+    <div className="prescription-form-head"><div><span className="eyebrow">{prescription ? "REVISE WITH HISTORY" : "NEW MEDICAL RECORD"}</span><h3>{prescription ? "Update prescription" : "Record prescription"}</h3></div><button type="button" className="icon-button" aria-label="Close prescription form" disabled={busy || uploading} onClick={onCancel}>×</button></div>
     <div className="prescription-form-grid">
       <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search customers" name="customerId" required defaultValue={prescription?.customerId ?? ""} disabled={Boolean(prescription)} options={customers.map((option) => ({ value: option.id, label: option.label }))}/></label>
       <label>Branch<SearchableSelect ariaLabel="Branch" name="branchId" required defaultValue={branches.find((branch) => branch.label === prescription?.branchName)?.id ?? branches[0]?.id ?? ""} options={branches.map((option) => ({ value: option.id, label: option.label }))}/></label>
@@ -164,13 +217,19 @@ function PrescriptionForm({
       <label>Next exam<input type="date" name="nextExamAt" defaultValue={prescription?.nextExamAt?.slice(0, 10) ?? ""}/></label>
       <label>Doctor / specialist<input name="doctorName" defaultValue={prescription?.doctorName ?? ""}/></label>
       <label>Binocular PD<input name="pd" inputMode="decimal" defaultValue={prescription?.pd ?? ""}/></label>
-      <label>Secure attachment URL<input name="attachmentUrl" type="url" placeholder="https://..." defaultValue={prescription?.attachmentUrl ?? ""}/></label>
+      <label className="span-two"><LocalizedText>Prescription attachment (optional; PDF, JPEG, PNG, or WebP, up to 10 MB)</LocalizedText><input name="attachmentFile" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"/></label>
+      <input type="hidden" name="attachmentUrl" value={prescription?.attachmentUrl ?? ""}/>
+      {prescription?.attachmentUrl && <div className="span-two prescription-attachment-current">
+        <a className="text-button" href={prescription.attachmentUrl} target="_blank" rel="noreferrer"><LocalizedText>View current attachment</LocalizedText></a>
+        <label><input type="checkbox" name="removeAttachment"/> <LocalizedText>Remove current attachment</LocalizedText></label>
+      </div>}
+      {attachmentError && <p className="span-two form-error" role="alert">{attachmentError}</p>}
       <EyeInput title="Right eye · OD" name="od" values={prescription?.od}/>
       <EyeInput title="Left eye · OS" name="os" values={prescription?.os}/>
       {prescription && <label className="span-two">Reason for revision<input value={reason} onChange={(event) => setReason(event.target.value)} minLength={4} required placeholder="Required for medical record history"/></label>}
       <label className="span-two">Clinical notes<textarea name="notes" rows={2} defaultValue={prescription?.notes ?? ""}/></label>
     </div>
-    <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancel</button><button className="primary-button action-button" disabled={busy || (Boolean(prescription) && reason.trim().length < 4)}><Save size={15}/>{busy ? "Saving..." : prescription ? "Save revision" : "Save prescription"}</button></div>
+    <div className="prescription-form-actions"><button type="button" className="secondary-button" disabled={busy || uploading} onClick={onCancel}>Cancel</button><button className="primary-button action-button" disabled={busy || uploading || (Boolean(prescription) && reason.trim().length < 4)}><Save size={15}/>{uploading ? "Uploading..." : busy ? "Saving..." : prescription ? "Save revision" : "Save prescription"}</button></div>
   </form>;
 }
 

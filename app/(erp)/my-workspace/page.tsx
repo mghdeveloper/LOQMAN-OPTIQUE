@@ -1,0 +1,422 @@
+import Link from "next/link";
+import { Prisma } from "@prisma/client";
+import { requireAnyPermission } from "@/lib/auth";
+import { getPrisma } from "@/lib/prisma";
+import { MyWorkspace } from "@/components/my-workspace";
+import { LocalizedText } from "@/components/language-provider";
+
+export default async function MyWorkspacePage() {
+  const user = await requireAnyPermission(["create_sales", "view_orders", "view_lab_jobs", "view_optical_workflow", "manage_optical_workflow"]);
+  const prisma = getPrisma();
+  const employee = await prisma.employee.findFirst({
+    where: {
+      userId: user.id,
+      branch: { organizationId: user.organizationId },
+      ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+    },
+    include: { branch: { select: { name: true } }, department: { select: { name: true } }, user: { select: { fullName: true } } },
+  });
+
+  if (!employee || employee.status !== "ACTIVE") {
+    return <main className="workspace my-workspace" dir="auto">
+      <header className="page-heading"><div><span className="eyebrow"><LocalizedText>EMPLOYEE OPERATIONS</LocalizedText></span><h1><LocalizedText>My Workspace</LocalizedText></h1><p><LocalizedText>Your work queue is available only through an active employee profile linked to this account.</LocalizedText></p></div></header>
+      <section className="panel my-workspace-empty">
+        <h2><LocalizedText>Employee profile link required</LocalizedText></h2>
+        <p><LocalizedText>Ask an HR manager to verify your account request, activate your employee record, and link it to this login. The workspace does not load order or customer data until the employee link is active.</LocalizedText></p>
+        {user.permissions.has("manage_employees") && <Link className="secondary-button" href="/hr"><LocalizedText>Open employee records</LocalizedText></Link>}
+      </section>
+    </main>;
+  }
+
+  const canCreateOrders = user.permissions.has("create_sales");
+  const canViewPrescriptions = user.permissions.has("view_prescriptions");
+  const canViewWorkflow = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
+  const canManageWorkflow = user.permissions.has("manage_optical_workflow");
+  const canViewPurchasing = user.permissions.has("view_purchasing");
+  const canViewLensDetails = canViewPrescriptions && canViewPurchasing;
+  const scopedBranchIds = user.workspaceOnly ? [employee.branchId] : user.branchIds;
+  const hasGlobalBranchScope = user.scopeAllBranches && !user.workspaceOnly;
+  const accessibleBranches = hasGlobalBranchScope ? {} : { id: { in: scopedBranchIds } };
+  const branchesWhere = { organizationId: user.organizationId, status: "ACTIVE" as const, ...accessibleBranches };
+  const [branches, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, assignedStages] = await Promise.all([
+    canCreateOrders ? prisma.branch.findMany({
+      where: branchesWhere,
+      select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } },
+      orderBy: { name: "asc" },
+    }) : Promise.resolve([]),
+    canCreateOrders ? prisma.customer.findMany({
+      where: {
+        organizationId: user.organizationId,
+        status: "ACTIVE",
+        ...(!hasGlobalBranchScope ? { OR: [
+          { registeredBranchId: { in: scopedBranchIds } },
+          { sales: { some: { branchId: { in: scopedBranchIds } } } },
+          { opticalOrders: { some: { branchId: { in: scopedBranchIds } } } },
+        ] } : {}),
+      },
+      select: { id: true, fullName: true },
+      orderBy: { fullName: "asc" },
+      take: 500,
+    }) : Promise.resolve([]),
+    canCreateOrders ? prisma.employee.findMany({
+      where: { status: "ACTIVE", branchId: { in: scopedBranchIds }, ...(user.workspaceOnly ? { id: employee.id } : {}), branch: { organizationId: user.organizationId } },
+      include: { user: { select: { fullName: true } } },
+      orderBy: { employeeNumber: "asc" },
+      take: 300,
+    }) : Promise.resolve([]),
+    canCreateOrders || canManageWorkflow ? prisma.product.findMany({
+      where: { organizationId: user.organizationId, status: "ACTIVE" },
+      select: {
+        id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true,
+        variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true }, orderBy: { sku: "asc" } },
+      },
+      orderBy: { name: "asc" },
+      take: 500,
+    }) : Promise.resolve([]),
+    canCreateOrders && canViewPrescriptions ? prisma.customerPrescription.findMany({
+      where: {
+        status: "ACTIVE",
+        customer: { organizationId: user.organizationId },
+        ...(!hasGlobalBranchScope ? { branchId: { in: scopedBranchIds } } : {}),
+      },
+      select: { id: true, customerId: true, date: true, expiresAt: true },
+      orderBy: { date: "desc" },
+      take: 500,
+    }) : Promise.resolve([]),
+    canViewWorkflow ? prisma.opticalWorkflowTemplate.findMany({
+      where: {
+        organizationId: user.organizationId,
+        isActive: true,
+        OR: [{ branchId: employee.branchId }, { branchId: null }],
+      },
+      select: {
+        id: true, branchId: true, branch: { select: { name: true } }, name: true, description: true, revision: true,
+        isActive: true, isDefault: true, requiresFrame: true, requiresInsurance: true, requiresLens: true,
+        requiresAccessories: true, defaultDueDays: true, escalationAfterDays: true, defaultDepartment: true,
+      },
+      orderBy: { branchId: "desc" },
+    }) : Promise.resolve([]),
+    canCreateOrders ? prisma.bankAccount.findMany({
+      where: {
+        organizationId: user.organizationId,
+        isActive: true,
+        ...(!hasGlobalBranchScope ? { OR: [{ branchId: null }, { branchId: { in: scopedBranchIds } }] } : {}),
+      },
+      select: { id: true, branchId: true, name: true, accountLastFour: true, currencyCode: true },
+      orderBy: { name: "asc" },
+    }) : Promise.resolve([]),
+    canViewPurchasing ? prisma.supplier.findMany({
+      where: { organizationId: user.organizationId, status: "ACTIVE" },
+      select: { id: true, name: true, currencyCode: true },
+      orderBy: { name: "asc" },
+      take: 300,
+    }) : Promise.resolve([]),
+    prisma.labWorkstation.findMany({
+      where: { organizationId: user.organizationId, branchId: employee.branchId, isActive: true },
+      select: { id: true, branchId: true, name: true, code: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+    canViewWorkflow ? prisma.opticalOrderWorkflowStage.findMany({
+      where: {
+        organizationId: user.organizationId,
+        branchId: employee.branchId,
+        assignedEmployeeId: employee.id,
+        status: { notIn: ["COMPLETED", "SKIPPED"] },
+        order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
+      },
+      include: {
+        order: {
+          include: {
+            customer: { select: { fullName: true } },
+            branch: { select: { id: true, name: true } },
+            insuranceRequests: { orderBy: { requestedAt: "desc" }, take: 1 },
+            opticalFrameProcurements: {
+              include: {
+                supplier: { select: { name: true } },
+                product: { select: { sku: true, name: true } },
+                purchaseOrder: { select: { id: true, number: true, status: true } },
+                purchaseOrderItem: { select: { quantityReceived: true, quantityRejected: true, quantityDamaged: true } },
+              },
+              orderBy: { createdAt: "desc" },
+              take: 1,
+            },
+            labJobs: { include: { events: { orderBy: { createdAt: "desc" }, take: 15 } }, take: 1 },
+            stockReservations: { select: { productId: true, variantId: true, status: true } },
+            workflowStages: {
+              select: {
+                id: true, code: true, label: true, status: true, required: true, dueAt: true, startedAt: true, sequence: true, assignedEmployeeId: true,
+                events: {
+                  orderBy: { createdAt: "desc" },
+                  take: 5,
+                  select: { id: true, action: true, actorNameSnapshot: true, notes: true, createdAt: true },
+                },
+              },
+              orderBy: { sequence: "asc" },
+            },
+            operationalIssues: { where: { status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] } }, select: { id: true, severity: true, status: true, description: true } },
+            workflowDocuments: {
+              select: {
+                id: true, documentKey: true, version: true, category: true, originalName: true, mediaType: true,
+                byteSize: true, sha256: true, uploadedAt: true, uploadedBy: { select: { fullName: true } },
+              },
+              orderBy: [{ documentKey: "asc" }, { version: "desc" }],
+            },
+          },
+        },
+      },
+      orderBy: [{ dueAt: "asc" }, { sequence: "asc" }],
+      take: 500,
+    }) : Promise.resolve([]),
+  ]);
+  const taskOrderIds = [...new Set(assignedStages.map(({ orderId }) => orderId))];
+  const lensRows = canViewLensDetails && taskOrderIds.length ? await prisma.lensProcurementRequirement.findMany({
+    where: { opticalOrderId: { in: taskOrderIds }, status: { not: "CANCELLED" } },
+    include: {
+      product: { select: { sku: true, name: true } },
+      supplier: { select: { name: true, currencyCode: true } },
+      purchaseOrder: { select: { id: true, number: true, status: true } },
+      opticalOrder: {
+        select: {
+          id: true, number: true, branchId: true, prescriptionId: true, lensOrderDetails: true,
+          customer: { select: { fullName: true } }, branch: { select: { name: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  }) : [];
+  if (canViewLensDetails && lensRows.length) {
+    const prescriptionIds = [...new Set(lensRows.flatMap((row) => row.opticalOrder.prescriptionId ? [row.opticalOrder.prescriptionId] : []))];
+    if (prescriptionIds.length) {
+      await prisma.prescriptionAccessLog.createMany({
+        data: prescriptionIds.map((prescriptionId) => ({ prescriptionId, actorId: user.id, action: "LENS_PROCUREMENT_VIEWED" })),
+      });
+    }
+  }
+  const readRecord = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
+    value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
+  const readString = (record: Prisma.JsonObject | null, key: string) => {
+    const value = record?.[key];
+    return value === null || value === undefined ? "" : String(value);
+  };
+  const lensRequirements = lensRows.map((requirement) => {
+    const details = readRecord(requirement.opticalOrder.lensOrderDetails);
+    const eye = readRecord(details?.[requirement.eye === "RIGHT" ? "right" : "left"]);
+    const family = readRecord(details?.family);
+    const verification = readRecord(requirement.verifiedSpecifications);
+    const mismatches = verification?.mismatches;
+    const specifications = family?.specifications;
+    return {
+      id: requirement.id,
+      orderId: requirement.opticalOrder.id,
+      orderNumber: requirement.opticalOrder.number,
+      customerName: requirement.opticalOrder.customer.fullName,
+      branchName: requirement.opticalOrder.branch.name,
+      eye: requirement.eye,
+      productSku: requirement.product.sku,
+      productName: requirement.product.name,
+      manufacturer: readString(family, "manufacturer"),
+      supplierName: requirement.supplier.name,
+      currencyCode: requirement.supplier.currencyCode,
+      baseCurrencyCode: organization?.baseCurrencyCode ?? "MAD",
+      status: requirement.status,
+      expectedCost: requirement.expectedCost.toString(),
+      quotedCost: requirement.quotedCost?.toString() ?? null,
+      quotedExchangeRate: requirement.quotedExchangeRate?.toString() ?? "1",
+      quotedIncludesProcessing: requirement.quotedIncludesProcessing,
+      quoteSubmittedById: requirement.quoteSubmittedById,
+      supplierReference: requirement.supplierReference ?? "",
+      expectedLeadTimeDays: requirement.expectedLeadTimeDays,
+      expectedAt: requirement.expectedAt?.toISOString() ?? null,
+      purchaseOrderNumber: requirement.purchaseOrder?.number ?? null,
+      purchaseOrderId: requirement.purchaseOrder?.id ?? null,
+      purchaseOrderStatus: requirement.purchaseOrder?.status ?? null,
+      sph: readString(eye, "sph"),
+      cyl: readString(eye, "cyl"),
+      axis: readString(eye, "axis"),
+      add: readString(eye, "add"),
+      minimumDiameter: readString(details, "minimumDiameter"),
+      familySpecifications: Array.isArray(specifications) ? specifications.filter((value): value is string => typeof value === "string") : [],
+      lastVerificationFailures: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string") : [],
+    };
+  });
+  const prescriptions = prescriptionRows.filter((prescription) => !prescription.expiresAt || prescription.expiresAt >= new Date()).map((prescription) => ({
+    id: prescription.id,
+    customerId: prescription.customerId,
+    label: new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(prescription.date),
+  }));
+  const templates = templateRows.map((template) => ({
+    id: template.id,
+    branchId: template.branchId,
+    branchName: template.branch?.name ?? null,
+    name: template.name,
+    description: template.description,
+    revision: template.revision,
+    isActive: template.isActive,
+    isDefault: template.isDefault,
+    requiresFrame: template.requiresFrame,
+    requiresInsurance: template.requiresInsurance,
+    requiresLens: template.requiresLens,
+    requiresAccessories: template.requiresAccessories,
+    defaultDueDays: template.defaultDueDays,
+    escalationAfterDays: template.escalationAfterDays,
+    defaultDepartment: template.defaultDepartment,
+  }));
+  const tasks = assignedStages.map((stage) => ({
+    id: stage.id,
+    orderId: stage.orderId,
+    code: stage.code,
+    label: stage.label,
+    status: stage.status,
+    startedAt: stage.startedAt?.toISOString() ?? null,
+    dueAt: stage.dueAt?.toISOString() ?? null,
+    required: stage.required,
+    assignedDepartment: stage.assignedDepartment,
+    dependsOnCodes: Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [],
+    order: {
+      id: stage.order.id,
+      number: stage.order.number,
+      status: stage.order.status,
+      total: stage.order.total.toString(),
+      paidAmount: stage.order.paidAmount.toString(),
+      expectedAt: stage.order.expectedAt?.toISOString() ?? null,
+      customer: stage.order.customer.fullName,
+      branch: stage.order.branch.name,
+      branchId: stage.order.branch.id,
+      issues: stage.order.operationalIssues,
+      workflowStages: stage.order.workflowStages.map((workflowStage) => ({
+        id: workflowStage.id,
+        code: workflowStage.code,
+        label: workflowStage.label,
+        status: workflowStage.status,
+        required: workflowStage.required,
+        dueAt: workflowStage.dueAt?.toISOString() ?? null,
+        startedAt: workflowStage.startedAt?.toISOString() ?? null,
+        sequence: workflowStage.sequence,
+        assigned: workflowStage.assignedEmployeeId === employee.id,
+        events: workflowStage.events.map((event) => ({
+          id: event.id,
+          action: event.action,
+          actorName: event.actorNameSnapshot ?? "",
+          notes: event.notes ?? "",
+          createdAt: event.createdAt.toISOString(),
+        })),
+      })),
+      insuranceRequest: stage.order.insuranceRequests[0] ? {
+        id: stage.order.insuranceRequests[0].id,
+        number: stage.order.insuranceRequests[0].number,
+        status: stage.order.insuranceRequests[0].status,
+        insurerName: stage.order.insuranceRequests[0].insurerName,
+        claimReference: stage.order.insuranceRequests[0].claimReference,
+        notes: stage.order.insuranceRequests[0].notes,
+      } : null,
+      frameProcurement: stage.order.opticalFrameProcurements[0] ? {
+        id: stage.order.opticalFrameProcurements[0].id,
+        status: stage.order.opticalFrameProcurements[0].status,
+        productId: stage.order.opticalFrameProcurements[0].productId,
+        variantId: stage.order.opticalFrameProcurements[0].variantId,
+        quantity: stage.order.opticalFrameProcurements[0].quantity,
+        productName: stage.order.opticalFrameProcurements[0].product.name,
+        productSku: stage.order.opticalFrameProcurements[0].product.sku,
+        supplierName: stage.order.opticalFrameProcurements[0].supplier.name,
+        purchaseOrderId: stage.order.opticalFrameProcurements[0].purchaseOrder?.id ?? null,
+        purchaseOrderItemId: stage.order.opticalFrameProcurements[0].purchaseOrderItemId,
+        purchaseOrderNumber: stage.order.opticalFrameProcurements[0].purchaseOrder?.number ?? null,
+        purchaseOrderStatus: stage.order.opticalFrameProcurements[0].purchaseOrder?.status ?? null,
+        remainingQuantity: Math.max(0, stage.order.opticalFrameProcurements[0].quantity
+          - (stage.order.opticalFrameProcurements[0].purchaseOrderItem?.quantityReceived ?? 0)
+          - (stage.order.opticalFrameProcurements[0].purchaseOrderItem?.quantityRejected ?? 0)
+          - (stage.order.opticalFrameProcurements[0].purchaseOrderItem?.quantityDamaged ?? 0)),
+        stockReserved: stage.order.stockReservations.some((reservation) => reservation.productId === stage.order.opticalFrameProcurements[0].productId && reservation.status === "RESERVED"),
+      } : null,
+      labJob: stage.order.labJobs[0] ? {
+        id: stage.order.labJobs[0].id,
+        number: stage.order.labJobs[0].number,
+        status: stage.order.labJobs[0].status,
+        cost: stage.order.labJobs[0].cost.toString(),
+        dueDate: stage.order.labJobs[0].dueDate?.toISOString() ?? null,
+        trackingNumber: stage.order.labJobs[0].trackingNumber,
+        lensSpecifications: JSON.stringify(stage.order.labJobs[0].lensSpecifications ?? ""),
+        qualityCheck: stage.order.labJobs[0].qualityCheck && typeof stage.order.labJobs[0].qualityCheck === "object" && !Array.isArray(stage.order.labJobs[0].qualityCheck) ? {
+          prescriptionVerified: stage.order.labJobs[0].qualityCheck.prescriptionVerified === true,
+          rightLeftVerified: stage.order.labJobs[0].qualityCheck.rightLeftVerified === true,
+          markingsVerified: stage.order.labJobs[0].qualityCheck.markingsVerified === true,
+          edgingAndFitVerified: stage.order.labJobs[0].qualityCheck.edgingAndFitVerified === true,
+          opticalQualityPassed: stage.order.labJobs[0].qualityCheck.opticalQualityPassed === true,
+          physicalQualityPassed: stage.order.labJobs[0].qualityCheck.physicalQualityPassed === true,
+          notes: typeof stage.order.labJobs[0].qualityCheck.notes === "string" ? stage.order.labJobs[0].qualityCheck.notes : "",
+        } : null,
+        events: stage.order.labJobs[0].events.map((event) => ({ id: event.id, status: event.status, note: event.note, createdAt: event.createdAt.toISOString() })),
+      } : null,
+      documents: stage.order.workflowDocuments.map((document) => ({
+        id: document.id,
+        documentKey: document.documentKey,
+        version: document.version,
+        category: document.category,
+        originalName: document.originalName,
+        mediaType: document.mediaType,
+        byteSize: document.byteSize,
+        sha256: document.sha256,
+        uploadedAt: document.uploadedAt.toISOString(),
+        uploadedBy: document.uploadedBy.fullName,
+      })),
+      assignedStages: stage.order.workflowStages
+        .filter((workflowStage) => workflowStage.assignedEmployeeId === employee.id)
+        .map(({ id, label }) => ({ id, label })),
+    },
+  }));
+
+  return <MyWorkspace
+    employeeId={employee.id}
+    employeeBranchId={employee.branchId}
+    employeeName={employee.user?.fullName ?? employee.fullName ?? employee.employeeNumber}
+    employeePosition={employee.position}
+    asOf={new Date().toISOString()}
+    tasks={tasks}
+    branches={branches.map((branch) => ({
+      id: branch.id,
+      label: branch.name,
+      paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
+        ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
+        : [],
+    }))}
+    bankAccounts={bankAccounts.map((account) => ({
+      id: account.id, branchId: account.branchId, name: account.name, accountLastFour: account.accountLastFour, currencyCode: account.currencyCode,
+    }))}
+    customers={customers.map((customer) => ({ id: customer.id, label: customer.fullName }))}
+    employees={employees.map((record) => ({ id: record.id, label: record.user?.fullName ?? record.fullName ?? record.employeeNumber, branchId: record.branchId }))}
+    products={products.map((product) => ({
+      id: product.id,
+      sku: product.sku,
+      name: product.name,
+      price: product.retailPrice.toString(),
+      purchaseCost: product.purchaseCost.toString(),
+      taxRate: product.taxRate.toString(),
+      productType: product.productType,
+      inventoryTracked: product.inventoryTracked,
+      variants: product.variants.map((variant) => ({
+        id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
+        price: variant.retailPrice?.toString() ?? null, purchaseCost: variant.purchaseCost?.toString() ?? null,
+      })),
+    }))}
+    prescriptions={prescriptions}
+    workflowTemplates={templates}
+    suppliers={suppliers.map((supplier) => ({ id: supplier.id, label: supplier.name, currencyCode: supplier.currencyCode }))}
+    labWorkstations={labWorkstations}
+    lensRequirements={lensRequirements}
+    baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
+    canCreateOrders={canCreateOrders}
+    canManageWorkflow={canManageWorkflow}
+    canViewPrescriptions={canViewPrescriptions}
+    canManageInsuranceRequests={user.permissions.has("manage_insurance_requests")}
+    canCreateInsuranceRequests={user.permissions.has("create_insurance_requests")}
+    canProcureFrames={canManageWorkflow && canViewPurchasing && user.permissions.has("create_purchase_orders")}
+    canReceiveFrames={canViewPurchasing && user.permissions.has("receive_goods")}
+    canManageLabJobs={canCreateOrders && user.permissions.has("view_lab_jobs")}
+    canQuoteLens={canViewLensDetails && user.permissions.has("create_purchase_orders")}
+    canApproveLens={canViewLensDetails && user.permissions.has("approve_purchase_orders")}
+    canReceiveLens={canViewLensDetails && user.permissions.has("receive_goods")}
+    currentUserId={user.id}
+  />;
+}

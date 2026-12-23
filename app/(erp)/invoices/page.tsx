@@ -58,7 +58,13 @@ export default async function InvoicesPage() {
     fulfillmentStatus: sale.opticalOrder?.status ?? "NOT_TRACKED",
     methods: [...new Set(sale.payments.map((payment) => payment.method))],
     searchText: [
-      ...sale.items.flatMap((item) => [item.product.name, item.product.sku, item.product.barcode ?? "", item.variant?.sku ?? "", item.variant?.barcode ?? ""]),
+      ...sale.items.flatMap((item) => [
+        item.descriptionSnapshot ?? item.product?.name ?? "",
+        item.skuSnapshot ?? item.product?.sku ?? "",
+        item.product?.barcode ?? "",
+        item.variant?.sku ?? "",
+        item.variant?.barcode ?? "",
+      ]),
     ].join(" "),
   }));
 

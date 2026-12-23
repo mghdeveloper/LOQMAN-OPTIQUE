@@ -8,7 +8,7 @@ import { reserveOrderInventory } from "../lib/lens-reservations";
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const isNamedTestDatabase = Boolean(testDatabaseUrl && new URL(testDatabaseUrl).pathname.toLowerCase().includes("test"));
 
-test("PostgreSQL permits only one concurrent reservation of the final lens unit", {
+test("PostgreSQL permits only one concurrent reservation of the final lens and accessory units", {
   skip: !isNamedTestDatabase,
 }, async () => {
   if (!testDatabaseUrl) return;
@@ -22,6 +22,8 @@ test("PostgreSQL permits only one concurrent reservation of the final lens unit"
     category: randomUUID(),
     product: randomUUID(),
     variant: randomUUID(),
+    accessoryProduct: randomUUID(),
+    accessoryVariant: randomUUID(),
     warehouse: randomUUID(),
     customer: randomUUID(),
     orders: [randomUUID(), randomUUID()],
@@ -62,6 +64,22 @@ test("PostgreSQL permits only one concurrent reservation of the final lens unit"
         axis: 90,
       },
     });
+    await prisma.product.create({
+      data: {
+        id: ids.accessoryProduct,
+        organizationId: ids.organization,
+        sku: `RT-A-${suffix}`,
+        name: "Reservation test accessory",
+        productType: "OPTICAL_ACCESSORY",
+        inventoryTracked: true,
+        categoryId: ids.category,
+        purchaseCost: new Prisma.Decimal(5),
+        retailPrice: new Prisma.Decimal(10),
+      },
+    });
+    await prisma.productVariant.create({
+      data: { id: ids.accessoryVariant, productId: ids.accessoryProduct, sku: `RT-AV-${suffix}` },
+    });
     await prisma.warehouse.create({ data: { id: ids.warehouse, branchId: ids.branch, code: `RT-${suffix}`, name: "Reservation test" } });
     await prisma.customer.create({
       data: {
@@ -96,6 +114,16 @@ test("PostgreSQL permits only one concurrent reservation of the final lens unit"
         currentCost: new Prisma.Decimal(20),
       },
     });
+    await prisma.inventoryBalance.create({
+      data: {
+        branchId: ids.branch,
+        productId: ids.accessoryProduct,
+        variantId: ids.accessoryVariant,
+        warehouseId: ids.warehouse,
+        onHand: 1,
+        currentCost: new Prisma.Decimal(5),
+      },
+    });
 
     const attempts = await Promise.allSettled(ids.orders.map((opticalOrderId) =>
       prisma.$transaction((tx) => reserveOrderInventory(tx, {
@@ -117,14 +145,37 @@ test("PostgreSQL permits only one concurrent reservation of the final lens unit"
     assert.equal(balance.onHand, 1);
     assert.equal(balance.reserved, 1);
     assert.equal(await prisma.lensReservation.count({ where: { opticalOrderId: { in: ids.orders }, status: "RESERVED" } }), 1);
+
+    const accessoryAttempts = await Promise.allSettled(ids.orders.map((opticalOrderId) =>
+      prisma.$transaction((tx) => reserveOrderInventory(tx, {
+        organizationId: ids.organization,
+        opticalOrderId,
+        branchId: ids.branch,
+        productId: ids.accessoryProduct,
+        variantId: ids.accessoryVariant,
+        quantity: 1,
+        actorId: ids.user,
+        expectedUnitCost: new Prisma.Decimal(5),
+      }), { isolationLevel: "Serializable" }),
+    ));
+    assert.equal(accessoryAttempts.filter((attempt) => attempt.status === "fulfilled").length, 1);
+    const accessoryBalance = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { branchId: ids.branch, productId: ids.accessoryProduct, variantId: ids.accessoryVariant, warehouseId: ids.warehouse },
+    });
+    assert.equal(accessoryBalance.onHand, 1);
+    assert.equal(accessoryBalance.reserved, 1);
+    assert.equal(await prisma.opticalOrderStockReservation.count({ where: { opticalOrderId: { in: ids.orders }, status: "RESERVED" } }), 1);
   } finally {
     if (connected) {
       try {
         await prisma.$transaction(async (tx) => {
           await tx.lensReservation.deleteMany({ where: { opticalOrderId: { in: ids.orders } } });
+          await tx.opticalOrderStockReservation.deleteMany({ where: { opticalOrderId: { in: ids.orders } } });
           await tx.opticalOrder.deleteMany({ where: { id: { in: ids.orders } } });
           await tx.inventoryBalance.deleteMany({ where: { branchId: ids.branch } });
           await tx.productVariant.deleteMany({ where: { id: ids.variant } });
+          await tx.productVariant.deleteMany({ where: { id: ids.accessoryVariant } });
+          await tx.product.deleteMany({ where: { id: ids.accessoryProduct } });
           await tx.product.deleteMany({ where: { id: ids.product } });
           await tx.productCategory.deleteMany({ where: { id: ids.category } });
           await tx.warehouse.deleteMany({ where: { id: ids.warehouse } });

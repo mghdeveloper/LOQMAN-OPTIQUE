@@ -26,7 +26,8 @@ type Claim = {
   claimReference: string | null;
   notes: string | null;
   createdAt: string;
-  sale: { number: string; total: string; createdAt: string; branch: string; items: { description: string; quantity: number; total: string }[] };
+  sale: { number: string; total: string; createdAt: string; branch: string; items: { description: string; quantity: number; total: string }[] } | null;
+  opticalOrder: { id: string; number: string; total: string; paidAmount: string; createdAt: string; branch: string; items: { description: string; quantity: number; total: string }[] } | null;
 };
 type Customer = {
   id: string;
@@ -248,9 +249,13 @@ export function CustomerWorkspace({
                   <div><strong>Customer</strong><span>{customer.fullName} · {customer.customerNumber}</span></div><div><strong>Phone</strong><span>{customer.phone}</span></div>
                   <div><strong>Insurer</strong><span>{claim.insurerName}</span></div><div><strong>Policy / member</strong><span>{claim.policyNumber || "—"} / {claim.memberNumber || "—"}</span></div>
                   <div><strong>Request / reference</strong><span>{claim.number} / {claim.claimReference || "Pending"}</span></div>
-                  <div><strong>Invoice / date</strong><span>{claim.sale.number} / {dateLabel(claim.sale.createdAt)}</span></div><div><strong>Branch</strong><span>{claim.sale.branch}</span></div>
-                  <h2>Invoice summary</h2><table><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>{claim.sale.items.map((item, index) => <tr key={`${claim.id}-${index}`}><td>{item.description}</td><td>{item.quantity}</td><td>{money(item.total)}</td></tr>)}</tbody></table>
-                  <div className="insurance-total"><strong>Invoice total</strong><strong>{money(claim.sale.total)}</strong></div>
+                  {(claim.sale || claim.opticalOrder) && <>
+                    <div><strong>{claim.sale ? "Invoice / date" : "Optical order / date"}</strong><span>{claim.sale?.number ?? claim.opticalOrder?.number} / {dateLabel(claim.sale?.createdAt ?? claim.opticalOrder?.createdAt ?? null)}</span></div>
+                    <div><strong>Branch</strong><span>{claim.sale?.branch ?? claim.opticalOrder?.branch}</span></div>
+                    <h2>{claim.sale ? "Invoice summary" : "Optical order summary"}</h2>
+                    <table><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>{(claim.sale?.items ?? claim.opticalOrder?.items ?? []).map((item, index) => <tr key={`${claim.id}-${index}`}><td>{item.description}</td><td>{item.quantity}</td><td>{money(item.total)}</td></tr>)}</tbody></table>
+                    <div className="insurance-total"><strong>{claim.sale ? "Invoice total" : "Optical order total"}</strong><strong>{money(claim.sale?.total ?? claim.opticalOrder?.total ?? 0)}</strong></div>
+                  </>}
                   <p className="insurance-disclaimer">This is a transaction summary only and does not certify medical necessity, diagnosis, or insurer reimbursement. Attach the original customer-provided claim form.</p>
                   <div className="insurance-signatures"><span>Customer signature: _______________________</span><span>LOQMAN OPTIQUE stamp: _______________________</span></div>
                 </section>}

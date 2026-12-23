@@ -65,16 +65,27 @@ export async function getCurrentUser() {
     session.user.permissionOverrides.map(({ granted, permission }) => ({ granted, code: permission.code })),
   );
   const roles = session.user.roles.map(({ role }) => role.name);
+  const workspaceOnlyPermissions = new Set([
+    "create_sales", "view_sales", "collect_invoice_payments", "view_orders", "view_lab_jobs",
+    "view_optical_workflow", "manage_optical_workflow", "view_prescriptions", "view_customers",
+    "create_customers", "edit_customers", "view_products", "view_insurance_requests",
+    "create_insurance_requests", "manage_insurance_requests", "view_purchasing",
+    "create_purchase_orders", "approve_purchase_orders", "receive_goods",
+  ]);
+  const effectivePermissions = session.user.workspaceOnly
+    ? new Set([...permissions].filter((permission) => workspaceOnlyPermissions.has(permission)))
+    : permissions;
 
   return {
     id: session.user.id,
     organizationId: session.user.organizationId,
     email: session.user.email,
     fullName: session.user.fullName,
+    workspaceOnly: session.user.workspaceOnly,
     roles,
     branchIds: session.user.branches.map(({ branchId }) => branchId),
-    scopeAllBranches: roles.includes("Super Administrator") || permissions.has("view_all_branches"),
-    permissions,
+    scopeAllBranches: roles.includes("Super Administrator") || effectivePermissions.has("view_all_branches"),
+    permissions: effectivePermissions,
   };
 }
 

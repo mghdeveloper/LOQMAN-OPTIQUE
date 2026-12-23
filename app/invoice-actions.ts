@@ -28,14 +28,25 @@ export async function recordInvoicePaymentAction(input: {
   payments: { method: string; amount: string; reference: string; bankAccountId?: string }[];
 }) {
   const user = await requireUser();
-  if (!user.roles.includes("Super Administrator")
-    && !user.permissions.has("collect_invoice_payments")
-    && !user.permissions.has("manage_payments")) {
-    return { error: "You do not have permission to collect invoice payments." };
-  }
-
   const parsed = installmentSchema.safeParse(input);
   if (!parsed.success) return { error: "Review the payment details." };
+  const prisma = getPrisma();
+  const hasInvoicePaymentPermission = user.roles.includes("Super Administrator")
+    || user.permissions.has("collect_invoice_payments")
+    || user.permissions.has("manage_payments");
+  if (!hasInvoicePaymentPermission) {
+    const isAccessibleOpticalOrder = (user.roles.includes("Super Administrator") || user.permissions.has("create_sales"))
+      ? await prisma.opticalOrder.findFirst({
+          where: {
+            saleId: parsed.data.saleId,
+            organizationId: user.organizationId,
+            ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+          },
+          select: { id: true },
+        })
+      : null;
+    if (!isAccessibleOpticalOrder) return { error: "You do not have permission to collect invoice payments." };
+  }
   const paidAt = new Date(`${parsed.data.paymentDate}T00:00:00.000Z`);
   if (paidAt > new Date()) return { error: "Payment date cannot be in the future." };
   let paymentTotalMinorUnits: bigint;
@@ -49,8 +60,6 @@ export async function recordInvoicePaymentAction(input: {
     amount: new Prisma.Decimal(payment.amount),
   }));
   const paymentTotal = new Prisma.Decimal(paymentTotalMinorUnits.toString()).dividedBy(100);
-  const prisma = getPrisma();
-
   const priorPayment = await prisma.salePayment.findUnique({
     where: { idempotencyKey: parsed.data.idempotencyKey },
     include: { sale: { select: { id: true, number: true, organizationId: true, branchId: true } } },
@@ -137,6 +146,10 @@ export async function recordInvoicePaymentAction(input: {
         },
       });
       if (updated.count !== 1) throw new Error("Invoice balance changed while recording the payment. Refresh and retry.");
+      await tx.opticalOrder.updateMany({
+        where: { saleId: sale.id, organizationId: user.organizationId },
+        data: { paidAmount: { increment: paymentTotal } },
+      });
 
       const createdPayments = [];
       for (const [index, payment] of payments.entries()) {
@@ -417,6 +430,17 @@ export async function updateInvoiceDueDateAction(input: { saleId: string; dueAt:
             data: { paidAmount: newPaid, balanceAmount: newBalance, status: newPaid.isZero() ? "UNPAID" : "PARTIALLY_PAID" },
           });
           if (updated.count !== 1) throw new Error("Invoice balance changed while reversing the payment. Refresh and retry.");
+          const opticalOrder = await tx.opticalOrder.findFirst({
+            where: { saleId: payment.saleId, organizationId: user.organizationId },
+            select: { id: true },
+          });
+          if (opticalOrder) {
+            const updatedOrder = await tx.opticalOrder.updateMany({
+              where: { id: opticalOrder.id, paidAmount: { gte: payment.amount } },
+              data: { paidAmount: { decrement: payment.amount } },
+            });
+            if (updatedOrder.count !== 1) throw new Error("Optical order payment balance is inconsistent. Contact an administrator.");
+          }
           if (payment.sale.customerId) {
             await tx.customer.update({
               where: { id: payment.sale.customerId },
@@ -834,6 +858,10 @@ export async function updateInvoiceDueDateAction(input: { saleId: string; dueAt:
             },
           });
           if (updatedSale.count !== 1) throw new Error("Invoice balance changed concurrently. Refresh and retry.");
+          await tx.opticalOrder.updateMany({
+            where: { saleId: sale.id, organizationId: user.organizationId },
+            data: { paidAmount: { increment: amount } },
+          });
           const customerChanged = await tx.customer.updateMany({
             where: { id: sale.customerId, creditBalance: { gte: amount }, balance: { gte: amount } },
             data: { creditBalance: { decrement: amount }, balance: { decrement: amount } },

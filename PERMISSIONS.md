@@ -38,5 +38,6 @@ The operational workspaces use separate view/manage permissions and enforce orga
 - Shipments may reference sales, stock transfers or purchase orders and maintain a status event history. Delivery carrier and tracking information are recorded on the shipment.
 - Workflow rules define branch-aware approval thresholds and required permission codes. Budget and budget-overrun requests are routed through the approval queue; other existing purchasing and transfer approvals continue to use their dedicated workflows.
 - Customer-support tickets are branch-scoped, prioritized, assigned to active branch employees, and support status changes, internal replies, resolution notes and satisfaction ratings.
+- Optical-order stage and issue visibility uses `view_optical_workflow`; assignments, confirmations, rejections and issue investigation use `manage_optical_workflow`. Both checks run in server actions and are constrained to the order's organization and branch. Super Administrators bypass these permission checks as usual.
 
 Campaign audience labels are operational metadata; automated email/SMS delivery and customer segmentation are not configured. Shipment tracking updates are entered by staff; carrier APIs are not configured. Commission payouts are finance expenses and do not replace payroll processing.

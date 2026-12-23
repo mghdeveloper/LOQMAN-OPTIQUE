@@ -20,6 +20,7 @@ type LensFamily = {
 };
 type Frame = { id: string; sku: string; name: string; retailPrice: string; variants: { id: string; sku: string; retailPrice: string | null }[] };
 type Match = { availability: LensMatchResult; family: { name: string; manufacturer: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] } };
+type BankAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 
 export function PosLensOrderForm({
   branches,
@@ -27,6 +28,7 @@ export function PosLensOrderForm({
   prescriptions: initialPrescriptions,
   lensFamilies,
   frames,
+  bankAccounts,
   canEditPrescriptions,
   currencyCode,
   onClose,
@@ -36,6 +38,7 @@ export function PosLensOrderForm({
   prescriptions: Prescription[];
   lensFamilies: LensFamily[];
   frames: Frame[];
+  bankAccounts: BankAccount[];
   canEditPrescriptions: boolean;
   currencyCode: string;
   onClose: () => void;
@@ -58,12 +61,14 @@ export function PosLensOrderForm({
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
   const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
+  const [depositBankAccountId, setDepositBankAccountId] = useState("");
   const customerPrescriptions = prescriptions.filter((prescription) => prescription.customerId === customerId);
   const selectedFrame = frames.find((frame) => frame.id === frameProductId);
   const selectedFamily = lensFamilies.find((family) => family.id === lensFamilyId);
   const formatMoney = (value: string) => new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).format(Number(value));
   const currentBranch = branches.find((branch) => branch.id === branchId);
   const depositMethods = currentBranch?.paymentMethods.length ? currentBranch.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
+  const depositBankAccounts = bankAccounts.filter((account) => account.currencyCode === currencyCode && (account.branchId === null || account.branchId === branchId));
   const lensTotal = match ? match.availability.options.length
     ? match.availability.options.reduce((total, option) => total + Number(option.unitPrice || match.family.retailPrice) * option.quantity, 0)
     : Number(match.family.retailPrice) * 2
@@ -149,6 +154,7 @@ export function PosLensOrderForm({
         professionalReviewConfirmed,
         deposit: String(form.get("deposit") ?? "0"),
         depositMethod,
+        depositBankAccountId,
         notes: String(form.get("notes") ?? ""),
       });
       if (result.error) {
@@ -171,7 +177,7 @@ export function PosLensOrderForm({
       <div className="modal-head"><div><span className="eyebrow">POINT OF SALE · OPTICAL ORDER</span><h2 id="pos-lens-order-title">Prescription lens order</h2><p>Select a reusable family; the customer prescription remains a separate versioned record.</p></div><button className="icon-button" type="button" aria-label="Close optical order" disabled={busy} onClick={onClose}><X size={16}/></button></div>
       <form className="pos-lens-order-form" onSubmit={submitOrder}>
         <div className="pos-lens-order-fields">
-          <label>Branch<SearchableSelect ariaLabel="Branch" required value={branchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { const nextBranch = branches.find((branch) => branch.id === value); setBranchId(value); setMatch(null); setProfessionalReviewConfirmed(false); setDepositMethod(nextBranch?.paymentMethods[0] ?? "CASH"); }}/></label>
+          <label>Branch<SearchableSelect ariaLabel="Branch" required value={branchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { const nextBranch = branches.find((branch) => branch.id === value); setBranchId(value); setMatch(null); setProfessionalReviewConfirmed(false); setDepositMethod(nextBranch?.paymentMethods[0] ?? "CASH"); setDepositBankAccountId(""); }}/></label>
           <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search name, phone or customer number" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: `${customer.fullName} · ${customer.customerNumber}`, keywords: customer.phone }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
           <label>Prescription<SearchableSelect ariaLabel="Prescription" required value={prescriptionId} placeholder="Select current prescription" options={customerPrescriptions.map((prescription) => ({ value: prescription.id, label: prescription.label }))} onChange={(value) => { setPrescriptionId(value); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
           {canEditPrescriptions && <button type="button" className="text-button pos-lens-add-prescription" onClick={() => { setManualPrescription(!manualPrescription); setMatch(null); }}>{manualPrescription ? "Use a saved prescription" : "Enter a new prescription"}</button>}
@@ -193,6 +199,7 @@ export function PosLensOrderForm({
           <label>Fitting measurements<textarea name="fittingMeasurements" maxLength={800} placeholder="Fitting height and other measured values, if applicable"/></label>
           <label>Deposit amount ({currencyCode})<input name="deposit" type="number" min="0" step="0.01" defaultValue="0"/></label>
           <label>Deposit method<SearchableSelect ariaLabel="Deposit method" value={depositMethod} options={depositMethods.map((method) => ({ value: method, label: method.replaceAll("_", " ") }))} onChange={setDepositMethod}/></label>
+          {depositMethod !== "CASH" && <label>Deposit bank account<SearchableSelect ariaLabel="Deposit bank account" value={depositBankAccountId} placeholder="Optional bank account" options={[{ value: "", label: depositMethod === "BANK_TRANSFER" ? "Select bank account" : "No bank ledger" }, ...depositBankAccounts.map((account) => ({ value: account.id, label: `${account.name}${account.accountLastFour ? ` ···· ${account.accountLastFour}` : ""}` }))]} onChange={setDepositBankAccountId}/></label>}
           <label className="span-two">Order notes<textarea name="notes" maxLength={1000}/></label>
         </div>
         <button type="button" className="secondary-button action-button" disabled={!branchId || !prescriptionId || !lensFamilyId || !minimumDiameter || busy} onClick={checkAvailability}><Search size={14}/>{busy ? "Checking..." : "Check right/left availability"}</button>

@@ -23,6 +23,8 @@ services:
         value: /var/data/product-images
       - key: FINANCE_DOCUMENT_STORAGE_DIR
         value: /var/data/finance-documents
+      - key: OPTICAL_WORKFLOW_DOCUMENT_STORAGE_DIR
+        value: /var/data/optical-workflow-documents
       - key: CRON_SECRET
         sync: false
       - key: NEXT_PUBLIC_APP_URL
@@ -43,6 +45,19 @@ services:
       - key: RUN_FINANCE_CRON
         value: "true"
       - key: FINANCE_CRON_URL
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+  - type: cron
+    name: loqman-optique-workflow-alerts
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    schedule: "*/15 * * * *"
+    envVars:
+      - key: RUN_OPTICAL_WORKFLOW_CRON
+        value: "true"
+      - key: OPTICAL_WORKFLOW_CRON_URL
         sync: false
       - key: CRON_SECRET
         sync: false

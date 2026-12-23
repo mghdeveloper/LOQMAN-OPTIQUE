@@ -21,7 +21,8 @@ type InsuranceRequest = {
   completedAt: string | null;
   branch: string;
   customer: { id: string; customerNumber: string; fullName: string; phone: string; email: string | null };
-  sale: { id: string; number: string; total: string; balanceAmount: string; status: string; createdAt: string };
+  sale: { id: string; number: string; total: string; balanceAmount: string; status: string; createdAt: string } | null;
+  opticalOrder: { id: string; number: string; total: string; balanceAmount: string; createdAt: string; branch: string } | null;
   createdBy: string;
 };
 
@@ -53,7 +54,7 @@ export function InsuranceRequestsWorkspace({ requests, canManage, canViewCustome
         request.customer.fullName,
         request.customer.customerNumber,
         request.customer.phone,
-        request.sale.number,
+        request.sale?.number ?? request.opticalOrder?.number ?? "",
       ].some((value) => value.toLocaleLowerCase().includes(term));
       return statusMatches && searchMatches;
     });
@@ -99,14 +100,15 @@ export function InsuranceRequestsWorkspace({ requests, canManage, canViewCustome
         </div>
         <div className="insurance-request-work-details">
           <div><span><LocalizedText>Customer</LocalizedText></span><strong>{request.customer.fullName} · {request.customer.customerNumber}</strong><small>{request.customer.phone}{request.customer.email ? ` · ${request.customer.email}` : ""}</small></div>
-          <div><span><LocalizedText>Invoice</LocalizedText></span><strong>{request.sale.number}</strong><small>{dateLabel(request.sale.createdAt)}</small></div>
+          <div><span><LocalizedText>{request.sale ? "Invoice" : "Optical order"}</LocalizedText></span><strong>{request.sale?.number ?? request.opticalOrder?.number ?? "—"}</strong><small>{request.sale ? dateLabel(request.sale.createdAt) : request.opticalOrder ? dateLabel(request.opticalOrder.createdAt) : "—"}</small></div>
           <div><span><LocalizedText>Policy / member</LocalizedText></span><strong>{request.policyNumber || "—"} / {request.memberNumber || "—"}</strong></div>
           <div><span><LocalizedText>Claim reference</LocalizedText></span><strong>{request.claimReference || t("Pending")}</strong></div>
-          <div><span><LocalizedText>Invoice total / balance</LocalizedText></span><strong>{money(request.sale.total)} / {money(request.sale.balanceAmount)}</strong></div>
+          <div><span><LocalizedText>{request.sale ? "Invoice total / balance" : "Optical order total / balance"}</LocalizedText></span><strong>{money(request.sale?.total ?? request.opticalOrder?.total ?? "0")} / {money(request.sale?.balanceAmount ?? request.opticalOrder?.balanceAmount ?? "0")}</strong></div>
         </div>
         {request.notes && <p className="insurance-request-work-notes">{request.notes}</p>}
         <div className="insurance-request-work-actions">
-          {canViewSales && <Link className="secondary-button action-button" href={`/invoices/${request.sale.id}`}><FileText size={14}/><LocalizedText>Open invoice</LocalizedText><ArrowUpRight size={13}/></Link>}
+          {canViewSales && request.sale && <Link className="secondary-button action-button" href={`/invoices/${request.sale.id}`}><FileText size={14}/><LocalizedText>Open invoice</LocalizedText><ArrowUpRight size={13}/></Link>}
+          {canViewSales && request.opticalOrder && <Link className="secondary-button action-button" href={`/orders#optical-order-${request.opticalOrder.id}`}><FileText size={14}/><LocalizedText>Open optical order</LocalizedText><ArrowUpRight size={13}/></Link>}
           {canViewCustomers && <Link className="text-button" href="/customers"><LocalizedText>Open customer records</LocalizedText></Link>}
           {canManage && !["COMPLETED", "CANCELLED"].includes(request.status) && <InsuranceStatusControl claim={request} onSave={(status, reference, notes) => saveStatus(request, status, reference, notes)}/>}
           {busy && <span className="helper-text"><LocalizedText>Saving...</LocalizedText></span>}

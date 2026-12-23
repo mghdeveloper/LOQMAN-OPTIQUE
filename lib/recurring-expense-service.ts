@@ -135,11 +135,8 @@ export async function generateDueRecurringExpenseDrafts(input: {
       if (created) generated += 1;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        const target = error.meta?.target;
-        if ((Array.isArray(target) && target.includes("scheduleId") && target.includes("occurrenceDate"))
-          || (typeof target === "string" && target.includes("RecurringExpenseOccurrence_scheduleId_occurrenceDate"))) {
-          continue;
-        }
+        skippedConcurrent += 1;
+        continue;
       }
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
         skippedConcurrent += 1;

@@ -1,16 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ClipboardCheck, Truck } from "lucide-react";
+import Link from "next/link";
+import { CheckCircle2, CircleAlert, CircleCheck, ClipboardCheck, Truck, X } from "lucide-react";
 import {
   approveLensProcurementRequirementAction,
   submitLensProcurementQuoteAction,
   verifyAndReceiveLensProcurementAction,
 } from "@/app/optical-sales-actions";
+import { LocalizedText, useI18n } from "@/components/language-provider";
 
-type Requirement = {
+export type LensProcurementRequirementOption = {
   id: string;
+  orderId: string;
   orderNumber: string;
   customerName: string;
   branchName: string;
@@ -30,6 +33,7 @@ type Requirement = {
   supplierReference: string;
   expectedLeadTimeDays: number | null;
   expectedAt: string | null;
+  purchaseOrderId: string | null;
   purchaseOrderNumber: string | null;
   purchaseOrderStatus: string | null;
   sph: string;
@@ -38,7 +42,7 @@ type Requirement = {
   add: string;
   minimumDiameter: string;
   familySpecifications: string[];
-  lastVerificationFailure: string | null;
+  lastVerificationFailures: string[];
 };
 
 function RequirementCard({
@@ -47,12 +51,14 @@ function RequirementCard({
   canApprove,
   canReceive,
   currentUserId,
+  onNotice,
 }: {
-  requirement: Requirement;
+  requirement: LensProcurementRequirementOption;
   canQuote: boolean;
   canApprove: boolean;
   canReceive: boolean;
   currentUserId: string;
+  onNotice: (message: string, kind: "success" | "error", href?: string) => void;
 }) {
   const [quotedCost, setQuotedCost] = useState(requirement.quotedCost ?? "");
   const [quotedExchangeRate, setQuotedExchangeRate] = useState(requirement.quotedExchangeRate ?? "1");
@@ -70,50 +76,46 @@ function RequirementCard({
   const [eyeConfirmed, setEyeConfirmed] = useState(false);
   const [familyConfirmed, setFamilyConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [hasError, setHasError] = useState(false);
   const router = useRouter();
+  const { locale } = useI18n();
+  const localeTag = locale === "ar" ? "ar-MA" : locale === "fr" ? "fr-FR" : "en-US";
 
-  async function recordQuote(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function runAction(action: () => Promise<{ error?: string; success?: string; purchaseOrderId?: string; verificationMismatches?: string[] }>) {
     setBusy(true);
-    setMessage("");
     try {
-      const result = await submitLensProcurementQuoteAction({
-        requirementId: requirement.id,
-        quotedCost,
-        quotedExchangeRate,
-        quotedIncludesProcessing,
-        supplierReference,
-        expectedLeadTimeDays: leadTimeDays ? Number(leadTimeDays) : null,
-      });
-      setHasError(Boolean(result.error));
-      setMessage(result.error ?? result.success ?? "");
-      if (result.success) router.refresh();
+      const result = await action();
+      if (result.error) {
+        onNotice(result.error, "error", requirement.purchaseOrderId
+          ? `/purchasing#purchase-order-${requirement.purchaseOrderId}`
+          : `/purchasing#lens-requirement-${requirement.id}`);
+        if (result.verificationMismatches?.length) router.refresh();
+      } else {
+        onNotice(result.success ?? "Action completed", "success", result.purchaseOrderId ? `/purchasing#purchase-order-${result.purchaseOrderId}` : undefined);
+        router.refresh();
+      }
+    } catch (error) {
+      console.error("Lens procurement action failed.", error);
+      onNotice("Unable to complete this lens procurement action. Please try again.", "error");
     } finally {
       setBusy(false);
     }
   }
 
-  async function requestPurchaseOrder() {
-    setBusy(true);
-    setMessage("");
-    try {
-      const result = await approveLensProcurementRequirementAction(requirement.id);
-      setHasError(Boolean(result.error));
-      setMessage(result.error ?? result.success ?? "");
-      if (result.success) router.refresh();
-    } finally {
-      setBusy(false);
-    }
+  async function recordQuote(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await runAction(() => submitLensProcurementQuoteAction({
+      requirementId: requirement.id,
+      quotedCost,
+      quotedExchangeRate,
+      quotedIncludesProcessing,
+      supplierReference,
+      expectedLeadTimeDays: leadTimeDays ? Number(leadTimeDays) : null,
+    }));
   }
 
   async function receiveLens(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setMessage("");
-    try {
-      const result = await verifyAndReceiveLensProcurementAction({
+    await runAction(() => verifyAndReceiveLensProcurementAction({
         requirementId: requirement.id,
         sph: receivedSph,
         cyl: receivedCyl,
@@ -125,84 +127,79 @@ function RequirementCard({
         deliveryReference,
         eyeIdentityConfirmed: eyeConfirmed,
         familyAndTreatmentsConfirmed: familyConfirmed,
-      });
-      setHasError(Boolean(result.error));
-      setMessage(result.error ?? result.success ?? "");
-      if (result.success) router.refresh();
-    } finally {
-      setBusy(false);
-    }
+      }));
   }
 
   const eyeLabel = requirement.eye === "RIGHT" ? "Right eye · OD" : requirement.eye === "LEFT" ? "Left eye · OS" : "Pair";
   return (
-    <article className="data-card">
+    <article className="data-card" id={`lens-requirement-${requirement.id}`}>
       <header className="operations-toolbar">
         <div>
-          <strong>{eyeLabel} · {requirement.productName}</strong>
+          <strong><LocalizedText>{eyeLabel}</LocalizedText> · {requirement.productName}</strong>
           <span>{requirement.orderNumber} · {requirement.customerName} · {requirement.branchName}</span>
         </div>
-        <span className="status-badge">{requirement.status.replaceAll("_", " ")}</span>
+        <span className="status-badge"><LocalizedText>{requirement.status.replaceAll("_", " ")}</LocalizedText></span>
       </header>
       <div className="form-grid">
-        <div><small>Supplier</small><strong>{requirement.supplierName}</strong></div>
-        <div><small>Lens family</small><strong>{requirement.productSku}</strong></div>
-        <div><small>Manufacturer</small><strong>{requirement.manufacturer || "Not specified"}</strong></div>
-        <div><small>Prescription snapshot</small><strong>SPH {requirement.sph} · CYL {requirement.cyl} · AXIS {requirement.axis || "—"} · ADD {requirement.add || "—"}</strong></div>
-        <div><small>Minimum diameter</small><strong>{requirement.minimumDiameter || "Not recorded"} mm</strong></div>
-        <div><small>Estimated family cost</small><strong>{new Intl.NumberFormat("en", { style: "currency", currency: requirement.baseCurrencyCode }).format(Number(requirement.expectedCost))}</strong></div>
-        {requirement.quotedCost && <div><small>Supplier quote</small><strong>{new Intl.NumberFormat("en", { style: "currency", currency: requirement.currencyCode }).format(Number(requirement.quotedCost))} · {requirement.supplierReference}{requirement.quotedIncludesProcessing ? " · processing included" : ""}</strong></div>}
-        {requirement.expectedAt && <div><small>Quoted delivery date</small><strong>{new Date(requirement.expectedAt).toLocaleDateString()}</strong></div>}
-        {requirement.purchaseOrderNumber && <div><small>Purchase order</small><strong>{requirement.purchaseOrderNumber} · {requirement.purchaseOrderStatus?.replaceAll("_", " ")}</strong></div>}
+        <div><small><LocalizedText>Supplier</LocalizedText></small><strong>{requirement.supplierName}</strong></div>
+        <div><small><LocalizedText>Lens family</LocalizedText></small><strong>{requirement.productSku}</strong></div>
+        <div><small><LocalizedText>Manufacturer</LocalizedText></small><strong>{requirement.manufacturer || <LocalizedText>Not specified</LocalizedText>}</strong></div>
+        <div><small><LocalizedText>Prescription snapshot</LocalizedText></small><strong>SPH {requirement.sph} · CYL {requirement.cyl} · AXIS {requirement.axis || "—"} · ADD {requirement.add || "—"}</strong></div>
+        <div><small><LocalizedText>Minimum diameter</LocalizedText></small><strong>{requirement.minimumDiameter || <LocalizedText>Not recorded</LocalizedText>} mm</strong></div>
+        <div><small><LocalizedText>Estimated family cost</LocalizedText></small><strong>{new Intl.NumberFormat(localeTag, { style: "currency", currency: requirement.baseCurrencyCode }).format(Number(requirement.expectedCost))}</strong></div>
+        {requirement.quotedCost && <div><small><LocalizedText>Supplier quote</LocalizedText></small><strong>{new Intl.NumberFormat(localeTag, { style: "currency", currency: requirement.currencyCode }).format(Number(requirement.quotedCost))} · {requirement.supplierReference}{requirement.quotedIncludesProcessing ? <> · <LocalizedText>processing included</LocalizedText></> : ""}</strong></div>}
+        {requirement.expectedAt && <div><small><LocalizedText>Quoted delivery date</LocalizedText></small><strong>{new Date(requirement.expectedAt).toLocaleDateString(localeTag)}</strong></div>}
+        {requirement.purchaseOrderNumber && <div><small><LocalizedText>Purchase order</LocalizedText></small><strong>{requirement.purchaseOrderId
+          ? <Link href={`/purchasing#purchase-order-${requirement.purchaseOrderId}`}>{requirement.purchaseOrderNumber}</Link>
+          : requirement.purchaseOrderNumber} · <LocalizedText>{requirement.purchaseOrderStatus?.replaceAll("_", " ") ?? "Not specified"}</LocalizedText></strong></div>}
       </div>
       {requirement.familySpecifications.length > 0 && (
-        <p className="muted-copy">Configured family: {requirement.familySpecifications.join(" · ")}</p>
+        <p className="muted-copy"><LocalizedText>Configured family:</LocalizedText> {requirement.familySpecifications.join(" · ")}</p>
       )}
-      {requirement.lastVerificationFailure && requirement.status === "ORDERED" && (
-        <p className="form-error" role="alert">Last delivery was rejected: {requirement.lastVerificationFailure}</p>
+      {requirement.lastVerificationFailures.length > 0 && requirement.status === "ORDERED" && (
+        <div className="form-error" role="alert"><LocalizedText>Last delivery was rejected:</LocalizedText> {requirement.lastVerificationFailures.map((failure) => <span key={failure}><LocalizedText>{failure}</LocalizedText> </span>)}</div>
       )}
-      {message && <p className={hasError ? "form-error" : "form-success"} role={hasError ? "alert" : "status"}>{message}</p>}
 
       {requirement.status === "OPEN" && canQuote && (
         <form className="form-grid" onSubmit={recordQuote}>
-          <label>Quoted cost ({requirement.currencyCode})<input className="input-field" inputMode="decimal" required value={quotedCost} onChange={(event) => setQuotedCost(event.target.value)} /></label>
-          <label>{requirement.baseCurrencyCode} per 1 {requirement.currencyCode}<input className="input-field" inputMode="decimal" required value={quotedExchangeRate} onChange={(event) => setQuotedExchangeRate(event.target.value)} /></label>
-          <label>Supplier quotation reference<input className="input-field" required minLength={2} maxLength={100} value={supplierReference} onChange={(event) => setSupplierReference(event.target.value)} /></label>
-          <label>Quoted lead time (days)<input className="input-field" type="number" min="1" max="365" value={leadTimeDays} onChange={(event) => setLeadTimeDays(event.target.value)} /></label>
-          <label className="checkbox-row"><input type="checkbox" checked={quotedIncludesProcessing} onChange={(event) => setQuotedIncludesProcessing(event.target.checked)}/>Supplier quote includes configured processing charges</label>
-          <button className="secondary-button" disabled={busy} type="submit"><ClipboardCheck size={15}/>Record quote</button>
+          <label><LocalizedText>Quoted cost</LocalizedText> ({requirement.currencyCode})<input className="input-field" inputMode="decimal" required value={quotedCost} onChange={(event) => setQuotedCost(event.target.value)} /></label>
+          <label>{requirement.baseCurrencyCode} <LocalizedText>per 1</LocalizedText> {requirement.currencyCode}<input className="input-field" inputMode="decimal" required value={quotedExchangeRate} onChange={(event) => setQuotedExchangeRate(event.target.value)} /></label>
+          <label><LocalizedText>Supplier quotation reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={supplierReference} onChange={(event) => setSupplierReference(event.target.value)} /></label>
+          <label><LocalizedText>Quoted lead time (days)</LocalizedText><input className="input-field" type="number" min="1" max="365" value={leadTimeDays} onChange={(event) => setLeadTimeDays(event.target.value)} /></label>
+          <label className="checkbox-row"><input type="checkbox" checked={quotedIncludesProcessing} onChange={(event) => setQuotedIncludesProcessing(event.target.checked)}/><LocalizedText>Supplier quote includes configured processing charges</LocalizedText></label>
+          <button className="secondary-button" disabled={busy} type="submit"><ClipboardCheck size={15}/><LocalizedText>Record quote</LocalizedText></button>
         </form>
       )}
 
       {requirement.status === "OPEN" && requirement.quotedCost && canApprove && requirement.quoteSubmittedById !== currentUserId && (
-        <button className="primary-button action-button" disabled={busy} onClick={requestPurchaseOrder}>
-          <Truck size={15}/>Approve quote & create purchase order
+        <button className="primary-button action-button" disabled={busy} onClick={() => void runAction(() => approveLensProcurementRequirementAction(requirement.id))}>
+          <Truck size={15}/><LocalizedText>Approve quote & create purchase order</LocalizedText>
         </button>
       )}
       {requirement.status === "OPEN" && requirement.quotedCost && canApprove && requirement.quoteSubmittedById === currentUserId && (
-        <p className="muted-copy">This quote must be approved by a different authorized user.</p>
+        <p className="muted-copy"><LocalizedText>This quote must be approved by a different authorized user.</LocalizedText></p>
       )}
 
       {requirement.status === "APPROVED" && (
-        <p className="muted-copy">Linked purchase order is waiting for its separate purchase-order approval.</p>
+        <p className="muted-copy"><LocalizedText>Linked purchase order is waiting for its separate purchase-order approval.</LocalizedText></p>
       )}
 
       {requirement.status === "ORDERED" && canReceive && (
         <form className="form-grid" onSubmit={receiveLens}>
-          <label>Received SPH<input className="input-field" required value={receivedSph} onChange={(event) => setReceivedSph(event.target.value)} /></label>
-          <label>Received CYL<input className="input-field" required value={receivedCyl} onChange={(event) => setReceivedCyl(event.target.value)} /></label>
-          <label>Received AXIS<input className="input-field" inputMode="numeric" value={receivedAxis} onChange={(event) => setReceivedAxis(event.target.value)} /></label>
-          <label>Received ADD<input className="input-field" value={receivedAdd} onChange={(event) => setReceivedAdd(event.target.value)} /></label>
-          <label>Measured diameter (mm)<input className="input-field" required inputMode="decimal" value={diameter} onChange={(event) => setDiameter(event.target.value)} /></label>
-          <label>Received family SKU<input className="input-field" required value={receivedFamilySku} onChange={(event) => setReceivedFamilySku(event.target.value)} /></label>
-          <label>Received manufacturer<input className="input-field" value={receivedManufacturer} onChange={(event) => setReceivedManufacturer(event.target.value)} /></label>
-          <label>Delivery reference<input className="input-field" maxLength={100} value={deliveryReference} onChange={(event) => setDeliveryReference(event.target.value)} /></label>
-          <label className="checkbox-row"><input type="checkbox" checked={eyeConfirmed} onChange={(event) => setEyeConfirmed(event.target.checked)} required/>Right/left identity confirmed against the order</label>
-          <label className="checkbox-row"><input type="checkbox" checked={familyConfirmed} onChange={(event) => setFamilyConfirmed(event.target.checked)} required/>Lens family, material, index, coatings and treatments verified</label>
-          <button className="primary-button action-button" disabled={busy} type="submit"><CheckCircle2 size={15}/>Verify & receive directly to laboratory</button>
+          <label><LocalizedText>Received SPH</LocalizedText><input className="input-field" required value={receivedSph} onChange={(event) => setReceivedSph(event.target.value)} /></label>
+          <label><LocalizedText>Received CYL</LocalizedText><input className="input-field" required value={receivedCyl} onChange={(event) => setReceivedCyl(event.target.value)} /></label>
+          <label><LocalizedText>Received AXIS</LocalizedText><input className="input-field" inputMode="numeric" value={receivedAxis} onChange={(event) => setReceivedAxis(event.target.value)} /></label>
+          <label><LocalizedText>Received ADD</LocalizedText><input className="input-field" value={receivedAdd} onChange={(event) => setReceivedAdd(event.target.value)} /></label>
+          <label><LocalizedText>Measured diameter (mm)</LocalizedText><input className="input-field" required inputMode="decimal" value={diameter} onChange={(event) => setDiameter(event.target.value)} /></label>
+          <label><LocalizedText>Received family SKU</LocalizedText><input className="input-field" required value={receivedFamilySku} onChange={(event) => setReceivedFamilySku(event.target.value)} /></label>
+          <label><LocalizedText>Received manufacturer</LocalizedText><input className="input-field" value={receivedManufacturer} onChange={(event) => setReceivedManufacturer(event.target.value)} /></label>
+          <label><LocalizedText>Delivery reference</LocalizedText><input className="input-field" maxLength={100} value={deliveryReference} onChange={(event) => setDeliveryReference(event.target.value)} /></label>
+          <label className="checkbox-row"><input type="checkbox" checked={eyeConfirmed} onChange={(event) => setEyeConfirmed(event.target.checked)} required/><LocalizedText>Right/left identity confirmed against the order</LocalizedText></label>
+          <label className="checkbox-row"><input type="checkbox" checked={familyConfirmed} onChange={(event) => setFamilyConfirmed(event.target.checked)} required/><LocalizedText>Lens family, material, index, coatings and treatments verified</LocalizedText></label>
+          <button className="primary-button action-button" disabled={busy} type="submit"><CheckCircle2 size={15}/><LocalizedText>Verify & receive directly to laboratory</LocalizedText></button>
         </form>
       )}
-      {requirement.status === "RECEIVED" && <p className="form-success"><CheckCircle2 size={15}/> Specifications verified and linked to this customer order.</p>}
+      {requirement.status === "RECEIVED" && <p className="form-success"><CheckCircle2 size={15}/><LocalizedText>Specifications verified and linked to this customer order.</LocalizedText></p>}
     </article>
   );
 }
@@ -213,24 +210,54 @@ export function LensProcurementWorkspace({
   canApprove,
   canReceive,
   currentUserId,
+  onNotice,
 }: {
-  requirements: Requirement[];
+  requirements: LensProcurementRequirementOption[];
   canQuote: boolean;
   canApprove: boolean;
   canReceive: boolean;
   currentUserId: string;
+  onNotice?: (message: string, kind: "success" | "error", href?: string) => void;
 }) {
+  const [localNotice, setLocalNotice] = useState<{ message: string; kind: "success" | "error"; href?: string } | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { t } = useI18n();
+  const clearNotice = useCallback(() => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setLocalNotice(null);
+  }, []);
+  const showLocalNotice = useCallback((message: string, kind: "success" | "error", href?: string) => {
+    setLocalNotice({ message, kind, href });
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setLocalNotice(null), 8000);
+  }, []);
+  useEffect(() => () => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+  }, []);
+  const announce = onNotice ?? showLocalNotice;
   if (!requirements.length) return null;
   return (
     <section className="operations-workspace">
       <div className="operations-toolbar">
-        <div><strong>Custom lens procurement</strong><span>Supplier quotes, dual approval, and specification-verified direct-to-lab receiving.</span></div>
+        <div><strong><LocalizedText>Custom lens procurement</LocalizedText></strong><span><LocalizedText>Supplier quotes, dual approval, and specification-verified direct-to-lab receiving.</LocalizedText></span></div>
       </div>
       <div className="operations-list">
         {requirements.map((requirement) => (
-          <RequirementCard key={requirement.id} requirement={requirement} canQuote={canQuote} canApprove={canApprove} canReceive={canReceive} currentUserId={currentUserId}/>
+          <RequirementCard key={requirement.id} requirement={requirement} canQuote={canQuote} canApprove={canApprove} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
         ))}
       </div>
+      {!onNotice && localNotice && <div className="workspace-toast-stack">
+        <div className={`workspace-toast is-${localNotice.kind}`} role={localNotice.kind === "error" ? "alert" : "status"}>
+          {localNotice.kind === "error" ? <CircleAlert size={18}/> : <CircleCheck size={18}/>}
+          <div className="workspace-toast-copy">
+            <strong><LocalizedText>{localNotice.kind === "error" ? "Action failed" : "Action completed"}</LocalizedText></strong>
+            <span><LocalizedText>{localNotice.message}</LocalizedText></span>
+            {localNotice.href && <Link href={localNotice.href}><LocalizedText>{localNotice.href.includes("#purchase-order-") ? "Open purchase order" : "Open lens requirement"}</LocalizedText></Link>}
+          </div>
+          <button type="button" className="workspace-toast-dismiss" aria-label={t("Dismiss notification")} onClick={clearNotice}><X size={15}/></button>
+        </div>
+      </div>}
     </section>
   );
 }

@@ -10,6 +10,7 @@ export async function reserveOrderInventory(tx: Prisma.TransactionClient, input:
   actorId: string;
   eye?: "RIGHT" | "LEFT" | "PAIR";
   expectedUnitCost: Prisma.Decimal;
+  skipIfInsufficient?: boolean;
 }) {
   const balances = await tx.inventoryBalance.findMany({
     where: {
@@ -21,16 +22,22 @@ export async function reserveOrderInventory(tx: Prisma.TransactionClient, input:
     include: { batches: { where: { status: "ACTIVE", quantityRemaining: { gt: 0 } }, select: { expiryDate: true, quantityRemaining: true } } },
     orderBy: { warehouseId: "asc" },
   });
-  let remaining = input.quantity;
-  const unitCosts: Prisma.Decimal[] = [];
-  for (const balance of balances) {
-    if (!remaining) break;
+  const availableQuantity = (balance: (typeof balances)[number]) => {
     const tracked = balance.batches.reduce((sum, batch) => sum + batch.quantityRemaining, 0);
     if (tracked > balance.onHand) throw new Error("Tracked lot quantities exceed the recorded stock balance.");
     const saleable = Math.max(0, balance.onHand - tracked) + balance.batches
       .filter((batch) => !batch.expiryDate || batch.expiryDate > new Date(new Date().toISOString().slice(0, 10)))
       .reduce((sum, batch) => sum + batch.quantityRemaining, 0);
-    const available = Math.max(0, Math.min(balance.onHand - balance.reserved, saleable - balance.reserved));
+    return Math.max(0, Math.min(balance.onHand - balance.reserved, saleable - balance.reserved));
+  };
+  if (input.skipIfInsufficient && balances.reduce((sum, balance) => sum + availableQuantity(balance), 0) < input.quantity) {
+    return [];
+  }
+  let remaining = input.quantity;
+  const costAllocations: { quantity: number; unitCost: Prisma.Decimal }[] = [];
+  for (const balance of balances) {
+    if (!remaining) break;
+    const available = availableQuantity(balance);
     const quantity = Math.min(available, remaining);
     if (!quantity) continue;
     const changed = await tx.inventoryBalance.updateMany({
@@ -73,9 +80,9 @@ export async function reserveOrderInventory(tx: Prisma.TransactionClient, input:
         },
       });
     }
-    unitCosts.push(unitCostSnapshot);
+    costAllocations.push({ quantity, unitCost: unitCostSnapshot });
     remaining -= quantity;
   }
   if (remaining > 0) throw new Error(`Not enough unreserved, unexpired stock for ${input.variantId ?? input.productId}.`);
-  return unitCosts;
+  return costAllocations;
 }

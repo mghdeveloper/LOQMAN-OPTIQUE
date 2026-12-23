@@ -104,6 +104,7 @@ export async function saveUserAccessPolicyAction(input: {
   fullName: string;
   phone: string;
   position: string;
+  workspaceOnly: boolean;
   roleIds: string[];
   branchIds: string[];
   overrides: { permissionId: string; granted: boolean | null }[];
@@ -114,12 +115,13 @@ export async function saveUserAccessPolicyAction(input: {
     fullName: z.string().trim().min(2).max(120),
     phone: z.string().trim().max(32),
     position: z.string().trim().min(2).max(100),
+    workspaceOnly: z.boolean(),
     roleIds: z.array(uuid).max(50),
     branchIds: z.array(uuid).min(1).max(200),
     overrides: z.array(z.object({ permissionId: uuid, granted: z.boolean().nullable() })).max(200),
   }).safeParse(input);
   if (!parsed.success) return { error: "Choose a valid user, at least one branch, roles, and permission overrides." };
-  const { userId, fullName, phone, position, roleIds, branchIds, overrides } = parsed.data;
+  const { userId, fullName, phone, position, workspaceOnly, roleIds, branchIds, overrides } = parsed.data;
   if (new Set(roleIds).size !== roleIds.length || new Set(branchIds).size !== branchIds.length ||
       new Set(overrides.map(({ permissionId }) => permissionId)).size !== overrides.length) {
     return { error: "Duplicate role, branch, or permission selections are not allowed." };
@@ -138,6 +140,7 @@ export async function saveUserAccessPolicyAction(input: {
     },
     include: {
       branches: { select: { branchId: true } },
+      employee: { select: { id: true, status: true } },
       roles: { include: { role: { include: { permissions: { include: { permission: { select: { code: true } } } } } } } },
       permissionOverrides: { include: { permission: { select: { code: true } } } },
     },
@@ -149,6 +152,9 @@ export async function saveUserAccessPolicyAction(input: {
   const targetIsSuperAdmin = target.roles.some(({ role }) => role.name === "Super Administrator");
   if (targetIsSuperAdmin && !actor.roles.includes("Super Administrator")) {
     return { error: "Only a Super Administrator may change another Super Administrator's access." };
+  }
+  if (workspaceOnly && targetIsSuperAdmin) {
+    return { error: "Super Administrator accounts cannot be restricted to employee workspace access." };
   }
 
   const [roles, branches, permissionRows] = await Promise.all([
@@ -181,6 +187,12 @@ export async function saveUserAccessPolicyAction(input: {
       return code && granted !== null ? [{ code, granted }] : [];
     }),
   );
+  if (workspaceOnly && (!target.employee || target.employee.status !== "ACTIVE")) {
+    return { error: "Workspace-only access requires an active employee profile linked to this account." };
+  }
+  if (workspaceOnly && !["create_sales", "view_orders", "view_lab_jobs", "view_optical_workflow", "manage_optical_workflow"].some((code) => effective.has(code))) {
+    return { error: "Grant at least one optical order, laboratory, or workflow permission before enabling workspace-only access." };
+  }
   if (!actor.roles.includes("Super Administrator") && [...effective].some((code) => !actor.permissions.has(code))) {
     return { error: "This user policy would grant a permission that you do not have yourself." };
   }
@@ -205,7 +217,7 @@ export async function saveUserAccessPolicyAction(input: {
   }
 
   await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: userId }, data: { fullName, phone: phone || null } });
+    await tx.user.update({ where: { id: userId }, data: { fullName, phone: phone || null, workspaceOnly } });
     await tx.employee.updateMany({
       where: { userId },
       data: { fullName, phone: phone || null, position, email: target.email },
@@ -230,6 +242,7 @@ export async function saveUserAccessPolicyAction(input: {
         entityId: userId,
         metadata: {
           profileUpdated: true,
+          workspaceOnly,
           roleIds,
           branchIds: nextBranchIds,
           overrides: explicitOverrides.map(({ permissionId, granted }) => ({ permissionCode: permissionById.get(permissionId), granted })),
@@ -242,6 +255,7 @@ export async function saveUserAccessPolicyAction(input: {
   });
   revalidatePath("/users");
   revalidatePath("/dashboard");
+  revalidatePath("/my-workspace");
   return { success: `Access policy updated for ${target.fullName}.` };
 }
 

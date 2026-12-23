@@ -1,6 +1,7 @@
 const navigationAccess: { href: string; permission: string; anyPermissions?: readonly string[] }[] = [
   { href: "/dashboard", permission: "view_dashboard" },
-  { href: "/notifications", permission: "view_notifications", anyPermissions: ["view_finances", "manage_payments"] },
+  { href: "/my-workspace", permission: "view_orders", anyPermissions: ["view_lab_jobs", "view_optical_workflow", "manage_optical_workflow", "create_sales"] },
+  { href: "/notifications", permission: "view_notifications", anyPermissions: ["view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"] },
   { href: "/branches", permission: "view_branches" },
   { href: "/products", permission: "view_products" },
   { href: "/warehouses", permission: "view_warehouses" },
@@ -16,6 +17,7 @@ const navigationAccess: { href: string; permission: string; anyPermissions?: rea
   { href: "/invoices", permission: "view_sales" },
   { href: "/orders", permission: "view_orders" },
   { href: "/laboratory", permission: "view_lab_jobs" },
+  { href: "/optical-guide", permission: "view_optical_workflow", anyPermissions: ["manage_optical_workflow", "view_orders", "view_lab_jobs"] },
   { href: "/appointments", permission: "manage_appointments" },
   { href: "/returns", permission: "manage_returns" },
   { href: "/insurance", permission: "view_insurance_requests", anyPermissions: ["manage_insurance_requests"] },
@@ -58,6 +60,8 @@ export function getAccessibleNavigationPaths(
 export function getAccessibleLandingPath(
   permissions: ReadonlySet<string>,
   roles: readonly string[],
+  workspaceOnly = false,
 ) {
+  if (workspaceOnly) return "/my-workspace";
   return getAccessibleNavigationPaths(permissions, roles)[0] ?? "/unauthorized";
 }

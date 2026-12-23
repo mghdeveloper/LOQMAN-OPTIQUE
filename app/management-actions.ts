@@ -1169,6 +1169,8 @@ export async function updateEmployeeProfileAction(input: {
   employeeId: string; branchId: string; managerId: string; department: string;
   fullName: string; email: string; position: string; phone: string; address: string; countryCode: string;
   emergencyContactName: string; emergencyContactPhone: string; photoUrl: string; status: string;
+  nationalIdNumber: string; contractType: string; contractNumber: string; contractStartDate: string; contractEndDate: string;
+  salary: string; salaryCurrencyCode: string; payFrequency: string;
 }) {
   const user = await requirePermission("manage_employees");
   const parsed = z.object({
@@ -1180,9 +1182,21 @@ export async function updateEmployeeProfileAction(input: {
     countryCode: z.union([z.string().trim().length(2).transform((value) => value.toUpperCase()), z.literal("")]),
     emergencyContactName: z.string().trim().max(120), emergencyContactPhone: z.string().trim().max(32),
     photoUrl: z.union([z.literal(""), z.url().refine((value) => new URL(value).protocol === "https:")]),
+    nationalIdNumber: z.string().trim().max(80),
+    contractType: z.enum(["", "PERMANENT", "FIXED_TERM", "TEMPORARY", "APPRENTICESHIP", "CONTRACTOR"]),
+    contractNumber: z.string().trim().max(80),
+    contractStartDate: z.union([z.literal(""), z.iso.date()]),
+    contractEndDate: z.union([z.literal(""), z.iso.date()]),
+    salary: z.union([z.literal(""), z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/)]),
+    salaryCurrencyCode: z.union([z.literal(""), z.string().trim().length(3).transform((value) => value.toUpperCase())]),
+    payFrequency: z.enum(["", "MONTHLY", "BIWEEKLY", "WEEKLY", "HOURLY"]),
     status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED"]),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review employee details." };
+  if (parsed.data.contractStartDate && parsed.data.contractEndDate &&
+    parsed.data.contractEndDate < parsed.data.contractStartDate) return { error: "Contract end date cannot be before its start date." };
+  if (parsed.data.salary && Number(parsed.data.salary) <= 0) return { error: "Enter a salary greater than zero or leave it blank." };
+  if (parsed.data.salary && !parsed.data.salaryCurrencyCode) return { error: "Choose the salary currency." };
   const prisma = getPrisma();
   const [employee, branch, manager] = await Promise.all([
     prisma.employee.findFirst({ where: { id: parsed.data.employeeId, branch: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) } }, include: { user: true }, }),
@@ -1208,6 +1222,14 @@ export async function updateEmployeeProfileAction(input: {
         fullName: parsed.data.fullName, email: parsed.data.email || null, position: parsed.data.position, phone: parsed.data.phone || null, address: parsed.data.address || null,
         countryCode: parsed.data.countryCode || null, emergencyContactName: parsed.data.emergencyContactName || null,
         emergencyContactPhone: parsed.data.emergencyContactPhone || null, photoUrl: parsed.data.photoUrl || null, status: parsed.data.status,
+        nationalIdNumber: parsed.data.nationalIdNumber || null,
+        contractType: parsed.data.contractType || null,
+        contractNumber: parsed.data.contractNumber || null,
+        contractStartDate: parsed.data.contractStartDate ? new Date(`${parsed.data.contractStartDate}T00:00:00.000Z`) : null,
+        contractEndDate: parsed.data.contractEndDate ? new Date(`${parsed.data.contractEndDate}T00:00:00.000Z`) : null,
+        salary: parsed.data.salary || null,
+        salaryCurrencyCode: parsed.data.salaryCurrencyCode || null,
+        payFrequency: parsed.data.payFrequency || null,
       },
     });
     if (employee.userId) await tx.user.update({ where: { id: employee.userId }, data: { fullName: parsed.data.fullName, ...(parsed.data.email ? { email: parsed.data.email } : {}), status: parsed.data.status, phone: parsed.data.phone || null } });
@@ -1231,6 +1253,68 @@ export async function updateEmployeeProfileAction(input: {
   revalidatePath("/users");
   revalidatePath("/branches");
   return { success: "Employee profile updated." };
+}
+
+export async function linkEmployeeUserAction(input: { employeeId: string; userId: string }) {
+  const actor = await requirePermission("manage_employees");
+  await requirePermission("manage_roles");
+  const parsed = z.object({ employeeId: z.uuid(), userId: z.union([z.uuid(), z.literal("")]) }).safeParse(input);
+  if (!parsed.success) return { error: "Select an employee and account." };
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const employee = await tx.employee.findFirst({
+        where: { id: parsed.data.employeeId, branch: { organizationId: actor.organizationId, ...(!actor.scopeAllBranches ? { id: { in: actor.branchIds } } : {}) } },
+        select: { id: true, branchId: true, userId: true },
+      });
+      if (!employee) throw new Error("Employee is outside your branch access.");
+      if (!parsed.data.userId) {
+        await tx.employee.update({ where: { id: employee.id }, data: { userId: null } });
+        await tx.auditLog.create({ data: { organizationId: actor.organizationId, actorId: actor.id, action: "employee.account_unlinked", entity: "Employee", entityId: employee.id, branchId: employee.branchId } });
+        return;
+      }
+      const targetUser = await tx.user.findFirst({
+        where: { id: parsed.data.userId, organizationId: actor.organizationId, status: "ACTIVE" },
+        select: { id: true, email: true },
+      });
+      if (!targetUser) throw new Error("Select an active account in this organization.");
+      const approvedRequest = await tx.accountRequest.findFirst({
+        where: {
+          organizationId: actor.organizationId,
+          email: targetUser.email,
+          status: "APPROVED",
+          assignedBranchId: employee.branchId,
+        },
+        select: { id: true },
+      });
+      if (!approvedRequest) throw new Error("Only an active account from an approved request assigned to this branch can be linked.");
+      const linked = await tx.employee.findFirst({
+        where: { userId: targetUser.id, id: { not: employee.id }, status: { in: ["ACTIVE", "INACTIVE", "SUSPENDED"] } },
+        select: { id: true },
+      });
+      if (linked) throw new Error("This system account is already linked to another employee.");
+      await tx.employee.update({ where: { id: employee.id }, data: { userId: targetUser.id } });
+      await tx.userBranchAccess.upsert({
+        where: { userId_branchId: { userId: targetUser.id, branchId: employee.branchId } },
+        create: { userId: targetUser.id, branchId: employee.branchId },
+        update: {},
+      });
+      await tx.auditLog.create({ data: { organizationId: actor.organizationId, actorId: actor.id, action: "employee.account_linked", entity: "Employee", entityId: employee.id, branchId: employee.branchId, metadata: { userId: targetUser.id } } });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "This system account is already linked to an employee." };
+    if (error instanceof Error && (
+      error.message.startsWith("Employee is outside") ||
+      error.message.startsWith("Select an active account") ||
+      error.message.startsWith("Only an active account from an approved request") ||
+      error.message.startsWith("This system account")
+    )) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/hr");
+  revalidatePath("/users");
+  revalidatePath("/branches");
+  return { success: parsed.data.userId ? "Employee account linked." : "Employee account unlinked." };
 }
 
 export async function createEmployeeAction(input: {

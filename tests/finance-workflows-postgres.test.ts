@@ -210,7 +210,7 @@ test("PostgreSQL protects finance branch scope, payment idempotency, imports and
     assert.equal(recurringResults.reduce((total, result) => total + result.generated, 0), 1);
     assert.equal(await prisma.recurringExpenseOccurrence.count({ where: { scheduleId: ids.recurringExpense } }), 1);
     assert.equal(await prisma.userNotification.count({ where: { userId: ids.user, type: "RECURRING_EXPENSE_DRAFT" } }), 1);
-    assert.equal(await prisma.financeEntry.count({ where: { sourceType: "RECURRING_EXPENSE", status: { not: "PAID" } } }), 1);
+    assert.equal(await prisma.financeEntry.count({ where: { organizationId: ids.organization, sourceType: "RECURRING_EXPENSE", status: { not: "PAID" } } }), 1);
   } finally {
     if (connected) {
       try {

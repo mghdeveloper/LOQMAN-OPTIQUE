@@ -46,6 +46,18 @@ After confirming that the first administrator can sign in, remove the three `BOO
 
 The Blueprint also defines a daily recurring-finance cron service. Set the same `CRON_SECRET` (at least 32 characters) on the web and cron services, and set `FINANCE_CRON_URL` on the cron service to `https://<your-web-service-host>/api/cron/finance-recurring`. The job creates due expense drafts and in-app reminders for their schedule owners; drafts are never marked paid automatically. Review them in Finance. The Accounting workspace's control checks compare operational balances with posted ledger balances; they flag differences and do not create adjustment entries.
 
+The Blueprint also defines a separate optical-workflow reminder service that runs every 15 minutes. Set the same `CRON_SECRET` and set `OPTICAL_WORKFLOW_CRON_URL` on that service to `https://<your-web-service-host>/api/cron/optical-workflow`; this job sends due and overdue stage reminders without running the finance job. In-app issue alerts are delivered by the application and surfaced within 10 seconds while a user session is active. Uploads use `OPTICAL_WORKFLOW_DOCUMENT_STORAGE_DIR` (the Blueprint persists it at `/var/data/optical-workflow-documents`), so configure durable private storage for other deployments too. The migrations backfill workflow stages with explicitly inferred history. Built-in roles receive the workflow permissions in the migration; grant `view_optical_workflow` or `manage_optical_workflow` to existing custom roles through Users & Roles as appropriate.
+
+For a non-stock frame, users with workflow, purchasing-view, and purchase-order-creation permissions can submit a linked frame purchase order from the order's Frame Request stage. A different authorized purchaser must approve it; receiving then updates the frame request and stock, after which an authorized workflow user reserves the received frame to the optical order. Apply schema changes with `npm run db:deploy`.
+
+New optical orders create a linked sales invoice at placement. Catalog tax is included in the invoice totals; custom service lines retain description snapshots. Deposits use the invoice payment ledger and update the applicable cash/bank movement, customer receivable, and balanced journal in the same transaction. Invoice creation requires an open fiscal period and the configured accounts; cash deposits also require an open branch register. Stock-tracked items are reserved at order creation and are not deducted again as POS stock; actual reserved-stock consumption posts COGS when laboratory production begins. Later order payments and reversals update the linked invoice and order balance together. Historical optical orders created before this linkage still require a separately reviewed backfill; do not assume their old optical-payment records were posted to cash/bank or accounting.
+
+Both workflow-stage completion and direct status changes block customer handover until the linked invoice balance is fully paid.
+
+Optical operations now persist supplier escalation settings, laboratory workstations and timer sessions, custody handovers, employee optical tasks, and employee/system-account links. The dashboard reports open optical tasks and active laboratory timers. Apply `20261223000000_optical_operations` with `npm run db:deploy`; it was applied to both `loqman_optique_test` and `loqman_optique` during validation.
+
+PostgreSQL reservation/concurrency tests run only when `TEST_DATABASE_URL` points to a dedicated database whose name contains `test`. Without that setting, they are skipped; passing the local unit suite alone does not verify PostgreSQL concurrency or production permissions.
+
 For local Docker testing:
 
 ```sh
@@ -79,6 +91,8 @@ Open `http://localhost:3000/login`.
 - Invoice management with due dates/automatic overdue status, later and split payments, bank-account links, audited payment reversals, customer advances/allocations, and a sales dashboard that separates collections, refunds and receivables.
 - Customer profiles, duplicate merging, permission-gated timelines and prescription revision history.
 - Prescription-snapshotted optical orders, exact right/left lens matching, reserved-stock fulfillment, custom-lens supplier quote and dual-approval purchase-order lifecycle, specification-verified direct-to-lab receiving, and laboratory quality control.
+- Optical-order workflow stages with conditional component checkpoints, branch-scoped employee assignment, due dates, immutable confirmation/rejection history, linked issue investigations, and gates connecting custom-lens receipt and laboratory QC to customer readiness and delivery.
+- Employee My Workspace with an active HR-linked account gate, assigned-step queue, overdue/issue alerts, order creation, payments, custody handover, insurance/frame/accessory/lens/lab actions, and private per-step evidence uploads. Workspace-only accounts are limited to their linked branch and assigned workflow operations.
 - Daily, weekly and monthly appointment views with employee assignment, rescheduling and status tracking.
 - Return and warranty requests linked to original sales, with explicit inspection, optional restocking, tax-aware credit notes, and refund/store-credit accounting.
 - Customer insurance paperwork requests with insurer/policy/member references and printable claim summaries.
@@ -89,7 +103,7 @@ Open `http://localhost:3000/login`.
 - Dashboard aggregates from PostgreSQL, scoped to the signed-in user's access.
 - CSV export and client-side filtering for loaded records.
 
-Invoice printing uses the browser print dialog (including Save as PDF); automated email delivery and a configured mail provider are not included. Remaining gaps include employee self-service leave requests, employee document storage, employee-attributed sales KPIs, full bank-account reconciliation, purchase returns, and transfer in-transit valuation. Finance operating-result figures are not a substitute for posted accounting statements; reports are limited to the most recent 2,000 source records per selected report. Other modules are routed and permission-protected; do not treat their business workflows as implemented until documented and tested.
+Invoice printing uses the browser print dialog (including Save as PDF); automated email delivery and a configured mail provider are not included. The optical-workflow schema migrations have not been applied to the target database. PostgreSQL permission, migration/backfill, upload-access, receiving and concurrency tests must pass against that database before production use; the current local test run skips PostgreSQL-dependent cases when no test database is configured. Remaining unrelated gaps include employee self-service leave requests, employee document storage, employee-attributed sales KPIs, full bank-account reconciliation, purchase returns, and transfer in-transit valuation. Finance operating-result figures are not a substitute for posted accounting statements; reports are limited to the most recent 2,000 source records per selected report. Other modules are routed and permission-protected; do not treat their business workflows as implemented until documented and tested.
 
 ## Useful commands
 

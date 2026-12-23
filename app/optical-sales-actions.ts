@@ -6,11 +6,16 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
-import { customLensReceiptMismatches, matchLensAvailability, type LensMatchResult, type LensVariantCandidate, type PrescriptionEye } from "@/lib/lens-fulfillment";
+import { prescriptionAttachmentUrlSchema } from "@/lib/prescription-attachment";
+import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, matchLensAvailability, type LensMatchResult, type LensVariantCandidate, type PrescriptionEye } from "@/lib/lens-fulfillment";
 import { reserveOrderInventory } from "@/lib/lens-reservations";
+import { addLineToOpticalInvoice, cancelUnpaidOpticalInvoice, createOpticalOrderInvoice, priceOpticalInvoiceLines } from "@/lib/optical-invoice";
 import { decrementInventoryWithBatches } from "@/lib/inventory-batches";
 import { hasPassedLaboratoryQualityCheck, type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
 import { canUpdateInsuranceRequestStatus } from "@/lib/insurance-request-workflow";
+import { canTransitionOpticalIssue, createOpticalWorkflowStages, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked } from "@/lib/optical-workflow";
+import { employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
+import { recordInvoicePaymentAction } from "@/app/invoice-actions";
 
 const scopedBranch = (user: Awaited<ReturnType<typeof requirePermission>>, branchId: string) => ({
   id: branchId,
@@ -34,11 +39,52 @@ const scopedCustomer = (user: Awaited<ReturnType<typeof requirePermission>>, cus
   ] } : {}),
 });
 
+type WorkspaceAccessReader = Pick<Prisma.TransactionClient, "employee" | "opticalOrderWorkflowStage">;
+type ActionUser = Awaited<ReturnType<typeof requirePermission>>;
+
+async function hasWorkspaceOrderAssignment(
+  reader: WorkspaceAccessReader,
+  user: ActionUser,
+  orderId: string,
+  options: { stageId?: string; stageCodes?: string[] } = {},
+) {
+  if (!user.workspaceOnly) return true;
+  const employee = await reader.employee.findFirst({
+    where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+    select: { id: true },
+  });
+  if (!employee) return false;
+  return Boolean(await reader.opticalOrderWorkflowStage.findFirst({
+    where: employeeAssignedWorkflowStageWhere({
+      orderId,
+      employeeId: employee.id,
+      ...options,
+    }),
+    select: { id: true },
+  }));
+}
+
 const isPrescriptionExpired = (expiresAt: Date | null) =>
   expiresAt !== null && expiresAt < new Date(new Date().toISOString().slice(0, 10));
 
 function jsonRecord(value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null {
   return value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function storedLaboratoryQualityCheck(value: Prisma.JsonValue | null | undefined): LaboratoryQualityCheck | null {
+  const record = jsonRecord(value);
+  if (!record) return null;
+  const keys = ["prescriptionVerified", "rightLeftVerified", "markingsVerified", "edgingAndFitVerified", "opticalQualityPassed", "physicalQualityPassed"] as const;
+  if (keys.some((key) => typeof record[key] !== "boolean")) return null;
+  return {
+    prescriptionVerified: record.prescriptionVerified === true,
+    rightLeftVerified: record.rightLeftVerified === true,
+    markingsVerified: record.markingsVerified === true,
+    edgingAndFitVerified: record.edgingAndFitVerified === true,
+    opticalQualityPassed: record.opticalQualityPassed === true,
+    physicalQualityPassed: record.physicalQualityPassed === true,
+    notes: typeof record.notes === "string" ? record.notes : "",
+  };
 }
 
 function jsonNumber(record: Prisma.JsonObject | null, key: string): number | null {
@@ -213,6 +259,7 @@ async function findLensAvailability(
 export async function checkLensAvailabilityAction(input: { branchId: string; prescriptionId: string; productId: string; minimumDiameter: string }) {
   const user = await requirePermission("create_sales");
   await requirePermission("view_prescriptions");
+  if (user.workspaceOnly) return { error: "Use the assigned My Workspace steps for optical order work." };
   const parsed = z.object({
     branchId: z.uuid(),
     prescriptionId: z.uuid(),
@@ -267,6 +314,7 @@ async function consumeOrderReservations(tx: Prisma.TransactionClient, input: { o
     tx.lensReservation.findMany({ where: { opticalOrderId: input.opticalOrderId, status: "RESERVED" }, include: { inventoryBalance: { select: { id: true, onHand: true, reserved: true, version: true, currentCost: true } } } }),
     tx.opticalOrderStockReservation.findMany({ where: { opticalOrderId: input.opticalOrderId, status: "RESERVED" }, include: { inventoryBalance: { select: { id: true, onHand: true, reserved: true, version: true, currentCost: true } } } }),
   ]);
+  let totalConsumedCost = new Prisma.Decimal(0);
   for (const reservation of [...lensReservations, ...stockReservations]) {
     const balance = reservation.inventoryBalance;
     const releasedFromReservation = await tx.inventoryBalance.updateMany({
@@ -290,10 +338,62 @@ async function consumeOrderReservations(tx: Prisma.TransactionClient, input: { o
     const batchQuantity = allocations.reduce((sum, allocation) => sum + allocation.quantity, 0);
     const consumedCost = allocations.reduce((sum, allocation) => sum.plus(allocation.unitCost.mul(allocation.quantity)), new Prisma.Decimal(0))
       .plus(reservation.unitCostSnapshot.mul(reservation.quantity - batchQuantity)).toDecimalPlaces(2);
+    totalConsumedCost = totalConsumedCost.plus(consumedCost);
     if ("eye" in reservation) {
       await tx.lensReservation.update({ where: { id: reservation.id }, data: { status: "CONSUMED", consumedAt: new Date(), consumedCost } });
     } else {
       await tx.opticalOrderStockReservation.update({ where: { id: reservation.id }, data: { status: "CONSUMED", consumedAt: new Date(), consumedCost } });
+    }
+  }
+  if (totalConsumedCost.greaterThan(0)) {
+    const order = await tx.opticalOrder.findUnique({
+      where: { id: input.opticalOrderId },
+      select: { organizationId: true, branchId: true, saleId: true },
+    });
+    const sale = order?.saleId
+      ? await tx.sale.findUnique({ where: { id: order.saleId }, select: { id: true, number: true } })
+      : null;
+    if (order && sale) {
+      const now = new Date();
+      const period = await tx.fiscalPeriod.findFirst({
+        where: { organizationId: order.organizationId, status: "OPEN", startsAt: { lte: now }, endsAt: { gte: now } },
+        select: { id: true },
+      });
+      if (!period) throw new Error("An open fiscal period is required to post optical order inventory cost.");
+      const accounts = await tx.account.findMany({
+        where: { organizationId: order.organizationId, code: { in: ["1200", "5000"] }, isActive: true },
+        select: { id: true, code: true },
+      });
+      const accountByCode = new Map(accounts.map((account) => [account.code, account.id]));
+      if (!accountByCode.has("1200") || !accountByCode.has("5000")) {
+        throw new Error("Configure the inventory and cost-of-goods accounts before laboratory stock consumption.");
+      }
+      await tx.sale.update({
+        where: { id: sale.id },
+        data: { costAmount: { increment: totalConsumedCost.toDecimalPlaces(2) } },
+      });
+      await tx.journalEntry.create({
+        data: {
+          organizationId: order.organizationId,
+          branchId: order.branchId,
+          periodId: period.id,
+          createdById: input.actorId,
+          postedById: input.actorId,
+          number: `JE-COGS-${sale.number}`,
+          entryDate: now,
+          description: `Optical order ${input.orderNumber} inventory consumption`,
+          status: JournalEntryStatus.POSTED,
+          sourceType: "SALE_COGS",
+          sourceId: sale.id,
+          postedAt: now,
+          lines: {
+            create: [
+              { accountId: accountByCode.get("5000")!, debit: totalConsumedCost, credit: new Prisma.Decimal(0) },
+              { accountId: accountByCode.get("1200")!, debit: new Prisma.Decimal(0), credit: totalConsumedCost },
+            ],
+          },
+        },
+      });
     }
   }
 }
@@ -312,10 +412,12 @@ export async function createPrescriptionLensOrderAction(input: {
   professionalReviewConfirmed: boolean;
   deposit: string;
   depositMethod: string;
+  depositBankAccountId?: string;
   notes: string;
 }) {
   const user = await requirePermission("create_sales");
   await requirePermission("view_prescriptions");
+  if (user.workspaceOnly) return { error: "Use the optical order form in My Workspace to create an order." };
   const parsed = z.object({
     idempotencyKey: z.uuid(),
     branchId: z.uuid(),
@@ -330,6 +432,7 @@ export async function createPrescriptionLensOrderAction(input: {
     professionalReviewConfirmed: z.boolean(),
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
+    depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
     notes: z.string().trim().max(1000),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the optical lens order details." };
@@ -398,18 +501,22 @@ export async function createPrescriptionLensOrderAction(input: {
           productId: familyRecord.id,
           variantId: option.variantId,
           description: `${lensMatch.family.name} · ${option.eye === "PAIR" ? "individually specified OD/OS pair" : option.eye === "RIGHT" ? "right eye (OD)" : "left eye (OS)"} · ${option.sku}`,
+          sku: option.sku,
           quantity: option.quantity,
           unitPrice: new Prisma.Decimal(option.unitPrice || familyRecord.retailPrice.toString()),
           unitCost: new Prisma.Decimal(option.unitCost || familyRecord.purchaseCost.toString()),
+          taxRate: familyRecord.taxRate,
           eye: option.eye,
         }))
         : (["RIGHT", "LEFT"] as const).map((eye) => ({
           productId: familyRecord.id,
           variantId: null,
           description: `${lensMatch.family.name} · ${eye === "RIGHT" ? "right eye (OD)" : "left eye (OS)"} · custom manufacture`,
+          sku: null,
           quantity: 1,
           unitPrice: familyRecord.retailPrice,
           unitCost: familyRecord.purchaseCost,
+          taxRate: familyRecord.taxRate,
           eye,
         }));
       const processingFee = lensMatch.match.fulfillment === "FINISHED_STOCK"
@@ -423,16 +530,20 @@ export async function createPrescriptionLensOrderAction(input: {
           productId: frame.id,
           variantId: frameVariant.id,
           description: `${frameVariant.sku} · ${frame.name}`,
+          sku: frameVariant.sku,
           quantity: 1,
           unitPrice: frameVariant.retailPrice ?? frame.retailPrice,
+          taxRate: frame.taxRate,
           unitCostSnapshot: frameVariant.purchaseCost ?? frame.purchaseCost,
           costSnapshot: frameVariant.purchaseCost ?? frame.purchaseCost,
         }] : frame ? [{
           productId: frame.id,
           variantId: null,
           description: `${frame.sku} · ${frame.name}`,
+          sku: frame.sku,
           quantity: 1,
           unitPrice: frame.retailPrice,
+          taxRate: frame.taxRate,
           unitCostSnapshot: frame.purchaseCost,
           costSnapshot: frame.purchaseCost,
         }] : []),
@@ -440,8 +551,10 @@ export async function createPrescriptionLensOrderAction(input: {
           productId: line.productId,
           variantId: line.variantId,
           description: line.description,
+          sku: line.sku,
           quantity: line.quantity,
           unitPrice: line.unitPrice,
+          taxRate: line.taxRate,
           unitCostSnapshot: line.unitCost,
           costSnapshot: line.unitCost.mul(line.quantity),
         })),
@@ -449,18 +562,34 @@ export async function createPrescriptionLensOrderAction(input: {
           productId: null,
           variantId: null,
           description: "Lens laboratory processing and fitting",
+          sku: null,
           quantity: 1,
           unitPrice: processingFee,
+          taxRate: familyRecord.taxRate,
           unitCostSnapshot: processingCost,
           costSnapshot: processingCost,
         }] : []),
       ];
-      const total = items.reduce((sum, item) => sum.plus(item.unitPrice.mul(item.quantity)), new Prisma.Decimal(0)).toDecimalPlaces(2);
+      const invoice = priceOpticalInvoiceLines(items.map((item) => ({
+        productId: item.productId,
+        variantId: item.variantId,
+        description: item.description,
+        sku: item.sku,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        taxRate: item.taxRate,
+        unitCostSnapshot: item.unitCostSnapshot,
+      })));
+      const total = invoice.total;
       const deposit = new Prisma.Decimal(parsed.data.deposit).toDecimalPlaces(2);
       if (deposit.greaterThan(total)) throw new Error("Deposit cannot exceed the optical order total.");
       const configuredLeadDays = lensMatch.match.fulfillment === "CUSTOM_MADE" ? lensMatch.family.supplierLeadTimeDays : null;
       const expectedAt = configuredLeadDays === null ? null : new Date(Date.now() + configuredLeadDays * 86400000);
       const orderStatus = lensMatch.match.fulfillment === "CUSTOM_MADE" ? OpticalOrderStatus.WAITING_FOR_LENSES : OpticalOrderStatus.IN_LABORATORY;
+      const workflowTemplate = await tx.opticalWorkflowTemplate.findFirst({
+        where: { organizationId: user.organizationId, isActive: true, isDefault: true, OR: [{ branchId: branch.id }, { branchId: null }] },
+        orderBy: { branchId: "desc" },
+      });
       const details: Prisma.InputJsonValue = {
         source: lensMatch.match.fulfillment,
         right,
@@ -483,6 +612,21 @@ export async function createPrescriptionLensOrderAction(input: {
           customerId: customer.id,
           createdById: user.id,
           prescriptionId: prescription.id,
+          workflowTemplateId: workflowTemplate?.id ?? null,
+          workflowTemplateVersion: workflowTemplate?.revision ?? null,
+          workflowTemplateSnapshot: workflowTemplate
+            ? {
+                name: workflowTemplate.name,
+                revision: workflowTemplate.revision,
+                requiresFrame: workflowTemplate.requiresFrame,
+                requiresInsurance: workflowTemplate.requiresInsurance,
+                requiresLens: lensMatch.match.fulfillment === "CUSTOM_MADE",
+                requiresAccessories: workflowTemplate.requiresAccessories,
+                defaultDueDays: workflowTemplate.defaultDueDays,
+                escalationAfterDays: workflowTemplate.escalationAfterDays,
+                defaultDepartment: workflowTemplate.defaultDepartment,
+              }
+            : Prisma.JsonNull,
           number,
           lensOrderRequestKey: parsed.data.idempotencyKey,
           status: orderStatus,
@@ -493,10 +637,85 @@ export async function createPrescriptionLensOrderAction(input: {
           notes: parsed.data.notes || null,
           prescriptionSnapshot: { od: prescription.od, os: prescription.os, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() },
           lensOrderDetails: details,
-          items: { create: items },
+          items: {
+            create: items.map((item) => ({
+              productId: item.productId,
+              variantId: item.variantId,
+              description: item.description,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              unitCostSnapshot: item.unitCostSnapshot,
+              costSnapshot: item.costSnapshot,
+            })),
+          },
           events: { create: { actorId: user.id, status: orderStatus, description: "Prescription lens order confirmed after professional review and stock matching." } },
         },
       });
+
+      const workflowDefinitions = createOpticalWorkflowStages({
+        requiresFrame: workflowTemplate?.requiresFrame ?? false,
+        requiresInsurance: workflowTemplate?.requiresInsurance ?? false,
+        requiresLens: lensMatch.match.fulfillment === "CUSTOM_MADE",
+        requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
+      }).map((stage) => ({
+        ...stage,
+        status: stage.code === "DOCUMENT_PREPARATION"
+          ? "COMPLETED"
+          : stage.code === "LENS_PROCUREMENT" && lensMatch.match.fulfillment === "CUSTOM_MADE"
+            ? "READY"
+          : stage.code === "ASSEMBLY" && lensMatch.match.fulfillment !== "CUSTOM_MADE"
+            ? "IN_PROGRESS"
+            : stage.status,
+      }));
+      const actorEmployee = await tx.employee.findFirst({
+        where: { userId: user.id, branchId: branch.id, status: "ACTIVE" },
+        select: { id: true },
+      });
+      for (const stage of workflowDefinitions) {
+        const createdStage = await tx.opticalOrderWorkflowStage.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            orderId: created.id,
+            code: stage.code,
+            label: stage.label,
+            sequence: stage.sequence,
+            status: stage.status,
+            required: stage.required,
+            dependsOnCodes: stage.dependsOnCodes,
+            assignedDepartment: workflowTemplate?.defaultDepartment ?? null,
+            ...(["READY", "IN_PROGRESS"].includes(stage.status) && workflowTemplate
+              ? { dueAt: new Date(Date.now() + workflowTemplate.defaultDueDays * 86400000) }
+              : {}),
+            ...(stage.code === "LENS_PROCUREMENT" ? { dueAt: expectedAt ?? (workflowTemplate ? new Date(Date.now() + workflowTemplate.defaultDueDays * 86400000) : null) } : {}),
+          },
+          select: { id: true, code: true, status: true },
+        });
+        if (stage.status !== "BLOCKED") {
+          await tx.opticalOrderWorkflowEvent.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: branch.id,
+              orderId: created.id,
+              stageId: createdStage.id,
+              actorId: user.id,
+              actorEmployeeId: actorEmployee?.id ?? null,
+              actorNameSnapshot: user.fullName,
+              roleSnapshot: user.roles.join(", "),
+              action: stage.status === "IN_PROGRESS" ? "STAGE_STARTED" : stage.status === "READY" ? "STAGE_READY" : "STAGE_COMPLETED",
+              previousStatus: "BLOCKED",
+              newStatus: stage.status,
+              notes: stage.code === "ORDER_REGISTRATION"
+                ? "Prescription order registered through optical POS."
+                : stage.code === "DOCUMENT_PREPARATION"
+                  ? "Prescription and lens specifications captured by the POS workflow."
+                  : stage.code === "ASSEMBLY"
+                    ? "Laboratory job created with the optical order."
+                    : null,
+            },
+          });
+        }
+      }
 
       if (frame) {
         const frameCost = frameVariant?.purchaseCost ?? frame.purchaseCost;
@@ -558,7 +777,28 @@ export async function createPrescriptionLensOrderAction(input: {
           })),
         });
       }
-      if (deposit.greaterThan(0)) await tx.opticalOrderPayment.create({ data: { orderId: created.id, amount: deposit, method: parsed.data.depositMethod, actorId: user.id } });
+      const organization = await tx.organization.findUnique({
+        where: { id: user.organizationId },
+        select: { baseCurrencyCode: true },
+      });
+      if (!organization) throw new Error("Organization not found while issuing an optical invoice.");
+      const sale = await createOpticalOrderInvoice(tx, {
+        organizationId: user.organizationId,
+        branchId: branch.id,
+        customerId: customer.id,
+        salesEmployeeId: actorEmployee?.id ?? null,
+        createdById: user.id,
+        currencyCode: organization.baseCurrencyCode,
+        orderNumber: created.number,
+        items: invoice.items,
+        subtotal: invoice.subtotal,
+        tax: invoice.tax,
+        total: invoice.total,
+        deposit,
+        depositMethod: parsed.data.depositMethod,
+        depositBankAccountId: parsed.data.depositBankAccountId || null,
+      });
+      await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
       await tx.prescriptionAccessLog.create({ data: { prescriptionId: prescription.id, actorId: user.id, action: "LENS_ORDER_CREATED" } });
       await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: customer.id, branchId: branch.id, actorId: user.id, type: "ORDER", title: `Optical lens order ${created.number} created`, description: `Lens fulfillment: ${lensMatch.match.fulfillment.replaceAll("_", " ").toLowerCase()}.` });
       await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_lens_order.created", entity: "OpticalOrder", entityId: created.id, branchId: branch.id, metadata: { fulfillment: lensMatch.match.fulfillment, labJobId: labJob.id } } });
@@ -569,6 +809,9 @@ export async function createPrescriptionLensOrderAction(input: {
     revalidatePath("/inventory");
     revalidatePath("/customers");
     revalidatePath("/pos");
+    revalidatePath("/invoices");
+    revalidatePath("/finance");
+    revalidatePath("/accounting");
     return { success: `Optical order ${result.number} and laboratory job ${result.jobNumber} created.`, orderId: result.id, orderNumber: result.number };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Stock changed while confirming the lens order. Recheck availability and retry." };
@@ -592,6 +835,13 @@ export async function createPrescriptionLensOrderAction(input: {
       error.message.startsWith("LENS_MATCH:") ||
       error.message.startsWith("Stock changed") ||
       error.message.startsWith("Deposit cannot") ||
+      error.message.startsWith("Choose a bank account only") ||
+      error.message.startsWith("Select the bank account receiving") ||
+      error.message.startsWith("Select an active bank account") ||
+      error.message.startsWith("Open this branch's cash register") ||
+      error.message.startsWith("An open fiscal period is required to issue") ||
+      error.message.startsWith("Configure the invoice, customer receivable") ||
+      error.message.startsWith("Organization not found") ||
       error.message.startsWith("Custom manufacturing") ||
       error.message.startsWith("Select a payment method enabled")
     )) return { error: error.message.startsWith("LENS_MATCH:") ? error.message.slice("LENS_MATCH:".length) : error.message };
@@ -618,7 +868,7 @@ const prescriptionInput = z.object({
   nextExamAt: z.union([z.iso.date(), z.literal("")]).optional(),
   doctorName: z.string().trim().max(120).optional(),
   pd: z.string().trim().max(12).optional(),
-  attachmentUrl: z.union([z.url().refine((url) => new URL(url).protocol === "https:"), z.literal("")]).optional(),
+  attachmentUrl: prescriptionAttachmentUrlSchema.optional(),
   notes: z.string().trim().max(1000).optional(),
   od: eyeSchema,
   os: eyeSchema,
@@ -692,7 +942,7 @@ export async function updateCustomerPrescriptionAction(input: {
     nextExamAt: z.union([z.iso.date(), z.literal("")]),
     doctorName: z.string().trim().max(120),
     pd: z.string().trim().max(12),
-    attachmentUrl: z.union([z.url().refine((url) => new URL(url).protocol === "https:"), z.literal("")]),
+    attachmentUrl: prescriptionAttachmentUrlSchema,
     notes: z.string().trim().max(1000),
     od: eyeSchema,
     os: eyeSchema,
@@ -867,75 +1117,159 @@ const orderLineSchema = z.object({
 });
 
 export async function createOpticalOrderAction(input: {
+  idempotencyKey: string;
   customerId: string;
   branchId: string;
   assignedEmployeeId: string;
+  assignToCurrentEmployee?: boolean;
   prescriptionId: string;
+  requiresFrame: boolean;
+  requiresInsurance: boolean;
+  requiresLens: boolean;
+  requiresAccessories: boolean;
+  workflowTemplateId?: string;
   expectedAt: string;
   notes: string;
   deposit: string;
   depositMethod: string;
+  depositBankAccountId?: string;
   items: z.input<typeof orderLineSchema>[];
 }) {
   const user = await requirePermission("create_sales");
   const parsed = z.object({
+    idempotencyKey: z.uuid(),
     customerId: z.uuid(),
     branchId: z.uuid(),
     assignedEmployeeId: z.union([z.uuid(), z.literal("")]),
+    assignToCurrentEmployee: z.boolean().optional(),
     prescriptionId: z.union([z.uuid(), z.literal("")]),
+    requiresFrame: z.boolean(),
+    requiresInsurance: z.boolean(),
+    requiresLens: z.boolean(),
+    requiresAccessories: z.boolean(),
+    workflowTemplateId: z.union([z.uuid(), z.literal("")]).optional(),
     expectedAt: z.union([z.iso.date(), z.literal("")]),
     notes: z.string().trim().max(1000),
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
+    depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
     items: z.array(orderLineSchema).min(1).max(30),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the order details." };
-  if (parsed.data.prescriptionId) await requirePermission("view_prescriptions");
   const prisma = getPrisma();
-  const [customer, branch] = await Promise.all([
-  prisma.customer.findFirst({ where: { ...scopedCustomer(user, parsed.data.customerId), status: "ACTIVE" }, select: { id: true, fullName: true } }),
-    prisma.branch.findFirst({ where: scopedBranch(user, parsed.data.branchId), select: { id: true } }),
+  const priorOrder = await prisma.opticalOrder.findUnique({
+    where: { lensOrderRequestKey: parsed.data.idempotencyKey },
+    select: { id: true, number: true, organizationId: true },
+  });
+  if (priorOrder) {
+    if (priorOrder.organizationId !== user.organizationId) return { error: "This optical order request key is unavailable." };
+    return { success: `Order ${priorOrder.number} was already created.`, orderId: priorOrder.id };
+  }
+  if (parsed.data.prescriptionId) await requirePermission("view_prescriptions");
+  const [customer, branch, organization] = await Promise.all([
+    prisma.customer.findFirst({ where: { ...scopedCustomer(user, parsed.data.customerId), status: "ACTIVE" }, select: { id: true, fullName: true } }),
+    prisma.branch.findFirst({
+      where: scopedBranch(user, parsed.data.branchId),
+      select: { id: true, operationalConfig: { select: { paymentMethods: true } } },
+    }),
+    prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
   ]);
   if (!customer || !branch) return { error: "Select an active customer and a branch within your access." };
-  const employee = parsed.data.assignedEmployeeId
-    ? await prisma.employee.findFirst({ where: { id: parsed.data.assignedEmployeeId, branchId: branch.id, status: "ACTIVE" }, select: { id: true } })
-    : null;
-  if (parsed.data.assignedEmployeeId && !employee) return { error: "Select an active employee at the order branch." };
-  let prescription: { id: string; od: Prisma.JsonValue; os: Prisma.JsonValue; pd: Prisma.Decimal | null; date: Date } | null = null;
+  if (!organization) throw new Error("Organization not found while issuing an optical invoice.");
+  const configuredPaymentMethods = Array.isArray(branch.operationalConfig?.paymentMethods)
+    ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
+    : [];
+  const enabledPaymentMethods = configuredPaymentMethods.length ? configuredPaymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
+  if (Number(parsed.data.deposit) > 0 && !enabledPaymentMethods.includes(parsed.data.depositMethod)) {
+    return { error: "Select a payment method enabled for this branch." };
+  }
+  const workflowTemplate = parsed.data.workflowTemplateId
+    ? await prisma.opticalWorkflowTemplate.findFirst({
+        where: {
+          id: parsed.data.workflowTemplateId,
+          organizationId: user.organizationId,
+          isActive: true,
+          OR: [{ branchId: null }, { branchId: branch.id }],
+        },
+      })
+    : await prisma.opticalWorkflowTemplate.findFirst({
+        where: { organizationId: user.organizationId, isActive: true, isDefault: true, OR: [{ branchId: branch.id }, { branchId: null }] },
+        orderBy: { branchId: "desc" },
+      });
+  if (parsed.data.workflowTemplateId && !workflowTemplate) return { error: "Choose an active workflow template available to this branch." };
+  const assignToCurrentEmployee = user.workspaceOnly || parsed.data.assignToCurrentEmployee === true;
+  const employee = assignToCurrentEmployee
+    ? await prisma.employee.findFirst({
+        where: { userId: user.id, branchId: branch.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+        select: { id: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } },
+      })
+    : parsed.data.assignedEmployeeId
+      ? await prisma.employee.findFirst({
+        where: { id: parsed.data.assignedEmployeeId, branchId: branch.id, status: "ACTIVE" },
+        select: { id: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } },
+      })
+      : null;
+  if (assignToCurrentEmployee && !employee) return { error: "An active employee profile linked to your account is required to create an assigned order at this branch." };
+  if (!assignToCurrentEmployee && parsed.data.assignedEmployeeId && !employee) return { error: "Select an active employee at the order branch." };
+  let prescription: { id: string; od: Prisma.JsonValue; os: Prisma.JsonValue; pd: Prisma.Decimal | null; date: Date; expiresAt: Date | null } | null = null;
   if (parsed.data.prescriptionId) {
     prescription = await prisma.customerPrescription.findFirst({
       where: {
         id: parsed.data.prescriptionId,
         customerId: customer.id,
-        status: { in: ["ACTIVE", "EXPIRED"] },
+        status: "ACTIVE",
         ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
       },
-      select: { id: true, od: true, os: true, pd: true, date: true },
+      select: { id: true, od: true, os: true, pd: true, date: true, expiresAt: true },
     });
     if (!prescription) return { error: "Select a current prescription belonging to this customer." };
+    if (isPrescriptionExpired(prescription.expiresAt)) return { error: "The selected prescription has expired and cannot be used for an optical order." };
   }
   const productIds = [...new Set(parsed.data.items.flatMap((item) => item.productId ? [item.productId] : []))];
   const products = productIds.length ? await prisma.product.findMany({
     where: { id: { in: productIds }, organizationId: user.organizationId, status: "ACTIVE" },
-    select: { id: true, sku: true, name: true, retailPrice: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true } } },
+    select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true } } },
   }) : [];
   if (products.length !== productIds.length) return { error: "One or more selected catalog products are unavailable." };
   const productsById = new Map(products.map((product) => [product.id, product]));
   const mappedLines = parsed.data.items.map((item) => {
     const product = item.productId ? productsById.get(item.productId) : null;
     const variant = item.variantId ? product?.variants.find((candidate) => candidate.id === item.variantId) : null;
-    if (item.variantId && !variant) return null;
+    if ((item.variantId && !variant) || (product?.inventoryTracked && product.variants.length > 0 && !variant)) return null;
     const unitPrice = product ? variant?.retailPrice ?? product.retailPrice : new Prisma.Decimal(item.unitPrice ?? "0");
     const description = product ? `${variant?.sku ?? product.sku} · ${product.name}` : item.description;
-    return { productId: product?.id ?? null, variantId: variant?.id ?? null, description, quantity: item.quantity, unitPrice };
+    const unitCostSnapshot = product?.inventoryTracked ? variant?.purchaseCost ?? product.purchaseCost : new Prisma.Decimal(0);
+    return {
+      productId: product?.id ?? null,
+      variantId: variant?.id ?? null,
+      description,
+      sku: variant?.sku ?? product?.sku ?? null,
+      quantity: item.quantity,
+      unitPrice,
+      taxRate: product?.taxRate ?? new Prisma.Decimal(0),
+      unitCostSnapshot,
+    };
   });
-  if (mappedLines.some((line) => line === null)) return { error: "A selected variant does not belong to its product." };
+  if (mappedLines.some((line) => line === null)) return { error: "Choose a valid variant for each tracked product." };
   const lines = mappedLines.filter((line): line is NonNullable<typeof line> => line !== null);
-  const total = lines.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.quantity)), new Prisma.Decimal(0)).toDecimalPlaces(2);
+  const invoice = priceOpticalInvoiceLines(lines);
+  const total = invoice.total;
   const deposit = new Prisma.Decimal(parsed.data.deposit).toDecimalPlaces(2);
   if (deposit.greaterThan(total)) return { error: "Deposit cannot exceed the order total." };
   const number = `ORD-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
   const order = await prisma.$transaction(async (tx) => {
+    const transactionBranch = await tx.branch.findFirst({
+      where: scopedBranch(user, branch.id),
+      select: { operationalConfig: { select: { paymentMethods: true } } },
+    });
+    if (!transactionBranch) throw new Error("Select an active customer and a branch within your access.");
+    const transactionMethods = Array.isArray(transactionBranch.operationalConfig?.paymentMethods)
+      ? transactionBranch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
+      : [];
+    const transactionEnabledMethods = transactionMethods.length ? transactionMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
+    if (deposit.greaterThan(0) && !transactionEnabledMethods.includes(parsed.data.depositMethod)) {
+      throw new Error("Select a payment method enabled for this branch.");
+    }
     const created = await tx.opticalOrder.create({
       data: {
         organizationId: user.organizationId,
@@ -944,25 +1278,1589 @@ export async function createOpticalOrderAction(input: {
         createdById: user.id,
         assignedEmployeeId: employee?.id ?? null,
         prescriptionId: prescription?.id ?? null,
+        workflowTemplateId: workflowTemplate?.id ?? null,
+        workflowTemplateVersion: workflowTemplate?.revision ?? null,
+        workflowTemplateSnapshot: workflowTemplate
+          ? {
+              name: workflowTemplate.name,
+              revision: workflowTemplate.revision,
+              requiresFrame: workflowTemplate.requiresFrame || parsed.data.requiresFrame,
+              requiresInsurance: workflowTemplate.requiresInsurance || parsed.data.requiresInsurance,
+              requiresLens: workflowTemplate.requiresLens || parsed.data.requiresLens,
+              requiresAccessories: workflowTemplate.requiresAccessories || parsed.data.requiresAccessories,
+              defaultDueDays: workflowTemplate.defaultDueDays,
+              escalationAfterDays: workflowTemplate.escalationAfterDays,
+              defaultDepartment: workflowTemplate.defaultDepartment,
+            }
+          : Prisma.JsonNull,
         number,
+        lensOrderRequestKey: parsed.data.idempotencyKey,
         total,
         deposit,
         paidAmount: deposit,
         prescriptionSnapshot: prescription ? { od: prescription.od as Prisma.InputJsonValue, os: prescription.os as Prisma.InputJsonValue, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() } : Prisma.JsonNull,
         expectedAt: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
         notes: parsed.data.notes || null,
-        items: { create: lines },
+        items: {
+          create: lines.map(({ productId, variantId, description, quantity, unitPrice, unitCostSnapshot }) => ({
+            productId,
+            variantId,
+            description,
+            quantity,
+            unitPrice,
+            unitCostSnapshot,
+            costSnapshot: unitCostSnapshot.mul(quantity),
+          })),
+        },
         events: { create: { actorId: user.id, status: "NEW", description: "Order created." } },
       },
     });
-    if (deposit.greaterThan(0)) await tx.opticalOrderPayment.create({ data: { orderId: created.id, amount: deposit, method: parsed.data.depositMethod, actorId: user.id } });
+    const workflowStages = createOpticalWorkflowStages({
+      requiresFrame: (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame,
+      requiresInsurance: (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance,
+      requiresLens: (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens,
+      requiresAccessories: (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories,
+    });
+    const stageRows = [];
+    for (const stage of workflowStages) {
+      const createdStage = await tx.opticalOrderWorkflowStage.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          orderId: created.id,
+          code: stage.code,
+          label: stage.label,
+          sequence: stage.sequence,
+          status: stage.status,
+          required: stage.required,
+          dependsOnCodes: stage.dependsOnCodes,
+          assignedDepartment: workflowTemplate?.defaultDepartment ?? null,
+          dueAt: workflowTemplate && ["READY", "IN_PROGRESS"].includes(stage.status)
+            ? new Date(Date.now() + workflowTemplate.defaultDueDays * 86400000)
+            : null,
+          assignedEmployeeId: employee?.id ?? null,
+        },
+        select: { id: true, code: true, status: true },
+      });
+      stageRows.push(createdStage);
+    }
+    const actorEmployee = await tx.employee.findFirst({
+      where: { userId: user.id, branchId: branch.id, status: "ACTIVE" },
+      select: { id: true },
+    });
+    const workflowActor = { organizationId: user.organizationId, branchId: branch.id, orderId: created.id, actorId: user.id, actorEmployeeId: actorEmployee?.id ?? null, actorNameSnapshot: user.fullName, roleSnapshot: user.roles.join(", ") };
+    for (const stage of stageRows) {
+      if (stage.status === "COMPLETED" || stage.status === "READY") {
+        await tx.opticalOrderWorkflowEvent.create({
+          data: {
+            ...workflowActor,
+            stageId: stage.id,
+            action: stage.status === "COMPLETED" ? "STAGE_COMPLETED" : "STAGE_READY",
+            previousStatus: "BLOCKED",
+            newStatus: stage.status,
+            newAssignedEmployeeId: employee?.id ?? null,
+            newAssignedEmployeeNameSnapshot: employee ? employee.fullName ?? employee.user?.fullName ?? employee.employeeNumber : null,
+            notes: stage.status === "COMPLETED" ? "Initial order registration." : null,
+          },
+        });
+      }
+    }
+    for (const line of lines) {
+      if (!line.productId) continue;
+      const product = productsById.get(line.productId);
+      if (!product?.inventoryTracked) continue;
+      const isFrame = product.productType === "OPTICAL_FRAME" || product.productType === "SUNGLASSES";
+      const reservations = await reserveOrderInventory(tx, {
+        organizationId: user.organizationId,
+        opticalOrderId: created.id,
+        branchId: branch.id,
+        productId: product.id,
+        variantId: line.variantId,
+        quantity: line.quantity,
+        actorId: user.id,
+        expectedUnitCost: line.unitCostSnapshot,
+        skipIfInsufficient: isFrame && parsed.data.requiresFrame,
+      });
+      if (!reservations.length && isFrame && parsed.data.requiresFrame) {
+        await tx.opticalOrderEvent.create({
+          data: {
+            orderId: created.id,
+            actorId: user.id,
+            status: created.status,
+            description: "Frame stock was unavailable at order creation; procure or reserve a frame through the frame workflow.",
+          },
+        });
+      }
+    }
+    const sale = await createOpticalOrderInvoice(tx, {
+      organizationId: user.organizationId,
+      branchId: branch.id,
+      customerId: customer.id,
+      salesEmployeeId: actorEmployee?.id ?? null,
+      createdById: user.id,
+      currencyCode: organization.baseCurrencyCode,
+      orderNumber: created.number,
+      items: invoice.items,
+      subtotal: invoice.subtotal,
+      tax: invoice.tax,
+      total: invoice.total,
+      deposit,
+      depositMethod: parsed.data.depositMethod,
+      depositBankAccountId: parsed.data.depositBankAccountId || null,
+    });
+    await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
     await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: customer.id, branchId: branch.id, actorId: user.id, type: "ORDER", title: `Optical order ${number} created`, description: `Order total ${total.toFixed(2)} MAD.` });
     await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_order.created", entity: "OpticalOrder", entityId: created.id, branchId: branch.id } });
     return created;
-  }, { isolationLevel: "Serializable" });
+  }, { isolationLevel: "Serializable" }).catch(async (error: unknown) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Order stock changed concurrently. Refresh and retry." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const duplicate = await prisma.opticalOrder.findUnique({
+        where: { lensOrderRequestKey: parsed.data.idempotencyKey },
+        select: { id: true, number: true, organizationId: true },
+      });
+      if (duplicate?.organizationId === user.organizationId) return { success: `Order ${duplicate.number} was already created.`, orderId: duplicate.id };
+    }
+    if (error instanceof Error && (
+      error.message.startsWith("Not enough unreserved, unexpired stock") ||
+      error.message.startsWith("Stock changed while reserving optical order items") ||
+      error.message.startsWith("Tracked lot quantities exceed") ||
+      error.message.startsWith("Deposit cannot exceed") ||
+      error.message.startsWith("Choose a bank account only") ||
+      error.message.startsWith("Select the bank account receiving") ||
+      error.message.startsWith("Select an active bank account") ||
+      error.message.startsWith("Open this branch's cash register") ||
+      error.message.startsWith("An open fiscal period is required to issue") ||
+      error.message.startsWith("Configure the invoice, customer receivable") ||
+      error.message.startsWith("Select a payment method enabled")
+    )) return { error: error.message };
+    throw error;
+  });
+  if ("error" in order) return order;
+  if ("success" in order) return order;
   revalidatePath("/orders");
   revalidatePath("/customers");
+  revalidatePath("/invoices");
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
   return { success: `Order ${order.number} created.`, orderId: order.id };
+}
+
+const opticalWorkflowTemplateInputSchema = z.object({
+  branchId: z.union([z.uuid(), z.literal("")]),
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(500),
+  isActive: z.boolean(),
+  isDefault: z.boolean(),
+  requiresFrame: z.boolean(),
+  requiresInsurance: z.boolean(),
+  requiresLens: z.boolean(),
+  requiresAccessories: z.boolean(),
+  defaultDueDays: z.number().int().min(0).max(365),
+  escalationAfterDays: z.number().int().min(1).max(365),
+  defaultDepartment: z.string().trim().max(80),
+});
+
+export async function createOpticalWorkflowTemplateAction(input: z.input<typeof opticalWorkflowTemplateInputSchema>) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "Workflow templates can only be managed from the workflow administration page." };
+  const parsed = opticalWorkflowTemplateInputSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the workflow template." };
+  if (!parsed.data.isActive && parsed.data.isDefault) return { error: "An inactive template cannot be the default." };
+  if (!parsed.data.branchId && !user.scopeAllBranches) return { error: "Organization-wide templates require organization-wide branch access." };
+  if (parsed.data.branchId && !user.scopeAllBranches && !user.branchIds.includes(parsed.data.branchId)) {
+    return { error: "The template branch is outside your access." };
+  }
+  const prisma = getPrisma();
+  if (parsed.data.branchId) {
+    const branch = await prisma.branch.findFirst({
+      where: { id: parsed.data.branchId, organizationId: user.organizationId, status: "ACTIVE" },
+      select: { id: true },
+    });
+    if (!branch) return { error: "Choose an active branch in your organization." };
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (parsed.data.isDefault) {
+        await tx.opticalWorkflowTemplate.updateMany({
+          where: { organizationId: user.organizationId, branchId: parsed.data.branchId || null, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+      const template = await tx.opticalWorkflowTemplate.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: parsed.data.branchId || null,
+          name: parsed.data.name,
+          description: parsed.data.description || null,
+          isActive: parsed.data.isActive,
+          isDefault: parsed.data.isDefault,
+          requiresFrame: parsed.data.requiresFrame,
+          requiresInsurance: parsed.data.requiresInsurance,
+          requiresLens: parsed.data.requiresLens,
+          requiresAccessories: parsed.data.requiresAccessories,
+          defaultDueDays: parsed.data.defaultDueDays,
+          escalationAfterDays: parsed.data.escalationAfterDays,
+          defaultDepartment: parsed.data.defaultDepartment || null,
+          createdById: user.id,
+          updatedById: user.id,
+        },
+        select: { id: true, name: true, revision: true, branchId: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_workflow.template_created",
+          entity: "OpticalWorkflowTemplate",
+          entityId: template.id,
+          branchId: template.branchId,
+          metadata: { name: template.name, revision: template.revision, isDefault: parsed.data.isDefault },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "A template with this name already exists in that scope." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Template settings changed concurrently. Refresh and retry." };
+    throw error;
+  }
+  revalidatePath("/orders");
+  return { success: "Workflow template created." };
+}
+
+export async function updateOpticalWorkflowTemplateAction(input: {
+  templateId: string;
+  revision: number;
+  settings: Omit<z.input<typeof opticalWorkflowTemplateInputSchema>, "branchId">;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "Workflow templates can only be managed from the workflow administration page." };
+  const parsed = z.object({
+    templateId: z.uuid(),
+    revision: z.number().int().positive(),
+    settings: opticalWorkflowTemplateInputSchema.omit({ branchId: true }),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the workflow template." };
+  if (!parsed.data.settings.isActive && parsed.data.settings.isDefault) return { error: "An inactive template cannot be the default." };
+  const prisma = getPrisma();
+  const current = await prisma.opticalWorkflowTemplate.findFirst({
+    where: { id: parsed.data.templateId, organizationId: user.organizationId },
+    select: { id: true, branchId: true, revision: true, name: true },
+  });
+  if (!current) return { error: "Workflow template not found." };
+  if (current.branchId ? (!user.scopeAllBranches && !user.branchIds.includes(current.branchId)) : !user.scopeAllBranches) {
+    return { error: "You cannot administer templates outside your branch access." };
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (parsed.data.settings.isDefault) {
+        await tx.opticalWorkflowTemplate.updateMany({
+          where: {
+            organizationId: user.organizationId,
+            branchId: current.branchId,
+            isDefault: true,
+            id: { not: current.id },
+          },
+          data: { isDefault: false },
+        });
+      }
+      const changed = await tx.opticalWorkflowTemplate.updateMany({
+        where: { id: current.id, organizationId: user.organizationId, revision: parsed.data.revision },
+        data: {
+          name: parsed.data.settings.name,
+          description: parsed.data.settings.description || null,
+          isActive: parsed.data.settings.isActive,
+          isDefault: parsed.data.settings.isActive && parsed.data.settings.isDefault,
+          requiresFrame: parsed.data.settings.requiresFrame,
+          requiresInsurance: parsed.data.settings.requiresInsurance,
+          requiresLens: parsed.data.settings.requiresLens,
+          requiresAccessories: parsed.data.settings.requiresAccessories,
+          defaultDueDays: parsed.data.settings.defaultDueDays,
+          escalationAfterDays: parsed.data.settings.escalationAfterDays,
+          defaultDepartment: parsed.data.settings.defaultDepartment || null,
+          revision: { increment: 1 },
+          updatedById: user.id,
+        },
+      });
+      if (changed.count !== 1) throw new Error("Template settings changed concurrently. Refresh and retry.");
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_workflow.template_updated",
+          entity: "OpticalWorkflowTemplate",
+          entityId: current.id,
+          branchId: current.branchId,
+          metadata: { previousRevision: current.revision, newRevision: current.revision + 1 },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "A template with this name already exists in that scope." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Template settings changed concurrently. Refresh and retry." };
+    if (error instanceof Error && error.message.startsWith("Template settings changed concurrently")) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/orders");
+  return { success: "Workflow template saved. Existing orders keep their saved template snapshot." };
+}
+
+export async function addOpticalOrderAccessoryAction(input: {
+  orderId: string;
+  productId: string;
+  variantId: string;
+  quantity: number;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  const parsed = z.object({
+    orderId: z.uuid(),
+    productId: z.uuid(),
+    variantId: z.union([z.uuid(), z.literal("")]),
+    quantity: z.number().int().min(1).max(100),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Choose an accessory and a valid quantity." };
+  const prisma = getPrisma();
+  const [order, product] = await Promise.all([
+    prisma.opticalOrder.findFirst({
+      where: {
+        id: parsed.data.orderId,
+        organizationId: user.organizationId,
+        status: { notIn: ["CANCELLED", "DELIVERED"] },
+        branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+      },
+      select: { id: true, number: true, branchId: true, status: true, saleId: true },
+    }),
+    prisma.product.findFirst({
+      where: { id: parsed.data.productId, organizationId: user.organizationId, status: "ACTIVE", productType: "OPTICAL_ACCESSORY", inventoryTracked: true },
+      select: {
+        id: true,
+        sku: true,
+        name: true,
+        retailPrice: true,
+        purchaseCost: true,
+        taxRate: true,
+        variants: {
+          where: { status: "ACTIVE" },
+          select: { id: true, sku: true, retailPrice: true, purchaseCost: true, color: true, size: true },
+        },
+      },
+    }),
+  ]);
+  if (!order) return { error: "Optical order not found in your branch scope or is already closed." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageCodes: ["ACCESSORIES"] })) {
+    return { error: "The accessories step is not assigned to your employee profile." };
+  }
+  if (!product) return { error: "Choose an active, stock-tracked optical accessory." };
+  const variant = parsed.data.variantId ? product.variants.find((candidate) => candidate.id === parsed.data.variantId) : null;
+  if (parsed.data.variantId && !variant) return { error: "Choose a variant that belongs to the selected accessory." };
+  if (product.variants.length && !variant) return { error: "Choose an accessory variant before reserving stock." };
+  const unitPrice = variant?.retailPrice ?? product.retailPrice;
+  const unitCost = variant?.purchaseCost ?? product.purchaseCost;
+  const description = `${variant?.sku ?? product.sku} · ${product.name}${variant ? ` · ${[variant.color, variant.size].filter(Boolean).join(" ")}` : ""}`;
+  try {
+    await prisma.$transaction(async (tx) => {
+      const accessoryStage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: order.id, code: "ACCESSORIES" },
+        select: { status: true },
+      });
+      if (!accessoryStage || ["COMPLETED", "SKIPPED"].includes(accessoryStage.status)) {
+        throw new Error("The accessory workflow stage is not open for additional items.");
+      }
+      const invoiceLine = await addLineToOpticalInvoice(tx, {
+        saleId: order.saleId,
+        organizationId: user.organizationId,
+        branchId: order.branchId,
+        actorId: user.id,
+        quantity: parsed.data.quantity,
+        unitPrice,
+        taxRate: product.taxRate,
+      });
+      const lineTotal = invoiceLine.total;
+      const changed = await tx.opticalOrder.updateMany({
+        where: { id: order.id, status: { notIn: ["CANCELLED", "DELIVERED"] } },
+        data: { total: { increment: lineTotal } },
+      });
+      if (changed.count !== 1) throw new Error("Optical order changed before the accessory could be added.");
+      await tx.opticalOrderItem.create({
+        data: {
+          orderId: order.id,
+          productId: product.id,
+          variantId: variant?.id ?? null,
+          description,
+          quantity: parsed.data.quantity,
+          unitPrice,
+          unitCostSnapshot: unitCost,
+          costSnapshot: unitCost.mul(parsed.data.quantity),
+        },
+      });
+      await tx.saleItem.create({
+        data: {
+          saleId: invoiceLine.saleId,
+          productId: product.id,
+          variantId: variant?.id ?? null,
+          descriptionSnapshot: description,
+          skuSnapshot: variant?.sku ?? product.sku,
+          quantity: parsed.data.quantity,
+          unitPrice,
+          taxAmount: invoiceLine.tax,
+          originalUnitPrice: unitPrice,
+          discountAmount: new Prisma.Decimal(0),
+          unitCostSnapshot: unitCost,
+          costSnapshot: unitCost.mul(parsed.data.quantity),
+        },
+      });
+      if (invoiceLine.customerId) {
+        await writeCustomerEvent(tx, {
+          organizationId: user.organizationId,
+          customerId: invoiceLine.customerId,
+          branchId: order.branchId,
+          actorId: user.id,
+          type: "ORDER",
+          title: `Accessory added to ${order.number}`,
+          description: `${description} · invoice increased by ${lineTotal.toFixed(2)} ${invoiceLine.currencyCode}.`,
+        });
+      }
+      await reserveOrderInventory(tx, {
+        organizationId: user.organizationId,
+        opticalOrderId: order.id,
+        branchId: order.branchId,
+        productId: product.id,
+        variantId: variant?.id ?? null,
+        quantity: parsed.data.quantity,
+        actorId: user.id,
+        expectedUnitCost: unitCost,
+      });
+      await tx.opticalOrderEvent.create({
+        data: { orderId: order.id, actorId: user.id, status: order.status, description: `Reserved ${parsed.data.quantity} × ${description} for the order.` },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_workflow.accessory_reserved",
+          entity: "OpticalOrder",
+          entityId: order.id,
+          branchId: order.branchId,
+          metadata: { productId: product.id, variantId: variant?.id ?? null, quantity: parsed.data.quantity, saleId: invoiceLine.saleId, invoiceAdjustment: lineTotal.toFixed(2) },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Accessory stock changed concurrently. Refresh and retry." };
+    if (error instanceof Error && (
+      error.message.startsWith("The accessory workflow stage") ||
+      error.message.startsWith("An active invoice is required") ||
+      error.message.startsWith("Optical order invoice changed") ||
+      error.message.startsWith("An open fiscal period is required to post the optical invoice adjustment") ||
+      error.message.startsWith("Configure receivable, sales and tax accounts") ||
+      error.message.startsWith("Optical invoice customer receivable") ||
+      error.message.startsWith("Optical order changed") ||
+      error.message.startsWith("Tracked lot quantities") ||
+      error.message.startsWith("Stock changed while reserving") ||
+      error.message.startsWith("Not enough unreserved")
+    )) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/orders");
+  revalidatePath("/inventory");
+  revalidatePath("/invoices");
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
+  revalidatePath("/customers");
+  return { success: `${description} reserved for order ${order.number}.` };
+}
+
+export async function createOpticalOrderFramePurchaseOrderAction(input: {
+  orderId: string;
+  productId: string;
+  variantId: string;
+  supplierId: string;
+  quantity: number;
+  supplierUnitCost: string;
+  exchangeRate: string;
+  expectedAt: string;
+  supplierReference: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  await requirePermission("view_purchasing");
+  await requirePermission("create_purchase_orders");
+  const parsed = z.object({
+    orderId: z.uuid(),
+    productId: z.uuid(),
+    variantId: z.union([z.uuid(), z.literal("")]),
+    supplierId: z.uuid(),
+    quantity: z.number().int().min(1).max(100),
+    supplierUnitCost: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/).refine((value) => Number(value) > 0),
+    exchangeRate: z.string().regex(/^\d{1,10}(?:\.\d{1,8})?$/).refine((value) => Number(value) > 0),
+    expectedAt: z.union([z.iso.date(), z.literal("")]),
+    supplierReference: z.string().trim().max(100),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the frame procurement details." };
+  const prisma = getPrisma();
+  if (!await hasWorkspaceOrderAssignment(prisma, user, parsed.data.orderId, { stageCodes: ["FRAME_REQUEST"] })) {
+    return { error: "The frame procurement step is not assigned to your employee profile." };
+  }
+  const [order, product, supplier, organization] = await Promise.all([
+    prisma.opticalOrder.findFirst({
+      where: {
+        id: parsed.data.orderId,
+        organizationId: user.organizationId,
+        status: { notIn: ["CANCELLED", "DELIVERED"] },
+        branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+      },
+      select: { id: true, number: true, branchId: true, status: true },
+    }),
+    prisma.product.findFirst({
+      where: { id: parsed.data.productId, organizationId: user.organizationId, status: "ACTIVE", productType: "OPTICAL_FRAME", inventoryTracked: true },
+      select: {
+        id: true, sku: true, name: true, purchaseCost: true, retailPrice: true, taxRate: true,
+        variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true } },
+      },
+    }),
+    prisma.supplier.findFirst({
+      where: { id: parsed.data.supplierId, organizationId: user.organizationId, status: "ACTIVE" },
+      select: { id: true, name: true, currencyCode: true },
+    }),
+    prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+  ]);
+  if (!order) return { error: "Optical order not found in your branch scope or is already closed." };
+  if (!product) return { error: "Choose an active, stock-tracked optical frame." };
+  if (!supplier) return { error: "Choose an active supplier in this organization." };
+  if (!organization) throw new Error("Organization not found while creating frame procurement.");
+  const variant = parsed.data.variantId ? product.variants.find((candidate) => candidate.id === parsed.data.variantId) : null;
+  if (parsed.data.variantId && !variant) return { error: "Choose a variant that belongs to the selected frame." };
+  if (product.variants.length && !variant) return { error: "Choose a frame variant before ordering." };
+  const [existingFrameLine, existingFrameReservation] = await Promise.all([
+    prisma.opticalOrderItem.findFirst({
+      where: { orderId: order.id, productId: product.id, variantId: variant?.id ?? null },
+      select: { id: true },
+    }),
+    prisma.opticalOrderStockReservation.findFirst({
+      where: {
+        opticalOrderId: order.id,
+        productId: product.id,
+        variantId: variant?.id ?? null,
+        status: { in: ["RESERVED", "CONSUMED"] },
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (existingFrameLine || existingFrameReservation) return { error: "This frame is already included in the optical order." };
+  const supplierUnitCost = new Prisma.Decimal(parsed.data.supplierUnitCost);
+  const exchangeRate = new Prisma.Decimal(parsed.data.exchangeRate);
+  if (supplier.currencyCode === organization.baseCurrencyCode && !exchangeRate.equals(1)) {
+    return { error: "Use an exchange rate of 1 when supplier and organization currencies match." };
+  }
+  const baseUnitCost = supplierUnitCost.mul(exchangeRate).toDecimalPlaces(2);
+  const tax = baseUnitCost.mul(parsed.data.quantity).mul(product.taxRate).div(100).toDecimalPlaces(2);
+  const purchaseOrderNumber = `PO-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const frameDescription = `${variant?.sku ?? product.sku} · ${product.name}`;
+  try {
+    await prisma.$transaction(async (tx) => {
+      const stage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: order.id, code: "FRAME_REQUEST", status: { notIn: ["COMPLETED", "SKIPPED"] } },
+        select: { id: true },
+      });
+      if (!stage) throw new Error("The frame workflow stage is not open for procurement.");
+      const existing = await tx.opticalFrameProcurementRequest.findFirst({
+        where: { opticalOrderId: order.id, status: { in: ["PENDING_APPROVAL", "ORDERED", "RECEIVED"] } },
+        select: { id: true },
+      });
+      if (existing) throw new Error("A frame procurement request already exists for this order.");
+      const purchaseOrder = await tx.purchaseOrder.create({
+        data: {
+          organizationId: user.organizationId,
+          number: purchaseOrderNumber,
+          supplierId: supplier.id,
+          branchId: order.branchId,
+          total: baseUnitCost.mul(parsed.data.quantity).plus(tax).toDecimalPlaces(2),
+          currencyCode: supplier.currencyCode,
+          exchangeRate,
+          status: "PENDING_APPROVAL",
+          expectedAt: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
+          notes: [
+            `Optical frame procurement for order ${order.number}.`,
+            `Frame: ${frameDescription}.`,
+            parsed.data.supplierReference ? `Supplier reference: ${parsed.data.supplierReference}.` : "",
+          ].filter(Boolean).join("\n"),
+          items: {
+            create: {
+              productId: product.id,
+              variantId: variant?.id ?? null,
+              quantityOrdered: parsed.data.quantity,
+              unitCost: baseUnitCost,
+              supplierUnitCost,
+              landedUnitCost: baseUnitCost,
+              originalCurrencyAmount: supplierUnitCost.mul(parsed.data.quantity),
+              taxRate: product.taxRate,
+            },
+          },
+        },
+        include: { items: { select: { id: true } } },
+      });
+      const purchaseOrderItem = purchaseOrder.items[0];
+      if (!purchaseOrderItem) throw new Error("Frame purchase order line was not created.");
+      const procurement = await tx.opticalFrameProcurementRequest.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          opticalOrderId: order.id,
+          productId: product.id,
+          variantId: variant?.id ?? null,
+          supplierId: supplier.id,
+          purchaseOrderId: purchaseOrder.id,
+          purchaseOrderItemId: purchaseOrderItem.id,
+          quantity: parsed.data.quantity,
+          supplierUnitCost,
+          exchangeRate,
+          createdById: user.id,
+        },
+      });
+      await tx.auditLog.createMany({
+        data: [
+          {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "optical_frame_procurement.requested",
+            entity: "OpticalFrameProcurementRequest",
+            entityId: procurement.id,
+            branchId: order.branchId,
+            metadata: { opticalOrderId: order.id, purchaseOrderId: purchaseOrder.id, productId: product.id, variantId: variant?.id ?? null, quantity: parsed.data.quantity },
+          },
+          {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "purchase_order.requested",
+            entity: "PurchaseOrder",
+            entityId: purchaseOrder.id,
+            branchId: order.branchId,
+            metadata: { opticalFrameProcurementId: procurement.id },
+          },
+        ],
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Frame procurement changed concurrently. Refresh and retry." };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "A frame procurement request already exists for this order." };
+    if (error instanceof Error && (error.message.startsWith("The frame workflow stage") || error.message.startsWith("A frame procurement request") || error.message.startsWith("Frame purchase order line"))) {
+      return { error: error.message };
+    }
+    throw error;
+  }
+  revalidatePath("/orders");
+  revalidatePath("/purchasing");
+  return { success: "Frame purchase order submitted for approval." };
+}
+
+export async function reserveReceivedOpticalOrderFrameAction(procurementId: string) {
+  const user = await requirePermission("manage_optical_workflow");
+  const parsed = z.uuid().safeParse(procurementId);
+  if (!parsed.success) return { error: "Select a valid frame procurement request." };
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const procurement = await tx.opticalFrameProcurementRequest.findFirst({
+        where: {
+          id: parsed.data,
+          organizationId: user.organizationId,
+          status: "RECEIVED",
+          branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+        },
+        include: {
+          product: { select: { id: true, sku: true, name: true, retailPrice: true, taxRate: true } },
+          variant: { select: { id: true, sku: true, color: true, size: true, retailPrice: true } },
+          purchaseOrder: { select: { number: true } },
+          opticalOrder: {
+            select: {
+              id: true,
+              number: true,
+              branchId: true,
+              status: true,
+              saleId: true,
+              items: { select: { productId: true, variantId: true, quantity: true } },
+            },
+          },
+        },
+      });
+      if (!procurement || !procurement.purchaseOrder) throw new Error("Received frame procurement was not found in your branch scope.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, procurement.opticalOrderId, { stageCodes: ["FRAME_REQUEST"] })) {
+        throw new Error("The frame procurement step is not assigned to your employee profile.");
+      }
+      if (["CANCELLED", "DELIVERED"].includes(procurement.opticalOrder.status)) throw new Error("Optical order is already closed.");
+      const stage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: procurement.opticalOrderId, code: "FRAME_REQUEST", status: { notIn: ["COMPLETED", "SKIPPED"] } },
+        select: { id: true },
+      });
+      if (!stage) throw new Error("The frame workflow stage is not open for stock reservation.");
+      const existing = await tx.opticalOrderStockReservation.findFirst({
+        where: {
+          opticalOrderId: procurement.opticalOrderId,
+          productId: procurement.productId,
+          variantId: procurement.variantId,
+          status: { in: ["RESERVED", "CONSUMED"] },
+        },
+        select: { id: true },
+      });
+      if (existing) throw new Error("This frame is already reserved for the optical order.");
+      const unitCost = procurement.supplierUnitCost.mul(procurement.exchangeRate).toDecimalPlaces(2);
+      const costs = await reserveOrderInventory(tx, {
+        organizationId: user.organizationId,
+        opticalOrderId: procurement.opticalOrderId,
+        branchId: procurement.branchId,
+        productId: procurement.productId,
+        variantId: procurement.variantId,
+        quantity: procurement.quantity,
+        actorId: user.id,
+        expectedUnitCost: unitCost,
+      });
+      const weightedCost = costs.length
+        ? costs.reduce((total, allocation) => total.plus(allocation.unitCost.mul(allocation.quantity)), new Prisma.Decimal(0)).div(procurement.quantity).toDecimalPlaces(2)
+        : unitCost;
+      const retailPrice = procurement.variant?.retailPrice ?? procurement.product.retailPrice;
+      const description = `${procurement.variant?.sku ?? procurement.product.sku} · ${procurement.product.name}${procurement.variant ? ` · ${[procurement.variant.color, procurement.variant.size].filter(Boolean).join(" ")}` : ""}`;
+      const existingFrameQuantity = procurement.opticalOrder.items
+        .filter((item) => item.productId === procurement.productId && item.variantId === procurement.variantId)
+        .reduce((quantity, item) => quantity + item.quantity, 0);
+      if (existingFrameQuantity > 0 && existingFrameQuantity < procurement.quantity) {
+        throw new Error("The existing frame invoice line quantity is lower than the received procurement quantity.");
+      }
+      if (existingFrameQuantity === 0) {
+        const invoiceLine = await addLineToOpticalInvoice(tx, {
+          saleId: procurement.opticalOrder.saleId,
+          organizationId: user.organizationId,
+          branchId: procurement.branchId,
+          actorId: user.id,
+          quantity: procurement.quantity,
+          unitPrice: retailPrice,
+          taxRate: procurement.product.taxRate,
+        });
+        const changed = await tx.opticalOrder.updateMany({
+          where: { id: procurement.opticalOrderId, status: { notIn: ["CANCELLED", "DELIVERED"] } },
+          data: { total: { increment: invoiceLine.total } },
+        });
+        if (changed.count !== 1) throw new Error("Optical order changed before the frame could be reserved.");
+        await tx.opticalOrderItem.create({
+          data: {
+            orderId: procurement.opticalOrderId,
+            productId: procurement.productId,
+            variantId: procurement.variantId,
+            description,
+            quantity: procurement.quantity,
+            unitPrice: retailPrice,
+            unitCostSnapshot: weightedCost,
+            costSnapshot: weightedCost.mul(procurement.quantity),
+          },
+        });
+        await tx.saleItem.create({
+          data: {
+            saleId: invoiceLine.saleId,
+            productId: procurement.productId,
+            variantId: procurement.variantId,
+            descriptionSnapshot: description,
+            skuSnapshot: procurement.variant?.sku ?? procurement.product.sku,
+            quantity: procurement.quantity,
+            unitPrice: retailPrice,
+            taxAmount: invoiceLine.tax,
+            originalUnitPrice: retailPrice,
+            discountAmount: new Prisma.Decimal(0),
+            unitCostSnapshot: weightedCost,
+            costSnapshot: weightedCost.mul(procurement.quantity),
+          },
+        });
+        if (invoiceLine.customerId) {
+          await writeCustomerEvent(tx, {
+            organizationId: user.organizationId,
+            customerId: invoiceLine.customerId,
+            branchId: procurement.branchId,
+            actorId: user.id,
+            type: "ORDER",
+            title: `Frame added to ${procurement.opticalOrder.number}`,
+            description: `${description} · invoice increased by ${invoiceLine.total.toFixed(2)} ${invoiceLine.currencyCode}.`,
+          });
+        }
+      }
+      await tx.opticalOrderEvent.create({
+        data: {
+          orderId: procurement.opticalOrderId,
+          actorId: user.id,
+          status: procurement.opticalOrder.status,
+          description: `Reserved received frame for ${procurement.purchaseOrder.number}: ${description} × ${procurement.quantity}.`,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_frame_procurement.reserved",
+          entity: "OpticalFrameProcurementRequest",
+          entityId: procurement.id,
+          branchId: procurement.branchId,
+          metadata: { opticalOrderId: procurement.opticalOrderId, saleId: procurement.opticalOrder.saleId, productId: procurement.productId, variantId: procurement.variantId, quantity: procurement.quantity, invoiceLineAlreadyPresent: existingFrameQuantity > 0 },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+    revalidatePath("/orders");
+    revalidatePath("/inventory");
+    revalidatePath("/invoices");
+    revalidatePath("/finance");
+    revalidatePath("/accounting");
+    revalidatePath("/customers");
+    return { success: "Received frame is reserved for this order." };
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Frame stock changed concurrently. Refresh and retry." };
+    if (error instanceof Error && (
+      error.message.startsWith("Received frame procurement") ||
+      error.message.startsWith("Optical order is already closed") ||
+      error.message.startsWith("The frame workflow stage") ||
+      error.message.startsWith("This frame is already reserved") ||
+      error.message.startsWith("Tracked lot quantities") ||
+      error.message.startsWith("Stock changed while reserving") ||
+      error.message.startsWith("Not enough unreserved") ||
+      error.message.startsWith("Optical order changed") ||
+      error.message.startsWith("The existing frame invoice line quantity") ||
+      error.message.startsWith("An active invoice is required") ||
+      error.message.startsWith("Optical order invoice changed") ||
+      error.message.startsWith("An open fiscal period is required to post the optical invoice adjustment") ||
+      error.message.startsWith("Configure receivable, sales and tax accounts") ||
+      error.message.startsWith("Optical invoice customer receivable")
+    )) return { error: error.message };
+    throw error;
+  }
+}
+
+async function notifyOpticalWorkflowUsers(
+  tx: Prisma.TransactionClient,
+  input: {
+    organizationId: string;
+    branchId: string;
+    orderId: string;
+    orderNumber: string;
+    issueId: string;
+    issueNumber: string;
+    severity: string;
+    userIds: (string | null | undefined)[];
+    excludeUserId: string;
+  },
+) {
+  const recipients = [...new Set(input.userIds.filter((id): id is string => Boolean(id) && id !== input.excludeUserId))];
+  if (!recipients.length) return;
+  await tx.userNotification.createMany({
+    data: recipients.map((userId) => ({
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      userId,
+      type: "optical_workflow.issue_reported",
+      title: `${input.severity} optical workflow issue reported`,
+      message: `${input.issueNumber}: an issue needs attention on optical order ${input.orderNumber}.`,
+      href: `/orders#optical-order-${input.orderId}`,
+      sourceId: input.issueId,
+    })),
+    skipDuplicates: true,
+  });
+}
+
+export async function updateOpticalOrderWorkflowStageAction(input: {
+  stageId: string;
+  action: "START" | "COMPLETE" | "REJECT" | "REOPEN" | "ASSIGN" | "SET_DEADLINE";
+  notes: string;
+  assignedEmployeeId?: string;
+  dueAt?: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  const parsed = z.object({
+    stageId: z.uuid(),
+    action: z.enum(["START", "COMPLETE", "REJECT", "REOPEN", "ASSIGN", "SET_DEADLINE"]),
+    notes: z.string().trim().max(1000),
+    assignedEmployeeId: z.union([z.uuid(), z.literal("")]).optional(),
+    dueAt: z.union([z.iso.date(), z.literal("")]).optional(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the workflow update." };
+  if (parsed.data.action === "REJECT" && parsed.data.notes.length < 3) return { error: "Provide a clear rejection reason." };
+  if (parsed.data.action === "ASSIGN" && !parsed.data.assignedEmployeeId) return { error: "Choose an employee for this assignment." };
+  if (parsed.data.action === "SET_DEADLINE" && !parsed.data.dueAt) return { error: "Choose a valid stage deadline." };
+
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const stage = await findAccessibleOpticalWorkflowStage(tx, {
+        id: parsed.data.stageId,
+        organizationId: user.organizationId,
+        scopeAllBranches: user.scopeAllBranches,
+        branchIds: user.branchIds,
+      });
+      if (!stage) throw new Error("Workflow stage not found in your branch scope.");
+      if (user.workspaceOnly) {
+        const employee = await tx.employee.findFirst({
+          where: { userId: user.id, status: "ACTIVE", branchId: stage.branchId },
+          select: { id: true },
+        });
+        if (!employee || stage.assignedEmployeeId !== employee.id) throw new Error("This workflow step is not assigned to your employee profile.");
+        if (["ASSIGN", "SET_DEADLINE", "REOPEN"].includes(parsed.data.action)) {
+          throw new Error("Workspace-only accounts cannot reassign, reopen, or change workflow deadlines.");
+        }
+      }
+
+      const assignedEmployeeId = parsed.data.action === "ASSIGN" ? parsed.data.assignedEmployeeId! : stage.assignedEmployeeId;
+      let assignedUserId: string | null = null;
+      let assignedEmployeeNameSnapshot = stage.assignedEmployee
+        ? stage.assignedEmployee.fullName ?? stage.assignedEmployee.user?.fullName ?? stage.assignedEmployee.employeeNumber
+        : null;
+      if (parsed.data.action === "ASSIGN") {
+        const employee = await tx.employee.findFirst({
+          where: { id: parsed.data.assignedEmployeeId!, branchId: stage.branchId, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+          select: { id: true, userId: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } },
+        });
+        if (!employee) throw new Error("Choose an active employee assigned to this branch.");
+        assignedUserId = employee.userId;
+        assignedEmployeeNameSnapshot = employee.fullName ?? employee.user?.fullName ?? employee.employeeNumber;
+      }
+
+      let nextStatus = stage.status;
+      if (parsed.data.action === "START") {
+        if (stage.status !== "READY") throw new Error("Only a ready stage can be started.");
+        nextStatus = "IN_PROGRESS";
+      } else if (parsed.data.action === "COMPLETE") {
+        if (!["READY", "IN_PROGRESS"].includes(stage.status)) throw new Error("Only a ready or in-progress stage can be completed.");
+        const dependencies = Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [];
+        const completedCodes = new Set((await tx.opticalOrderWorkflowStage.findMany({
+          where: { orderId: stage.orderId, status: { in: ["COMPLETED", "SKIPPED"] } },
+          select: { code: true },
+        })).map(({ code }) => code));
+        if (!isWorkflowStageUnlocked(dependencies, completedCodes)) throw new Error("Complete the required earlier stages before confirming this one.");
+        const openIssues = await tx.opticalOrderIssue.count({
+          where: {
+            orderId: stage.orderId,
+            status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] },
+            OR: [
+              { stageId: stage.id },
+              { stageId: null, severity: { in: ["HIGH", "CRITICAL"] } },
+            ],
+          },
+        });
+        if (openIssues) throw new Error("Resolve or formally verify this stage's open issues before completing it.");
+        if (stage.code === "LENS_PROCUREMENT") {
+          const requirements = await tx.lensProcurementRequirement.findMany({
+            where: { opticalOrderId: stage.orderId },
+            select: {
+              status: true,
+              quantity: true,
+              productId: true,
+              supplierId: true,
+              receivedAt: true,
+              verifiedSpecifications: true,
+              purchaseOrder: {
+                select: {
+                  organizationId: true,
+                  branchId: true,
+                  supplierId: true,
+                  status: true,
+                  items: { select: { productId: true, quantityReceived: true } },
+                },
+              },
+            },
+          });
+          if (!areLensProcurementRequirementsFulfilled(requirements, user.organizationId, stage.branchId)) {
+            throw new Error("Link and verify the actual supplier lens orders before completing lens procurement.");
+          }
+        }
+        if (stage.code === "INSURANCE_PROCESSING") {
+          const claim = await tx.insuranceClaimRequest.findFirst({
+            where: { opticalOrderId: stage.orderId, status: "COMPLETED" },
+            select: { id: true },
+          });
+          if (!claim) throw new Error("Complete the linked insurance request before confirming insurance processing.");
+        }
+        if (stage.code === "FRAME_REQUEST") {
+          if (parsed.data.notes.length < 10) throw new Error("Record the frame work performed and its inspection result.");
+          const evidenceCount = await tx.opticalWorkflowDocument.count({
+            where: { orderId: stage.orderId, stageId: stage.id, category: "FRAME" },
+          });
+          if (!evidenceCount) throw new Error("Upload frame work or inspection evidence before completing this stage.");
+          const latestFrameProcurement = await tx.opticalFrameProcurementRequest.findFirst({
+            where: { opticalOrderId: stage.orderId },
+            orderBy: { createdAt: "desc" },
+            select: { id: true, productId: true, variantId: true, status: true },
+          });
+          if (latestFrameProcurement && ["PENDING_APPROVAL", "ORDERED"].includes(latestFrameProcurement.status)) {
+            throw new Error("Approve and receive the linked frame purchase order before completing this stage.");
+          }
+          if (latestFrameProcurement?.status === "REJECTED") {
+            throw new Error("Replace the rejected frame procurement before completing this stage.");
+          }
+          if (latestFrameProcurement?.status === "RECEIVED") {
+            const reservedFrame = await tx.opticalOrderStockReservation.count({
+              where: {
+                opticalOrderId: stage.orderId,
+                productId: latestFrameProcurement.productId,
+                variantId: latestFrameProcurement.variantId,
+                status: { in: ["RESERVED", "CONSUMED"] },
+              },
+            });
+            if (!reservedFrame) throw new Error("Reserve the received frame for this order before completing the stage.");
+          }
+        }
+        if (stage.code === "ACCESSORIES") {
+          const reservedAccessories = await tx.opticalOrderStockReservation.count({
+            where: {
+              opticalOrderId: stage.orderId,
+              status: { in: ["RESERVED", "CONSUMED"] },
+              product: { productType: "OPTICAL_ACCESSORY" },
+            },
+          });
+          if (!reservedAccessories) throw new Error("Add and reserve at least one real accessory item before completing this stage.");
+        }
+        if (stage.code === "ASSEMBLY" || stage.code === "FINAL_QUALITY_CONTROL") {
+          const job = await tx.labJob.findFirst({
+            where: { orderId: stage.orderId, status: "READY" },
+            select: { id: true, number: true, qualityCheck: true },
+          });
+          if (!job) throw new Error("Complete the linked laboratory job before confirming assembly or final quality control.");
+          if (stage.code === "FINAL_QUALITY_CONTROL" && !hasPassedLaboratoryQualityCheck(storedLaboratoryQualityCheck(job.qualityCheck))) {
+            throw new Error("All recorded laboratory quality checks must pass before final order quality control.");
+          }
+        }
+        if (stage.code === "CUSTOMER_NOTIFICATION" && parsed.data.notes.length < 3) {
+          throw new Error("Record how and when the customer was notified.");
+        }
+        if (stage.code === "DELIVERED") {
+          if (stage.order.status !== "CUSTOMER_NOTIFIED") {
+            throw new Error("Notify the customer and update the order before confirming delivery.");
+          }
+          if (!isOpticalOrderFullyPaid(stage.order.total, stage.order.paidAmount)) {
+            throw new Error("Record full payment before confirming customer handover.");
+          }
+          const handover = await tx.opticalCustodyEvent.findFirst({
+            where: { orderId: stage.orderId, eventType: "CUSTOMER_HANDOVER", status: "CONFIRMED" },
+            select: { id: true },
+          });
+          if (!handover) throw new Error("Record and confirm the customer handover before completing delivery.");
+        }
+        nextStatus = "COMPLETED";
+      } else if (parsed.data.action === "REJECT") {
+        if (!["READY", "IN_PROGRESS"].includes(stage.status)) throw new Error("Only a ready or in-progress stage can be rejected.");
+        nextStatus = "REJECTED";
+      } else if (parsed.data.action === "REOPEN") {
+        if (!["COMPLETED", "REJECTED"].includes(stage.status)) throw new Error("Only a completed or rejected stage can be returned for correction.");
+        nextStatus = "READY";
+      }
+      const nextDueAt = parsed.data.action === "SET_DEADLINE" && parsed.data.dueAt
+        ? new Date(`${parsed.data.dueAt}T00:00:00.000Z`)
+        : stage.dueAt;
+
+      const latestEvent = parsed.data.action === "REOPEN"
+        ? await tx.opticalOrderWorkflowEvent.findFirst({ where: { stageId: stage.id }, orderBy: { createdAt: "desc" }, select: { id: true } })
+        : null;
+      const stagesToBlock: { id: string; branchId: string; code: string; label: string; status: string }[] = [];
+      if (parsed.data.action === "REOPEN") {
+        const orderStages = await tx.opticalOrderWorkflowStage.findMany({
+          where: { orderId: stage.orderId },
+          select: { id: true, branchId: true, code: true, status: true, dependsOnCodes: true, label: true },
+        });
+        const descendantCodes = new Set([stage.code]);
+        let changedDescendants = true;
+        while (changedDescendants) {
+          changedDescendants = false;
+          for (const candidate of orderStages) {
+            const dependencies = Array.isArray(candidate.dependsOnCodes) ? candidate.dependsOnCodes.filter((code): code is string => typeof code === "string") : [];
+            if (!descendantCodes.has(candidate.code) && dependencies.some((code) => descendantCodes.has(code))) {
+              descendantCodes.add(candidate.code);
+              changedDescendants = true;
+            }
+          }
+        }
+        const descendants = orderStages.filter((candidate) => candidate.id !== stage.id && descendantCodes.has(candidate.code));
+        if (descendants.some((candidate) => ["IN_PROGRESS", "COMPLETED", "REJECTED"].includes(candidate.status))) {
+          throw new Error("A later workflow stage has already started or completed. Resolve it before reopening this stage.");
+        }
+        stagesToBlock.push(...descendants.filter((candidate) => candidate.status === "READY"));
+      }
+      const changed = await tx.opticalOrderWorkflowStage.updateMany({
+        where: { id: stage.id, status: stage.status },
+        data: {
+          status: nextStatus,
+          assignedEmployeeId,
+          dueAt: nextDueAt,
+          ...(parsed.data.action === "START" ? { startedAt: new Date() } : {}),
+          ...(parsed.data.action === "REOPEN" ? { completedAt: null, startedAt: null } : {}),
+          ...(parsed.data.action === "COMPLETE" ? { completedAt: new Date() } : {}),
+        },
+      });
+      if (changed.count !== 1) throw new Error("This workflow stage changed concurrently. Refresh and retry.");
+
+      const actorEmployee = await tx.employee.findFirst({
+        where: { userId: user.id, branchId: stage.branchId, status: "ACTIVE" },
+        select: { id: true },
+      });
+      const event = await tx.opticalOrderWorkflowEvent.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: stage.branchId,
+          orderId: stage.orderId,
+          stageId: stage.id,
+          actorId: user.id,
+          actorEmployeeId: actorEmployee?.id ?? null,
+          actorNameSnapshot: user.fullName,
+          roleSnapshot: user.roles.join(", "),
+          action: parsed.data.action === "ASSIGN" ? "ASSIGNED" : parsed.data.action === "SET_DEADLINE" ? "DEADLINE_SET" : `STAGE_${parsed.data.action}`,
+          previousStatus: stage.status,
+          newStatus: nextStatus,
+          previousAssignedEmployeeId: stage.assignedEmployeeId,
+          newAssignedEmployeeId: assignedEmployeeId,
+          previousAssignedEmployeeNameSnapshot: stage.assignedEmployee
+            ? stage.assignedEmployee.fullName ?? stage.assignedEmployee.user?.fullName ?? stage.assignedEmployee.employeeNumber
+            : null,
+          newAssignedEmployeeNameSnapshot: assignedEmployeeNameSnapshot,
+          previousDueAt: stage.dueAt,
+          newDueAt: nextDueAt,
+          notes: parsed.data.notes || null,
+          relatedEventId: latestEvent?.id ?? null,
+        },
+        select: { id: true },
+      });
+
+      if (parsed.data.action === "COMPLETE" && stage.code === "FINAL_QUALITY_CONTROL" && stage.order.status === "QUALITY_CONTROL") {
+        const orderChanged = await tx.opticalOrder.updateMany({
+          where: { id: stage.orderId, status: "QUALITY_CONTROL" },
+          data: { status: "READY" },
+        });
+        if (orderChanged.count !== 1) throw new Error("The optical order status changed during final quality review.");
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "READY", description: parsed.data.notes || "Final optical order quality control passed." },
+        });
+        await writeCustomerEvent(tx, {
+          organizationId: user.organizationId,
+          customerId: stage.order.customerId,
+          branchId: stage.branchId,
+          actorId: user.id,
+          type: "ORDER",
+          title: `Order ${stage.order.number} ready for customer`,
+          description: parsed.data.notes,
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "CUSTOMER_NOTIFICATION" && stage.order.status === "READY") {
+        const orderChanged = await tx.opticalOrder.updateMany({
+          where: { id: stage.orderId, status: "READY" },
+          data: { status: "CUSTOMER_NOTIFIED" },
+        });
+        if (orderChanged.count !== 1) throw new Error("The optical order status changed while recording customer notification.");
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "CUSTOMER_NOTIFIED", description: parsed.data.notes },
+        });
+        await writeCustomerEvent(tx, {
+          organizationId: user.organizationId,
+          customerId: stage.order.customerId,
+          branchId: stage.branchId,
+          actorId: user.id,
+          type: "ORDER",
+          title: `Order ${stage.order.number} customer notified`,
+          description: parsed.data.notes,
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "DELIVERED") {
+        const orderChanged = await tx.opticalOrder.updateMany({
+          where: { id: stage.orderId, status: { in: ["READY", "CUSTOMER_NOTIFIED"] } },
+          data: { status: "DELIVERED", deliveredAt: new Date() },
+        });
+        if (orderChanged.count !== 1) throw new Error("The optical order status changed before delivery could be recorded.");
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "DELIVERED", description: parsed.data.notes },
+        });
+        await writeCustomerEvent(tx, {
+          organizationId: user.organizationId,
+          customerId: stage.order.customerId,
+          branchId: stage.branchId,
+          actorId: user.id,
+          type: "ORDER",
+          title: `Order ${stage.order.number} delivered`,
+          description: parsed.data.notes,
+        });
+      }
+
+      if (parsed.data.action === "ASSIGN" && assignedEmployeeId) {
+        if (assignedUserId && assignedUserId !== user.id) {
+          await tx.userNotification.create({
+            data: {
+              organizationId: user.organizationId,
+              userId: assignedUserId,
+              branchId: stage.branchId,
+              type: "optical_workflow.stage_assigned",
+              title: "Optical order stage assigned",
+              message: `${stage.order.number}: ${stage.label}`,
+              href: "/orders",
+              sourceId: event.id,
+            },
+          });
+        }
+      }
+
+      for (const candidate of stagesToBlock) {
+        const blocked = await tx.opticalOrderWorkflowStage.updateMany({
+          where: { id: candidate.id, status: "READY" },
+          data: { status: "BLOCKED" },
+        });
+        if (!blocked.count) throw new Error("A dependent stage changed while the correction was being returned.");
+        await tx.opticalOrderWorkflowEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: candidate.branchId,
+            orderId: stage.orderId,
+            stageId: candidate.id,
+            actorId: user.id,
+            actorNameSnapshot: user.fullName,
+            roleSnapshot: user.roles.join(", "),
+            action: "STAGE_BLOCKED_FOR_CORRECTION",
+            previousStatus: "READY",
+            newStatus: "BLOCKED",
+            notes: `Waiting for correction in ${stage.label}.`,
+            relatedEventId: event.id,
+          },
+        });
+      }
+
+      if (parsed.data.action === "REJECT") {
+        const issueNumber = `ISS-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+        const issue = await tx.opticalOrderIssue.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: stage.branchId,
+            orderId: stage.orderId,
+            stageId: stage.id,
+            linkedEventId: event.id,
+            issueNumber,
+            category: `${stage.code}_REJECTION`,
+            severity: "NORMAL",
+            description: parsed.data.notes,
+            reportedById: user.id,
+          },
+          select: { id: true },
+        });
+        await notifyOpticalWorkflowUsers(tx, {
+          organizationId: user.organizationId,
+          branchId: stage.branchId,
+          orderId: stage.orderId,
+          orderNumber: stage.order.number,
+          issueId: issue.id,
+          issueNumber,
+          severity: "NORMAL",
+          userIds: [stage.order.branch.manager?.userId, stage.order.assignedEmployee?.userId, stage.assignedEmployee?.userId],
+          excludeUserId: user.id,
+        });
+      }
+
+      if (parsed.data.action === "COMPLETE") {
+        const remainingStages = await tx.opticalOrderWorkflowStage.findMany({
+          where: { orderId: stage.orderId, status: "BLOCKED" },
+          select: { id: true, code: true, label: true, branchId: true, dependsOnCodes: true, assignedEmployee: { select: { userId: true } } },
+        });
+        const completedCodes = new Set((await tx.opticalOrderWorkflowStage.findMany({
+          where: { orderId: stage.orderId, status: { in: ["COMPLETED", "SKIPPED"] } },
+          select: { code: true },
+        })).map(({ code }) => code));
+        const orderWorkflowSnapshot = jsonRecord(stage.order.workflowTemplateSnapshot);
+        const defaultDueDays = Math.min(365, Math.max(0, jsonNumber(orderWorkflowSnapshot, "defaultDueDays") ?? 3));
+        for (const candidate of remainingStages) {
+          const dependencies = Array.isArray(candidate.dependsOnCodes) ? candidate.dependsOnCodes.filter((code): code is string => typeof code === "string") : [];
+          if (!isWorkflowStageUnlocked(dependencies, completedCodes)) continue;
+          const unlocked = await tx.opticalOrderWorkflowStage.updateMany({
+            where: { id: candidate.id, status: "BLOCKED" },
+            data: { status: "READY", dueAt: new Date(Date.now() + defaultDueDays * 86400000) },
+          });
+          if (unlocked.count) {
+            const unlockedEvent = await tx.opticalOrderWorkflowEvent.create({
+              data: {
+                organizationId: user.organizationId,
+                branchId: candidate.branchId,
+                orderId: stage.orderId,
+                stageId: candidate.id,
+                actorNameSnapshot: "Workflow system",
+                action: "STAGE_UNLOCKED",
+                previousStatus: "BLOCKED",
+                newStatus: "READY",
+                notes: `Required stages completed before ${candidate.label}.`,
+                relatedEventId: event.id,
+              },
+              select: { id: true },
+            });
+            const assignedUserId = candidate.assignedEmployee?.userId;
+            if (assignedUserId && assignedUserId !== user.id) {
+              await tx.userNotification.create({
+                data: {
+                  organizationId: user.organizationId,
+                  userId: assignedUserId,
+                  branchId: candidate.branchId,
+                  type: "optical_workflow.stage_ready",
+                  title: "Optical workflow stage ready",
+                  message: `${stage.order.number}: ${candidate.label}`,
+                  href: "/orders",
+                  sourceId: unlockedEvent.id,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: `optical_workflow.${parsed.data.action.toLowerCase()}`,
+          entity: "OpticalOrderWorkflowStage",
+          entityId: stage.id,
+          branchId: stage.branchId,
+          metadata: { orderId: stage.orderId, stageCode: stage.code, previousStatus: stage.status, newStatus: nextStatus },
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Workflow changed concurrently. Refresh and retry." };
+    if (error instanceof Error && (
+      error.message.startsWith("Workflow stage not found") ||
+      error.message.startsWith("Choose an active employee") ||
+      error.message.startsWith("Only a ready") ||
+      error.message.startsWith("Only a completed") ||
+      error.message.startsWith("A later workflow stage") ||
+      error.message.startsWith("A dependent stage changed") ||
+      error.message.startsWith("Link and verify the actual supplier") ||
+      error.message.startsWith("Complete the required earlier stages") ||
+      error.message.startsWith("Complete the linked insurance request") ||
+      error.message.startsWith("Record the frame work") ||
+      error.message.startsWith("Upload frame work or inspection evidence") ||
+      error.message.startsWith("Approve and receive the linked frame") ||
+      error.message.startsWith("Replace the rejected frame") ||
+      error.message.startsWith("Reserve the received frame") ||
+      error.message.startsWith("Add and reserve at least one real accessory") ||
+      error.message.startsWith("Complete the linked laboratory job") ||
+      error.message.startsWith("All recorded laboratory quality") ||
+      error.message.startsWith("Record how and when") ||
+      error.message.startsWith("The optical order must be ready") ||
+      error.message.startsWith("Record full payment") ||
+      error.message.startsWith("The optical order status changed") ||
+      error.message.startsWith("Complete the required") ||
+      error.message.startsWith("Resolve or formally") ||
+      error.message.startsWith("This workflow stage changed")
+    )) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/orders");
+  revalidatePath("/laboratory");
+  return { success: "Workflow stage updated." };
+}
+
+export async function reportOpticalOrderIssueAction(input: {
+  orderId: string;
+  stageId: string;
+  category: string;
+  severity: string;
+  description: string;
+  linkedEventId: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  const parsed = z.object({
+    orderId: z.uuid(),
+    stageId: z.union([z.uuid(), z.literal("")]),
+    category: z.enum(["DATA_ENTRY", "SUPPLIER_DEFECT", "MANUFACTURING_DEFECT", "CUSTOMER_INFORMATION", "PRESCRIPTION_MEASUREMENT", "TRANSPORT_DAMAGE", "PROCESS_SYSTEM", "UNKNOWN"]),
+    severity: z.enum(["LOW", "NORMAL", "HIGH", "CRITICAL"]),
+    description: z.string().trim().min(5).max(2000),
+    linkedEventId: z.union([z.uuid(), z.literal("")]),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the issue details." };
+  const prisma = getPrisma();
+  const order = await prisma.opticalOrder.findFirst({
+    where: { id: parsed.data.orderId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
+    select: {
+      id: true,
+      number: true,
+      branchId: true,
+      assignedEmployee: { select: { userId: true } },
+      branch: { select: { manager: { select: { userId: true } } } },
+    },
+  });
+  if (!order) return { error: "Order not found in your branch scope." };
+  if (user.workspaceOnly && (!parsed.data.stageId || !await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageId: parsed.data.stageId }))) {
+    return { error: "Report issues only against a workflow step assigned to your employee profile." };
+  }
+  let selectedStage: { assignedEmployee: { userId: string | null } | null } | null = null;
+  if (parsed.data.stageId) {
+    selectedStage = await prisma.opticalOrderWorkflowStage.findFirst({
+      where: { id: parsed.data.stageId, orderId: order.id },
+      select: { assignedEmployee: { select: { userId: true } } },
+    });
+    if (!selectedStage) return { error: "Choose a stage belonging to this order." };
+  }
+  if (parsed.data.linkedEventId) {
+    const linkedEvent = await prisma.opticalOrderWorkflowEvent.findFirst({
+      where: { id: parsed.data.linkedEventId, orderId: order.id, ...(parsed.data.stageId ? { stageId: parsed.data.stageId } : {}) },
+      select: { id: true },
+    });
+    if (!linkedEvent) return { error: "The linked confirmation does not belong to this order and stage." };
+  }
+  const issueNumber = `ISS-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const issue = await prisma.$transaction(async (tx) => {
+    const created = await tx.opticalOrderIssue.create({
+      data: {
+        organizationId: user.organizationId,
+        branchId: order.branchId,
+        orderId: order.id,
+        stageId: parsed.data.stageId || null,
+        linkedEventId: parsed.data.linkedEventId || null,
+        issueNumber,
+        category: parsed.data.category,
+        severity: parsed.data.severity,
+        description: parsed.data.description,
+        reportedById: user.id,
+      },
+      select: { id: true, stageId: true },
+    });
+    if (created.stageId) {
+      const actorEmployee = await tx.employee.findFirst({ where: { userId: user.id, branchId: order.branchId, status: "ACTIVE" }, select: { id: true } });
+      await tx.opticalOrderWorkflowEvent.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          orderId: order.id,
+          stageId: created.stageId,
+          actorId: user.id,
+          actorEmployeeId: actorEmployee?.id ?? null,
+          actorNameSnapshot: user.fullName,
+          roleSnapshot: user.roles.join(", "),
+          action: "ISSUE_REPORTED",
+          notes: `${issueNumber}: ${parsed.data.description}`,
+          relatedEventId: parsed.data.linkedEventId || null,
+        },
+      });
+    }
+    await notifyOpticalWorkflowUsers(tx, {
+      organizationId: user.organizationId,
+      branchId: order.branchId,
+      orderId: order.id,
+      orderNumber: order.number,
+      issueId: created.id,
+      issueNumber,
+      severity: parsed.data.severity,
+      userIds: [order.branch.manager?.userId, order.assignedEmployee?.userId, selectedStage?.assignedEmployee?.userId],
+      excludeUserId: user.id,
+    });
+    await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_issue.reported", entity: "OpticalOrderIssue", entityId: created.id, branchId: order.branchId } });
+    return created;
+  }, { isolationLevel: "Serializable" });
+  revalidatePath("/orders");
+  return { success: `Issue ${issueNumber} reported.`, issueId: issue.id };
+}
+
+export async function updateOpticalOrderIssueAction(input: {
+  issueId: string;
+  status: string;
+  assignedEmployeeId: string;
+  rootCause: string;
+  correctiveAction: string;
+  resolutionNotes: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "Issue assignment and resolution are reserved for workflow managers." };
+  const parsed = z.object({
+    issueId: z.uuid(),
+    status: z.enum(["OPEN", "UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "CORRECTION_REQUIRED", "RESOLVED", "VERIFIED", "CLOSED"]),
+    assignedEmployeeId: z.union([z.uuid(), z.literal("")]),
+    rootCause: z.string().trim().max(2000),
+    correctiveAction: z.string().trim().max(2000),
+    resolutionNotes: z.string().trim().max(2000),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the issue update." };
+  if (["RESOLVED", "VERIFIED", "CLOSED"].includes(parsed.data.status) && !parsed.data.resolutionNotes) {
+    return { error: "Add resolution notes before resolving or closing an issue." };
+  }
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const issue = await tx.opticalOrderIssue.findFirst({
+        where: { id: parsed.data.issueId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
+        select: { id: true, issueNumber: true, branchId: true, orderId: true, stageId: true, status: true, linkedEventId: true, reportedById: true, order: { select: { number: true } } },
+      });
+      if (!issue) throw new Error("Issue not found in your branch scope.");
+      if (!canTransitionOpticalIssue(issue.status, parsed.data.status)) throw new Error(`Cannot move an issue from ${issue.status.replaceAll("_", " ")} to ${parsed.data.status.replaceAll("_", " ")}.`);
+      if (["VERIFIED", "CLOSED"].includes(parsed.data.status) && issue.reportedById === user.id) {
+        throw new Error("A different authorized manager must verify or close the issue.");
+      }
+      let assigneeUserId: string | null = null;
+      if (parsed.data.assignedEmployeeId) {
+        const employee = await tx.employee.findFirst({
+          where: { id: parsed.data.assignedEmployeeId, branchId: issue.branchId, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+          select: { id: true, userId: true },
+        });
+        if (!employee) throw new Error("Choose an active employee assigned to this branch.");
+        assigneeUserId = employee.userId;
+      }
+        if (["VERIFIED", "CLOSED"].includes(parsed.data.status) && !parsed.data.rootCause) {
+          throw new Error("Record the investigation root cause before verifying or closing the issue.");
+        }
+      const updated = await tx.opticalOrderIssue.updateMany({
+        where: { id: issue.id, status: issue.status },
+        data: {
+          status: parsed.data.status,
+          assignedEmployeeId: parsed.data.assignedEmployeeId || null,
+          rootCause: parsed.data.rootCause || null,
+          correctiveAction: parsed.data.correctiveAction || null,
+          resolutionNotes: parsed.data.resolutionNotes || null,
+          ...(parsed.data.status === "RESOLVED" || parsed.data.status === "VERIFIED" || parsed.data.status === "CLOSED"
+            ? { resolvedAt: new Date() }
+            : {}),
+          ...(parsed.data.status === "VERIFIED" || parsed.data.status === "CLOSED" ? { finalReviewerId: user.id } : {}),
+        },
+      });
+      if (updated.count !== 1) throw new Error("Issue changed concurrently. Refresh and retry.");
+      if (issue.stageId) {
+        const actorEmployee = await tx.employee.findFirst({ where: { userId: user.id, branchId: issue.branchId, status: "ACTIVE" }, select: { id: true } });
+        await tx.opticalOrderWorkflowEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: issue.branchId,
+            orderId: issue.orderId,
+            stageId: issue.stageId,
+            actorId: user.id,
+            actorEmployeeId: actorEmployee?.id ?? null,
+            actorNameSnapshot: user.fullName,
+            roleSnapshot: user.roles.join(", "),
+            action: "ISSUE_STATUS_CHANGED",
+            previousStatus: issue.status,
+            newStatus: parsed.data.status,
+            notes: parsed.data.resolutionNotes || parsed.data.correctiveAction || null,
+            relatedEventId: issue.linkedEventId,
+          },
+        });
+      }
+      if (assigneeUserId && assigneeUserId !== user.id) {
+        await tx.userNotification.create({
+          data: {
+            organizationId: user.organizationId,
+            userId: assigneeUserId,
+            branchId: issue.branchId,
+            type: "optical_workflow.issue_assigned",
+            title: "Optical workflow issue assigned",
+            message: `${issue.issueNumber}: follow up on order ${issue.order.number}.`,
+            href: `/orders#optical-order-${issue.orderId}`,
+            sourceId: issue.id,
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: { organizationId: user.organizationId, actorId: user.id, action: "optical_issue.updated", entity: "OpticalOrderIssue", entityId: issue.id, branchId: issue.branchId, metadata: { previousStatus: issue.status, newStatus: parsed.data.status } },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Issue changed concurrently. Refresh and retry." };
+    if (error instanceof Error && (
+      error.message.startsWith("Issue not found") ||
+      error.message.startsWith("Cannot move an issue") ||
+      error.message.startsWith("A different authorized manager") ||
+      error.message.startsWith("Record the investigation root cause") ||
+      error.message.startsWith("Choose an active employee") ||
+      error.message.startsWith("Issue changed concurrently")
+    )) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/orders");
+  return { success: "Issue updated." };
 }
 
 export async function submitLensProcurementQuoteAction(input: {
@@ -984,13 +2882,16 @@ export async function submitLensProcurementQuoteAction(input: {
     supplierReference: z.string().trim().min(2).max(100),
     expectedLeadTimeDays: z.number().int().min(1).max(365).nullable(),
   }).safeParse(input);
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Enter a valid supplier quotation." };
+  if (!parsed.success) return { error: "Enter valid supplier quotation details." };
   const prisma = getPrisma();
   const requirement = await prisma.lensProcurementRequirement.findFirst({
     where: { id: parsed.data.requirementId, organizationId: user.organizationId, status: "OPEN" },
     include: { opticalOrder: { select: { id: true, branchId: true, status: true } }, supplier: { select: { id: true, status: true } } },
   });
   if (!requirement) return { error: "This lens procurement requirement is no longer open." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, requirement.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT"] })) {
+    return { error: "The lens procurement step is not assigned to your employee profile." };
+  }
   if (!user.scopeAllBranches && !user.branchIds.includes(requirement.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
   if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(requirement.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
   if (requirement.supplier.status !== "ACTIVE") return { error: "The configured lens supplier is no longer active." };
@@ -1073,6 +2974,9 @@ export async function approveLensProcurementRequirementAction(requirementId: str
         },
       });
       if (!requirement || !requirement.quotedCost || !requirement.quotedExchangeRate || !requirement.supplierReference) throw new Error("A current supplier quote is required before approval.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, requirement.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT"] })) {
+        throw new Error("The lens procurement step is not assigned to your employee profile.");
+      }
       if (!requirement.quoteSubmittedById) throw new Error("Re-record the supplier quote before approval so the submitter is identified.");
       if (requirement.quoteSubmittedById === user.id) throw new Error("The person who submitted the quote cannot approve it.");
       if (!user.scopeAllBranches && !user.branchIds.includes(requirement.opticalOrder.branchId)) throw new Error("You do not have access to this order's branch.");
@@ -1152,7 +3056,7 @@ export async function approveLensProcurementRequirementAction(requirementId: str
     }, { isolationLevel: "Serializable" });
     revalidatePath("/purchasing");
     revalidatePath("/orders");
-    return { success: `Purchase order ${result.number} submitted for independent approval.`, purchaseOrderId: result.id };
+    return { success: "Purchase order submitted for independent approval.", purchaseOrderId: result.id };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "The lens requirement changed concurrently. Refresh and retry approval." };
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "A purchase order was already created for this requirement." };
@@ -1200,7 +3104,7 @@ export async function verifyAndReceiveLensProcurementAction(input: {
     eyeIdentityConfirmed: z.boolean(),
     familyAndTreatmentsConfirmed: z.boolean(),
   }).safeParse(input);
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Enter the received lens specifications." };
+  if (!parsed.success) return { error: "Review the received lens specifications and try again." };
   const prisma = getPrisma();
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -1221,7 +3125,18 @@ export async function verifyAndReceiveLensProcurementAction(input: {
         },
       });
       if (!requirement?.purchaseOrder) throw new Error("Lens purchase order is not approved or is outside your access.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, requirement.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT"] })) {
+        throw new Error("The lens procurement step is not assigned to your employee profile.");
+      }
       if (!user.scopeAllBranches && !user.branchIds.includes(requirement.opticalOrder.branchId)) throw new Error("You do not have access to this order's branch.");
+      if (
+        requirement.purchaseOrder.organizationId !== user.organizationId ||
+        requirement.purchaseOrder.branchId !== requirement.opticalOrder.branchId ||
+        requirement.purchaseOrder.supplierId !== requirement.supplierId ||
+        requirement.purchaseOrder.supplier.id !== requirement.supplierId
+      ) {
+        throw new Error("The linked lens purchase order does not match this order's supplier, branch, or organization.");
+      }
       if (!["APPROVED", "PARTIALLY_RECEIVED"].includes(requirement.purchaseOrder.status)) throw new Error("Lens purchase order is not approved for receiving.");
       if (requirement.eye !== "RIGHT" && requirement.eye !== "LEFT") throw new Error("Custom lens procurement must be tied to a single eye.");
       const purchaseOrderItem = requirement.purchaseOrder.items.find((item) => item.productId === requirement.productId);
@@ -1307,7 +3222,7 @@ export async function verifyAndReceiveLensProcurementAction(input: {
             data: { prescriptionId: requirement.opticalOrder.prescriptionId, actorId: user.id, action: "LENS_DELIVERY_REJECTED" },
           });
         }
-        return { accepted: false as const, error: mismatches.join(" ") };
+        return { accepted: false as const, error: "Received lens details do not match the order. Review the recorded mismatch list before trying again.", mismatches };
       }
 
       const updatedRequirement = await tx.lensProcurementRequirement.updateMany({
@@ -1357,6 +3272,29 @@ export async function verifyAndReceiveLensProcurementAction(input: {
         where: { opticalOrderId: requirement.opticalOrder.id, status: { not: "RECEIVED" } },
       });
       if (outstandingRequirements === 0) {
+        const fulfillmentEvidence = await tx.lensProcurementRequirement.findMany({
+          where: { opticalOrderId: requirement.opticalOrder.id },
+          select: {
+            status: true,
+            quantity: true,
+            productId: true,
+            supplierId: true,
+            receivedAt: true,
+            verifiedSpecifications: true,
+            purchaseOrder: {
+              select: {
+                organizationId: true,
+                branchId: true,
+                supplierId: true,
+                status: true,
+                items: { select: { productId: true, quantityReceived: true } },
+              },
+            },
+          },
+        });
+        if (!areLensProcurementRequirementsFulfilled(fulfillmentEvidence, user.organizationId, requirement.opticalOrder.branchId)) {
+          throw new Error("Link and verify the actual supplier lens orders before completing lens procurement.");
+        }
         if (requirement.opticalOrder.status !== "WAITING_FOR_LENSES") throw new Error("The optical order is no longer waiting for custom lenses.");
         await tx.opticalOrder.update({ where: { id: requirement.opticalOrder.id }, data: { status: OpticalOrderStatus.IN_LABORATORY } });
         await tx.opticalOrderEvent.create({
@@ -1378,6 +3316,67 @@ export async function verifyAndReceiveLensProcurementAction(input: {
         ).toDecimalPlaces(2);
         await tx.labJob.update({ where: { id: job.id }, data: { status: "RECEIVED", cost: actualLabCost } });
         await tx.labJobEvent.create({ data: { jobId: job.id, actorId: user.id, status: "RECEIVED", note: "Both custom lenses received and specification-verified." } });
+        const workflowLensStage = await tx.opticalOrderWorkflowStage.findFirst({
+          where: { orderId: requirement.opticalOrder.id, code: "LENS_PROCUREMENT", status: { in: ["READY", "IN_PROGRESS"] } },
+          select: { id: true, branchId: true, status: true },
+        });
+        if (workflowLensStage) {
+          const actorEmployee = await tx.employee.findFirst({
+            where: { userId: user.id, branchId: requirement.opticalOrder.branchId, status: "ACTIVE" },
+            select: { id: true },
+          });
+          const completedStage = await tx.opticalOrderWorkflowStage.updateMany({
+            where: { id: workflowLensStage.id, status: workflowLensStage.status },
+            data: { status: "COMPLETED", completedAt: new Date() },
+          });
+          if (completedStage.count !== 1) throw new Error("The lens workflow stage changed concurrently.");
+          const lensEvent = await tx.opticalOrderWorkflowEvent.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: workflowLensStage.branchId,
+              orderId: requirement.opticalOrder.id,
+              stageId: workflowLensStage.id,
+              actorId: user.id,
+              actorEmployeeId: actorEmployee?.id ?? null,
+              actorNameSnapshot: user.fullName,
+              roleSnapshot: user.roles.join(", "),
+              action: "STAGE_COMPLETED",
+              previousStatus: workflowLensStage.status,
+              newStatus: "COMPLETED",
+              notes: "All custom lens requirements were received and verified against the prescription.",
+            },
+            select: { id: true },
+          });
+          const assemblyStage = await tx.opticalOrderWorkflowStage.findFirst({
+            where: { orderId: requirement.opticalOrder.id, code: "ASSEMBLY", status: "BLOCKED" },
+            select: { id: true, branchId: true, label: true },
+          });
+          if (assemblyStage) {
+            const started = await tx.opticalOrderWorkflowStage.updateMany({
+              where: { id: assemblyStage.id, status: "BLOCKED" },
+              data: { status: "IN_PROGRESS", startedAt: new Date() },
+            });
+            if (started.count) {
+              await tx.opticalOrderWorkflowEvent.create({
+                data: {
+                  organizationId: user.organizationId,
+                  branchId: assemblyStage.branchId,
+                  orderId: requirement.opticalOrder.id,
+                  stageId: assemblyStage.id,
+                  actorId: user.id,
+                  actorEmployeeId: actorEmployee?.id ?? null,
+                  actorNameSnapshot: user.fullName,
+                  roleSnapshot: user.roles.join(", "),
+                  action: "STAGE_STARTED",
+                  previousStatus: "BLOCKED",
+                  newStatus: "IN_PROGRESS",
+                  notes: `Custom lenses verified; laboratory job ${job.number} may proceed.`,
+                  relatedEventId: lensEvent.id,
+                },
+              });
+            }
+          }
+        }
       }
       if (requirement.opticalOrder.prescriptionId) {
         await tx.prescriptionAccessLog.create({
@@ -1395,27 +3394,31 @@ export async function verifyAndReceiveLensProcurementAction(input: {
           metadata: { purchaseOrderId: requirement.purchaseOrder.id, eye: requirement.eye, payable: payable.toFixed(2), purchaseStatus },
         },
       });
-      return { accepted: true as const, purchaseOrderNumber: requirement.purchaseOrder.number, orderNumber: requirement.opticalOrder.number };
+      return { accepted: true as const, purchaseOrderId: requirement.purchaseOrder.id };
     }, { isolationLevel: "Serializable" });
     revalidatePath("/purchasing");
     revalidatePath("/orders");
     revalidatePath("/laboratory");
     revalidatePath("/suppliers");
-    if (!result.accepted) return { error: result.error };
-    return { success: `Verified custom lens receipt against ${result.purchaseOrderNumber} for customer order ${result.orderNumber}.` };
+    if (!result.accepted) return { error: result.error, verificationMismatches: result.mismatches };
+    return { success: "Verified custom lens receipt and linked it to the customer order.", purchaseOrderId: result.purchaseOrderId };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Lens receipt or purchase order changed concurrently. Refresh and retry." };
     if (error instanceof Error && (
       error.message.startsWith("Lens purchase order") ||
+      error.message.startsWith("The linked lens purchase order") ||
+      error.message.startsWith("The lens procurement step") ||
       error.message.startsWith("You do not have access") ||
       error.message.startsWith("Custom lens procurement must be tied") ||
       error.message.startsWith("The lens supplier") ||
       error.message.startsWith("The purchase order has no outstanding") ||
       error.message.startsWith("The customer order is missing") ||
+      error.message.startsWith("Link and verify the actual supplier lens orders") ||
       error.message.startsWith("This lens requirement changed while recording") ||
       error.message.startsWith("This lens requirement was received") ||
       error.message.startsWith("The customer order is missing its matching") ||
       error.message.startsWith("The optical order is no longer waiting") ||
+      error.message.startsWith("The lens workflow stage changed concurrently") ||
       error.message.startsWith("The customer order has no linked") ||
       error.message.startsWith("The laboratory job is not")
     )) return { error: error.message };
@@ -1429,14 +3432,15 @@ const orderStatusTransitions: Record<OpticalOrderStatus, OpticalOrderStatus[]> =
   WAITING_FOR_LENSES: ["IN_LABORATORY", "CANCELLED"],
   IN_LABORATORY: ["QUALITY_CONTROL", "CANCELLED"],
   QUALITY_CONTROL: ["READY", "IN_LABORATORY", "CANCELLED"],
-  READY: ["CUSTOMER_NOTIFIED", "DELIVERED"],
-  CUSTOMER_NOTIFIED: ["DELIVERED"],
+  READY: ["CUSTOMER_NOTIFIED"],
+  CUSTOMER_NOTIFIED: [],
   DELIVERED: [],
   CANCELLED: [],
 };
 
 export async function transitionOpticalOrderAction(input: { orderId: string; status: OpticalOrderStatus; note: string }) {
   const user = await requirePermission("create_sales");
+  if (user.workspaceOnly) return { error: "Update order progress through the workflow step assigned to your employee profile." };
   const parsed = z.object({ orderId: z.uuid(), status: z.nativeEnum(OpticalOrderStatus), note: z.string().trim().max(300) }).safeParse(input);
   if (!parsed.success) return { error: "Select a valid order status." };
   const prisma = getPrisma();
@@ -1445,10 +3449,39 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
     orderNumber = await prisma.$transaction(async (tx) => {
       const order = await tx.opticalOrder.findFirst({
         where: { id: parsed.data.orderId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-        select: { id: true, number: true, customerId: true, branchId: true, status: true },
+        select: { id: true, number: true, customerId: true, branchId: true, status: true, total: true, paidAmount: true, saleId: true },
       });
       if (!order) throw new Error("Order not found in your branch scope.");
       if (!orderStatusTransitions[order.status].includes(parsed.data.status)) throw new Error(`Cannot move an order from ${order.status.replaceAll("_", " ")} to ${parsed.data.status.replaceAll("_", " ")}.`);
+      if (parsed.data.status === "DELIVERED" && !isOpticalOrderReadyForHandover(order.status, order.total, order.paidAmount)) {
+        if (order.status !== "CUSTOMER_NOTIFIED") throw new Error("Notify the customer and update the order before confirming handover.");
+        throw new Error("Record full payment before confirming customer handover.");
+      }
+      if (parsed.data.status === "DELIVERED") {
+        const handover = await tx.opticalCustodyEvent.findFirst({
+          where: { orderId: order.id, eventType: "CUSTOMER_HANDOVER", status: "CONFIRMED" },
+          select: { id: true },
+        });
+        if (!handover) throw new Error("Record and confirm the customer handover before marking the order delivered.");
+      }
+      const workflowStages = await tx.opticalOrderWorkflowStage.findMany({
+        where: { orderId: order.id },
+        select: { code: true, status: true },
+      });
+      if (workflowStages.length) {
+        const statusByCode = new Map(workflowStages.map(({ code, status }) => [code, status]));
+        const requiredStageStatus: Partial<Record<OpticalOrderStatus, { code: string; statuses: string[] }>> = {
+          IN_LABORATORY: { code: "ASSEMBLY", statuses: ["IN_PROGRESS", "COMPLETED"] },
+          QUALITY_CONTROL: { code: "ASSEMBLY", statuses: ["COMPLETED"] },
+          READY: { code: "FINAL_QUALITY_CONTROL", statuses: ["COMPLETED"] },
+          CUSTOMER_NOTIFIED: { code: "CUSTOMER_NOTIFICATION", statuses: ["COMPLETED"] },
+          DELIVERED: { code: "DELIVERED", statuses: ["COMPLETED"] },
+        };
+        const requiredStage = requiredStageStatus[parsed.data.status];
+        if (requiredStage && !requiredStage.statuses.includes(statusByCode.get(requiredStage.code) ?? "")) {
+          throw new Error(`Complete the ${requiredStage.code.replaceAll("_", " ").toLowerCase()} workflow stage before changing the order status.`);
+        }
+      }
       if (parsed.data.status === "IN_LABORATORY") {
         const outstandingLenses = await tx.lensProcurementRequirement.count({
           where: { opticalOrderId: order.id, status: { not: "RECEIVED" } },
@@ -1456,6 +3489,7 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
         if (outstandingLenses > 0) throw new Error("Receive and verify every custom lens before moving the order into the laboratory.");
       }
       if (parsed.data.status === "CANCELLED") {
+        if (parsed.data.note.length < 5) throw new Error("Provide a clear reason before cancelling the optical order.");
         const [consumedLens, consumedStock] = await Promise.all([
           tx.lensReservation.count({ where: { opticalOrderId: order.id, status: "CONSUMED" } }),
           tx.opticalOrderStockReservation.count({ where: { opticalOrderId: order.id, status: "CONSUMED" } }),
@@ -1465,6 +3499,13 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
           where: { opticalOrderId: order.id, OR: [{ purchaseOrderId: { not: null } }, { status: "RECEIVED" }] },
         });
         if (committedProcurement > 0) throw new Error("Supplier procurement is already committed. Resolve the supplier order before cancelling this optical order.");
+        await cancelUnpaidOpticalInvoice(tx, {
+          saleId: order.saleId,
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          actorId: user.id,
+          reason: parsed.data.note,
+        });
         await releaseOrderReservations(tx, order.id);
         await tx.lensProcurementRequirement.updateMany({
           where: { opticalOrderId: order.id, status: { in: ["OPEN", "APPROVED"] } },
@@ -1490,52 +3531,438 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
     if (error instanceof Error && (
       error.message.startsWith("Order not found") ||
       error.message.startsWith("Cannot move an order") ||
+      error.message.startsWith("Record full payment") ||
+      error.message.startsWith("Complete the") ||
       error.message.startsWith("Receive and verify every custom lens") ||
       error.message.startsWith("Order stock has already") ||
       error.message.startsWith("Supplier procurement is already committed") ||
-      error.message.startsWith("Stock reservations changed")
+      error.message.startsWith("Stock reservations changed") ||
+      error.message.startsWith("Provide a clear reason before cancelling") ||
+      error.message.startsWith("Reverse or refund every invoice payment") ||
+      error.message.startsWith("Optical invoice totals are inconsistent") ||
+      error.message.startsWith("An open fiscal period is required to cancel") ||
+      error.message.startsWith("Configure receivable, sales and tax accounts before cancelling") ||
+      error.message.startsWith("Customer receivable balance is inconsistent") ||
+      error.message.startsWith("Optical invoice changed concurrently") ||
+      error.message.startsWith("The optical order invoice was not found")
     )) return { error: error.message };
     throw error;
   }
   revalidatePath("/orders");
   revalidatePath("/customers");
   revalidatePath("/inventory");
+  revalidatePath("/invoices");
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
   return { success: `Order ${orderNumber} updated.` };
 }
 
-export async function recordOpticalOrderPaymentAction(input: { orderId: string; amount: string; method: string; reference: string }) {
+export async function recordOpticalOrderPaymentAction(input: { orderId: string; amount: string; method: string; reference: string; bankAccountId?: string }) {
   const user = await requirePermission("create_sales");
   const parsed = z.object({
     orderId: z.uuid(),
     amount: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
     reference: z.string().trim().max(100),
+    bankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
   }).safeParse(input);
   if (!parsed.success) return { error: "Enter valid payment details." };
   const amount = new Prisma.Decimal(parsed.data.amount);
   if (!amount.greaterThan(0)) return { error: "Payment must be greater than zero." };
   const prisma = getPrisma();
+  const order = await prisma.opticalOrder.findFirst({
+    where: {
+      id: parsed.data.orderId,
+      organizationId: user.organizationId,
+      branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+      status: { notIn: ["DELIVERED", "CANCELLED"] },
+    },
+    select: { id: true, saleId: true },
+  });
+  if (!order?.saleId) return { error: "An active optical order invoice is required before recording payments." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, order.id)) {
+    return { error: "This order is not assigned to your employee profile." };
+  }
+  const result = await recordInvoicePaymentAction({
+    saleId: order.saleId,
+    paymentDate: new Date().toISOString().slice(0, 10),
+    notes: `Payment for optical order ${order.id}`,
+    idempotencyKey: randomUUID(),
+    payments: [{
+      method: parsed.data.method,
+      amount: parsed.data.amount,
+      reference: parsed.data.reference,
+      bankAccountId: parsed.data.bankAccountId ?? "",
+    }],
+  });
+  revalidatePath("/orders");
+  return result;
+}
+
+export async function createLabWorkstationAction(input: { branchId: string; name: string; code: string }) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "Laboratory workstations can only be configured from the laboratory administration page." };
+  const parsed = z.object({
+    branchId: z.uuid(),
+    name: z.string().trim().min(2).max(80),
+    code: z.string().trim().min(2).max(30).toUpperCase(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Enter a workstation name and code." };
+  const prisma = getPrisma();
+  try {
+    await prisma.labWorkstation.create({
+      data: {
+        organizationId: user.organizationId,
+        branchId: parsed.data.branchId,
+        name: parsed.data.name,
+        code: parsed.data.code,
+      },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "This workstation code already exists at the branch." };
+    throw error;
+  }
+  revalidatePath("/laboratory");
+  revalidatePath("/orders");
+  return { success: "Laboratory workstation created." };
+}
+
+export async function startLabTimerAction(input: { labJobId: string; workstationId: string }) {
+  const user = await requirePermission("create_sales");
+  const parsed = z.object({ labJobId: z.uuid(), workstationId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { error: "Select a lab job and workstation." };
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const job = await tx.labJob.findFirst({
+        where: { id: parsed.data.labJobId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
+        select: { id: true, branchId: true, status: true, orderId: true },
+      });
+      if (!job?.branchId) throw new Error("Laboratory job is outside your branch access.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, job.orderId ?? "", { stageCodes: ["ASSEMBLY", "FINAL_QUALITY_CONTROL"] })) {
+        throw new Error("The laboratory step is not assigned to your employee profile.");
+      }
+      const employee = await tx.employee.findFirst({
+        where: { userId: user.id, branchId: job.branchId, status: "ACTIVE" },
+        select: { id: true },
+      });
+      if (!employee) throw new Error("Link this user to an active employee profile before starting a timer.");
+      const workstation = await tx.labWorkstation.findFirst({
+        where: { id: parsed.data.workstationId, organizationId: user.organizationId, branchId: job.branchId, isActive: true },
+        select: { id: true },
+      });
+      if (!workstation) throw new Error("Select an active workstation in this branch.");
+      const existing = await tx.labTimerEntry.findFirst({
+        where: { labJobId: job.id, status: "RUNNING" },
+        select: { id: true },
+      });
+      if (existing) throw new Error("This laboratory job already has a running timer.");
+      await tx.labTimerEntry.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: job.branchId,
+          labJobId: job.id,
+          workstationId: workstation.id,
+          employeeId: employee.id,
+          startedAt: new Date(),
+        },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (
+      error.message.startsWith("Laboratory job") ||
+      error.message.startsWith("Link this user") ||
+      error.message.startsWith("Select an active workstation") ||
+      error.message.startsWith("This laboratory job")
+    )) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/laboratory");
+  return { success: "Laboratory timer started." };
+}
+
+export async function stopLabTimerAction(input: { labJobId: string; notes: string }) {
+  const user = await requirePermission("create_sales");
+  const parsed = z.object({ labJobId: z.uuid(), notes: z.string().trim().max(500) }).safeParse(input);
+  if (!parsed.success) return { error: "Select a valid laboratory timer." };
+  const prisma = getPrisma();
+  try {
+    await prisma.$transaction(async (tx) => {
+      const timer = await tx.labTimerEntry.findFirst({
+        where: { labJobId: parsed.data.labJobId, status: "RUNNING", organizationId: user.organizationId },
+        include: { labJob: { select: { branchId: true, orderId: true } } },
+        orderBy: { startedAt: "desc" },
+      });
+      if (!timer) throw new Error("No running timer was found for this laboratory job.");
+      if (timer.branchId && !user.scopeAllBranches && !user.branchIds.includes(timer.branchId)) throw new Error("Timer is outside your branch access.");
+      if (user.workspaceOnly) {
+        const employee = await tx.employee.findFirst({
+          where: { userId: user.id, status: "ACTIVE", branchId: timer.branchId },
+          select: { id: true },
+        });
+        if (!employee || timer.employeeId !== employee.id) throw new Error("You can only stop a timer started from your employee profile.");
+        if (!await hasWorkspaceOrderAssignment(tx, user, timer.labJob.orderId ?? "", { stageCodes: ["ASSEMBLY", "FINAL_QUALITY_CONTROL"] })) {
+          throw new Error("The laboratory step is not assigned to your employee profile.");
+        }
+      }
+      const now = new Date();
+      const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - timer.startedAt.getTime()) / 1000));
+      await tx.labTimerEntry.update({
+        where: { id: timer.id },
+        data: { status: "STOPPED", stoppedAt: now, elapsedSeconds, notes: parsed.data.notes || null },
+      });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith("No running timer") || error.message.startsWith("Timer is outside") || error.message.startsWith("You can only stop") || error.message.startsWith("The laboratory step"))) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/laboratory");
+  return { success: "Laboratory timer stopped." };
+}
+
+export async function recordOpticalCustodyEventAction(input: {
+  orderId: string;
+  eventType: "BRANCH_RECEIVED" | "LAB_SENT" | "LAB_RECEIVED" | "CUSTOMER_HANDOVER";
+  handedToName: string;
+  receivedByName: string;
+  identityRef: string;
+  signatureRef: string;
+  receiverId: string;
+  note: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  const parsed = z.object({
+    orderId: z.uuid(),
+    eventType: z.enum(["BRANCH_RECEIVED", "LAB_SENT", "LAB_RECEIVED", "CUSTOMER_HANDOVER"]),
+    handedToName: z.string().trim().max(120),
+    receivedByName: z.string().trim().max(120),
+    identityRef: z.string().trim().max(100),
+    signatureRef: z.string().trim().max(500),
+    receiverId: z.union([z.uuid(), z.literal("")]),
+    note: z.string().trim().max(500),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the custody handover details." };
+  if (parsed.data.eventType === "CUSTOMER_HANDOVER" &&
+    (parsed.data.handedToName.length < 2 || parsed.data.receivedByName.length < 2 || parsed.data.identityRef.length < 2 || parsed.data.signatureRef.length < 2)) {
+    return { error: "For customer handover, record the person handing over, the recipient, identity reference, and signature reference." };
+  }
+  const prisma = getPrisma();
   try {
     await prisma.$transaction(async (tx) => {
       const order = await tx.opticalOrder.findFirst({
         where: { id: parsed.data.orderId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-        select: { id: true, number: true, customerId: true, branchId: true, total: true, paidAmount: true, status: true },
+        select: { id: true, number: true, customerId: true, branchId: true, status: true, total: true, paidAmount: true },
       });
-      if (!order || ["DELIVERED", "CANCELLED"].includes(order.status)) throw new Error("Order is unavailable for payment.");
-      if (amount.greaterThan(order.total.minus(order.paidAmount))) throw new Error("Payment exceeds the order's remaining balance.");
-      await tx.opticalOrderPayment.create({ data: { orderId: order.id, amount, method: parsed.data.method, reference: parsed.data.reference || null, actorId: user.id } });
-      await tx.opticalOrder.update({ where: { id: order.id }, data: { paidAmount: { increment: amount } } });
-      await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: order.customerId, branchId: order.branchId, actorId: user.id, type: "PAYMENT", title: `Payment recorded for ${order.number}`, description: `${amount.toFixed(2)} MAD by ${parsed.data.method}.` });
-      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_order.payment_recorded", entity: "OpticalOrder", entityId: order.id, branchId: order.branchId, metadata: { amount: amount.toFixed(2), method: parsed.data.method } } });
+      if (!order) throw new Error("Optical order is outside your branch access.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, order.id)) throw new Error("This order is not assigned to your employee profile.");
+      let deliveredStage: { id: string; branchId: string; status: string; dependsOnCodes: Prisma.JsonValue; startedAt: Date | null; assignedEmployeeId: string | null } | null = null;
+      if (parsed.data.eventType === "CUSTOMER_HANDOVER") {
+        if (!order.paidAmount.greaterThanOrEqualTo(order.total)) throw new Error("Full payment is required before customer handover.");
+        if (order.status !== "CUSTOMER_NOTIFIED") throw new Error("Notify the customer and update the order before customer handover.");
+        const existingHandover = await tx.opticalCustodyEvent.findFirst({
+          where: { orderId: order.id, eventType: "CUSTOMER_HANDOVER", status: "CONFIRMED" },
+          select: { id: true },
+        });
+        if (existingHandover) throw new Error("Customer handover has already been confirmed for this order.");
+
+        deliveredStage = await tx.opticalOrderWorkflowStage.findFirst({
+          where: { orderId: order.id, code: "DELIVERED" },
+          select: { id: true, branchId: true, status: true, dependsOnCodes: true, startedAt: true, assignedEmployeeId: true },
+        });
+        if (!deliveredStage) throw new Error("The delivery workflow stage is missing; restore the order workflow before handover.");
+        if (user.workspaceOnly) {
+          const employee = await tx.employee.findFirst({ where: { userId: user.id, status: "ACTIVE", branchId: order.branchId }, select: { id: true } });
+          if (!employee || deliveredStage.assignedEmployeeId !== employee.id) throw new Error("The delivery step is not assigned to your employee profile.");
+        }
+        if (!["READY", "IN_PROGRESS"].includes(deliveredStage.status)) {
+          throw new Error("The delivery workflow stage is not ready for handover.");
+        }
+        const dependencies = Array.isArray(deliveredStage.dependsOnCodes)
+          ? deliveredStage.dependsOnCodes.filter((code): code is string => typeof code === "string")
+          : [];
+        const completedCodes = new Set((await tx.opticalOrderWorkflowStage.findMany({
+          where: { orderId: order.id, status: { in: ["COMPLETED", "SKIPPED"] } },
+          select: { code: true },
+        })).map(({ code }) => code));
+        if (!isWorkflowStageUnlocked(dependencies, completedCodes)) throw new Error("Complete the required earlier stages before confirming customer handover.");
+        const openIssues = await tx.opticalOrderIssue.count({
+          where: {
+            orderId: order.id,
+            status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] },
+          },
+        });
+        if (openIssues) throw new Error("Resolve or formally verify delivery issues before customer handover.");
+      }
+      await tx.opticalCustodyEvent.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          orderId: order.id,
+          actorId: user.id,
+          receiverId: parsed.data.receiverId || null,
+          eventType: parsed.data.eventType,
+          status: "CONFIRMED",
+          handedToName: parsed.data.handedToName || null,
+          receivedByName: parsed.data.receivedByName || null,
+          identityRef: parsed.data.identityRef || null,
+          signatureRef: parsed.data.signatureRef || null,
+          note: parsed.data.note || null,
+        },
+      });
+      if (parsed.data.eventType === "CUSTOMER_HANDOVER") {
+        const deliveredAt = new Date();
+        const updatedOrder = await tx.opticalOrder.updateMany({
+          where: { id: order.id, status: "CUSTOMER_NOTIFIED", paidAmount: { gte: order.total } },
+          data: { status: "DELIVERED", deliveredAt },
+        });
+        if (updatedOrder.count !== 1) throw new Error("Order payment or status changed before handover. Refresh and retry.");
+        await tx.opticalOrderEvent.create({
+          data: { orderId: order.id, actorId: user.id, status: "DELIVERED", description: parsed.data.note || `Customer handover recorded for ${parsed.data.receivedByName}.` },
+        });
+        await writeCustomerEvent(tx, {
+          organizationId: user.organizationId,
+          customerId: order.customerId,
+          branchId: order.branchId,
+          actorId: user.id,
+          type: "ORDER",
+          title: `Order ${order.number} delivered`,
+          description: parsed.data.note || `Received by ${parsed.data.receivedByName}.`,
+        });
+        if (deliveredStage) {
+          const completedAt = new Date();
+          const updatedStage = await tx.opticalOrderWorkflowStage.updateMany({
+            where: { id: deliveredStage.id, status: { in: ["READY", "IN_PROGRESS"] } },
+            data: { status: "COMPLETED", startedAt: deliveredStage.startedAt ?? completedAt, completedAt },
+          });
+          if (updatedStage.count !== 1) throw new Error("The delivery workflow stage changed before handover could be recorded.");
+          await tx.opticalOrderWorkflowEvent.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: deliveredStage.branchId,
+              orderId: order.id,
+              stageId: deliveredStage.id,
+              actorId: user.id,
+              actorNameSnapshot: user.fullName,
+              roleSnapshot: user.roles.join(", "),
+              action: "STAGE_COMPLETED",
+              previousStatus: deliveredStage.status,
+              newStatus: "COMPLETED",
+              notes: parsed.data.note || `Customer handover confirmed for ${parsed.data.receivedByName}.`,
+            },
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "optical_order.customer_handover",
+            entity: "OpticalOrder",
+            entityId: order.id,
+            branchId: order.branchId,
+            metadata: { receivedByName: parsed.data.receivedByName, identityRef: parsed.data.identityRef },
+          },
+        });
+      }
     }, { isolationLevel: "Serializable" });
   } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Order balance changed concurrently. Refresh and retry." };
-    if (error instanceof Error && (error.message.startsWith("Order is unavailable") || error.message.startsWith("Payment exceeds"))) return { error: error.message };
+    if (error instanceof Error && (
+      error.message.startsWith("Optical order is outside") ||
+      error.message.startsWith("Full payment") ||
+      error.message.startsWith("Notify the customer") ||
+      error.message.startsWith("Customer handover has already") ||
+      error.message.startsWith("The delivery workflow stage") ||
+      error.message.startsWith("Complete the required earlier") ||
+      error.message.startsWith("Resolve or formally verify delivery") ||
+      error.message.startsWith("Order payment or status changed") ||
+      error.message.startsWith("The delivery workflow stage changed")
+    )) return { error: error.message };
     throw error;
   }
   revalidatePath("/orders");
-  revalidatePath("/customers");
-  return { success: `Payment of ${amount.toFixed(2)} MAD recorded.` };
+  revalidatePath("/laboratory");
+  return { success: "Custody event recorded." };
+}
+
+export async function createOpticalTaskAction(input: {
+  branchId: string;
+  assigneeId: string;
+  orderId: string;
+  labJobId: string;
+  title: string;
+  description: string;
+  type: string;
+  priority: "LOW" | "NORMAL" | "HIGH" | "URGENT";
+  dueAt: string;
+}) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "General optical tasks are assigned by managers; My Workspace only exposes your assigned workflow steps." };
+  const parsed = z.object({
+    branchId: z.uuid(),
+    assigneeId: z.union([z.uuid(), z.literal("")]),
+    orderId: z.union([z.uuid(), z.literal("")]),
+    labJobId: z.union([z.uuid(), z.literal("")]),
+    title: z.string().trim().min(2).max(120),
+    description: z.string().trim().max(1000),
+    type: z.string().trim().min(2).max(50),
+    priority: z.enum(["LOW", "NORMAL", "HIGH", "URGENT"]),
+    dueAt: z.union([z.iso.datetime(), z.literal("")]),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Review the task details." };
+  const prisma = getPrisma();
+  await prisma.$transaction(async (tx) => {
+    if (parsed.data.assigneeId) {
+      const assignee = await tx.employee.findFirst({
+        where: { id: parsed.data.assigneeId, branchId: parsed.data.branchId, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+        select: { id: true },
+      });
+      if (!assignee) throw new Error("Select an active employee at this branch.");
+    }
+    await tx.opticalTask.create({
+      data: {
+        organizationId: user.organizationId,
+        branchId: parsed.data.branchId,
+        assigneeId: parsed.data.assigneeId || null,
+        creatorId: user.id,
+        orderId: parsed.data.orderId || null,
+        labJobId: parsed.data.labJobId || null,
+        title: parsed.data.title,
+        description: parsed.data.description || null,
+        type: parsed.data.type,
+        priority: parsed.data.priority,
+        dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
+      },
+    });
+  }, { isolationLevel: "Serializable" });
+  revalidatePath("/laboratory");
+  revalidatePath("/orders");
+  revalidatePath("/hr");
+  return { success: "Optical task created." };
+}
+
+export async function completeOpticalTaskAction(taskId: string) {
+  const user = await requirePermission("manage_optical_workflow");
+  if (user.workspaceOnly) return { error: "General optical tasks are managed from the task administration page." };
+  const parsed = z.uuid().safeParse(taskId);
+  if (!parsed.success) return { error: "Select a valid task." };
+  const prisma = getPrisma();
+  const task = await prisma.opticalTask.findFirst({
+    where: {
+      id: parsed.data,
+      organizationId: user.organizationId,
+      branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+      status: { notIn: ["COMPLETED", "CANCELLED"] },
+    },
+    select: { id: true },
+  });
+  if (!task) return { error: "Task not found in your branch scope or already closed." };
+  await prisma.opticalTask.update({
+    where: { id: task.id },
+    data: { status: "COMPLETED", completedAt: new Date() },
+  });
+  revalidatePath("/laboratory");
+  revalidatePath("/orders");
+  revalidatePath("/hr");
+  return { success: "Task completed." };
 }
 
 export async function createLabJobAction(input: { orderId: string; cost: string; dueDate: string; lensSpecifications: string }) {
@@ -1557,7 +3984,17 @@ export async function createLabJobAction(input: { orderId: string; cost: string;
         include: { labJobs: { select: { id: true } } },
       });
       if (!order) throw new Error("Order not found in your branch scope.");
+      if (!await hasWorkspaceOrderAssignment(tx, user, order.id, { stageCodes: ["ASSEMBLY"] })) {
+        throw new Error("The assembly step is not assigned to your employee profile.");
+      }
       if (order.labJobs.length) throw new Error("This order already has a laboratory job.");
+      const assemblyStage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: order.id, code: "ASSEMBLY" },
+        select: { id: true, status: true },
+      });
+      if (assemblyStage && !["READY", "IN_PROGRESS"].includes(assemblyStage.status)) {
+        throw new Error("Complete the required documents and component stages before sending the order to the laboratory.");
+      }
       const created = await tx.labJob.create({
         data: {
           organizationId: user.organizationId,
@@ -1575,6 +4012,30 @@ export async function createLabJobAction(input: { orderId: string; cost: string;
       });
       await tx.opticalOrder.update({ where: { id: order.id }, data: { status: "IN_LABORATORY" } });
       await tx.opticalOrderEvent.create({ data: { orderId: order.id, actorId: user.id, status: "IN_LABORATORY", description: `Laboratory job ${number} created.` } });
+      if (assemblyStage?.status === "READY") {
+        const changed = await tx.opticalOrderWorkflowStage.updateMany({
+          where: { id: assemblyStage.id, status: "READY" },
+          data: { status: "IN_PROGRESS", startedAt: new Date() },
+        });
+        if (changed.count !== 1) throw new Error("The assembly stage changed concurrently. Refresh and retry.");
+        const actorEmployee = await tx.employee.findFirst({ where: { userId: user.id, branchId: order.branchId, status: "ACTIVE" }, select: { id: true } });
+        await tx.opticalOrderWorkflowEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: order.branchId,
+            orderId: order.id,
+            stageId: assemblyStage.id,
+            actorId: user.id,
+            actorEmployeeId: actorEmployee?.id ?? null,
+            actorNameSnapshot: user.fullName,
+            roleSnapshot: user.roles.join(", "),
+            action: "STAGE_STARTED",
+            previousStatus: "READY",
+            newStatus: "IN_PROGRESS",
+            notes: `Laboratory job ${number} created.`,
+          },
+        });
+      }
       await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: order.customerId, branchId: order.branchId, actorId: user.id, type: "LAB", title: `Laboratory job ${number} created` });
       await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "lab_job.created", entity: "LabJob", entityId: created.id, branchId: order.branchId } });
       return created;
@@ -1585,7 +4046,12 @@ export async function createLabJobAction(input: { orderId: string; cost: string;
     return { success: `Laboratory job ${job.number} created.` };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2002" || error.code === "P2034")) return { error: "This order already has a laboratory job. Refresh the page." };
-    if (error instanceof Error && (error.message.startsWith("Order not found") || error.message.startsWith("This order already"))) return { error: error.message };
+    if (error instanceof Error && (
+      error.message.startsWith("Order not found") ||
+      error.message.startsWith("This order already") ||
+      error.message.startsWith("Complete the required documents") ||
+      error.message.startsWith("The assembly stage changed")
+    )) return { error: error.message };
     throw error;
   }
 }
@@ -1635,6 +4101,9 @@ export async function updateLabJobAction(input: {
     select: { id: true, number: true, status: true, customerId: true, branchId: true, orderId: true },
   });
   if (!job) return { error: "Laboratory job not found in your branch scope." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, job.orderId ?? "", { stageCodes: ["ASSEMBLY", "FINAL_QUALITY_CONTROL"] })) {
+    return { error: "The laboratory step is not assigned to your employee profile." };
+  }
   if (!labTransitions[job.status]?.includes(parsed.data.status)) return { error: `Cannot move a laboratory job from ${job.status} to ${parsed.data.status}.` };
   try {
     await prisma.$transaction(async (tx) => {
@@ -1666,8 +4135,9 @@ export async function updateLabJobAction(input: {
       if (parsed.data.status === "CANCELLED" && current.orderId) {
         const order = await tx.opticalOrder.findUnique({
           where: { id: current.orderId },
-          select: { id: true, number: true, customerId: true, branchId: true, status: true },
+          select: { id: true, number: true, customerId: true, branchId: true, status: true, saleId: true },
         });
+        if (parsed.data.note.length < 5) throw new Error("Provide a clear reason before cancelling the laboratory job.");
         if (!order || !orderStatusTransitions[order.status].includes(OpticalOrderStatus.CANCELLED)) throw new Error("The linked optical order cannot be cancelled from its current status.");
         const [consumedLens, consumedStock] = await Promise.all([
           tx.lensReservation.count({ where: { opticalOrderId: order.id, status: "CONSUMED" } }),
@@ -1678,6 +4148,13 @@ export async function updateLabJobAction(input: {
           where: { opticalOrderId: order.id, OR: [{ purchaseOrderId: { not: null } }, { status: "RECEIVED" }] },
         });
         if (committedProcurement > 0) throw new Error("Supplier procurement is already committed. Resolve the supplier order before cancelling this optical order.");
+        await cancelUnpaidOpticalInvoice(tx, {
+          saleId: order.saleId,
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          actorId: user.id,
+          reason: parsed.data.note,
+        });
         await releaseOrderReservations(tx, order.id);
         await tx.lensProcurementRequirement.updateMany({
           where: { opticalOrderId: order.id, status: { in: ["OPEN", "APPROVED"] } },
@@ -1697,7 +4174,15 @@ export async function updateLabJobAction(input: {
       });
       await tx.labJobEvent.create({ data: { jobId: current.id, actorId: user.id, status: parsed.data.status, note: parsed.data.note || null } });
       if (current.orderId && ["QUALITY_CONTROL", "READY"].includes(parsed.data.status)) {
-        const orderStatus = parsed.data.status === "READY" ? OpticalOrderStatus.READY : OpticalOrderStatus.QUALITY_CONTROL;
+        const finalQualityStage = parsed.data.status === "READY"
+          ? await tx.opticalOrderWorkflowStage.findFirst({
+              where: { orderId: current.orderId, code: "FINAL_QUALITY_CONTROL" },
+              select: { status: true },
+            })
+          : null;
+        const orderStatus = parsed.data.status === "READY" && (!finalQualityStage || finalQualityStage.status === "COMPLETED")
+          ? OpticalOrderStatus.READY
+          : OpticalOrderStatus.QUALITY_CONTROL;
         await tx.opticalOrder.update({ where: { id: current.orderId }, data: { status: orderStatus } });
         await tx.opticalOrderEvent.create({ data: { orderId: current.orderId, actorId: user.id, status: orderStatus, description: `Laboratory job ${current.number}: ${parsed.data.note || parsed.data.status}.` } });
       }
@@ -1714,6 +4199,8 @@ export async function updateLabJobAction(input: {
       error.message.startsWith("Tracked lot quantities") ||
       error.message.startsWith("Batch stock changed") ||
       error.message.startsWith("Stock changed") ||
+      error.message.startsWith("An open fiscal period is required to post optical order inventory cost") ||
+      error.message.startsWith("Configure the inventory and cost-of-goods accounts") ||
       error.message.startsWith("The optical order linked") ||
       error.message.startsWith("The linked optical order") ||
       error.message.startsWith("Record every laboratory quality check") ||
@@ -1721,6 +4208,14 @@ export async function updateLabJobAction(input: {
       error.message.startsWith("Order stock has already") ||
       error.message.startsWith("Receive and verify every custom lens") ||
       error.message.startsWith("Supplier procurement is already committed") ||
+      error.message.startsWith("Provide a clear reason before cancelling the laboratory job") ||
+      error.message.startsWith("Reverse or refund every invoice payment") ||
+      error.message.startsWith("Optical invoice totals are inconsistent") ||
+      error.message.startsWith("An open fiscal period is required to cancel") ||
+      error.message.startsWith("Configure receivable, sales and tax accounts before cancelling") ||
+      error.message.startsWith("Customer receivable balance is inconsistent") ||
+      error.message.startsWith("Optical invoice changed concurrently") ||
+      error.message.startsWith("The optical order invoice was not found") ||
       error.message.startsWith("Stock reservations changed")
     )) return { error: error.message };
     throw error;
@@ -1728,6 +4223,9 @@ export async function updateLabJobAction(input: {
   revalidatePath("/laboratory");
   revalidatePath("/orders");
   revalidatePath("/customers");
+  revalidatePath("/invoices");
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
   return { success: `Laboratory job ${job.number} updated.` };
 }
 
@@ -1910,7 +4408,7 @@ export async function requestCustomerReturnAction(input: {
     const result = await prisma.$transaction(async (tx) => {
       const sale = await tx.sale.findFirst({
         where: { id: parsed.data.saleId, organizationId: user.organizationId, status: { notIn: ["VOID"] }, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-        include: { items: { select: { id: true, quantity: true, unitPrice: true, taxAmount: true, discountAmount: true, product: { select: { sku: true } }, variant: { select: { sku: true } } } } },
+        include: { items: { select: { id: true, productId: true, quantity: true, unitPrice: true, taxAmount: true, discountAmount: true, descriptionSnapshot: true, skuSnapshot: true, product: { select: { sku: true } }, variant: { select: { sku: true } } } } },
       });
       if (!sale?.customerId) return { error: "Choose a customer sale in your branch scope." };
       const previousReturns = await tx.customerReturn.findMany({
@@ -1924,7 +4422,10 @@ export async function requestCustomerReturnAction(input: {
         const item = sale.items.find((candidate) => candidate.id === requested.saleItemId);
         if (!item) return { error: "Every return item must belong to the selected sale." };
         const available = item.quantity - (returnedByItem.get(item.id) ?? 0);
-        if (requested.quantity > available) return { error: `Return quantity exceeds the ${available} remaining units of ${item.variant?.sku ?? item.product.sku}.` };
+        if (requested.quantity > available) {
+          const itemLabel = item.variant?.sku ?? item.product?.sku ?? item.skuSnapshot ?? item.descriptionSnapshot ?? "custom service";
+          return { error: `Return quantity exceeds the ${available} remaining units of ${itemLabel}.` };
+        }
         const perUnitTax = item.taxAmount.div(item.quantity);
         const perUnitDiscount = item.discountAmount.div(item.quantity);
         maxRefund = maxRefund.plus(item.unitPrice.minus(perUnitDiscount).mul(requested.quantity)).plus(perUnitTax.mul(requested.quantity));
@@ -1980,12 +4481,15 @@ export async function transitionCustomerReturnAction(input: { returnId: string; 
         where: { id: parsed.data.returnId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
         include: {
           sale: { select: { id: true, number: true, subtotal: true, tax: true, total: true, paidAmount: true, balanceAmount: true, currencyCode: true } },
-          items: { include: { saleItem: { select: { id: true, productId: true, variantId: true, quantity: true, unitPrice: true, taxAmount: true, discountAmount: true, costSnapshot: true, product: { select: { sku: true } }, variant: { select: { sku: true } } } } } },
+          items: { include: { saleItem: { select: { id: true, productId: true, variantId: true, quantity: true, unitPrice: true, taxAmount: true, discountAmount: true, costSnapshot: true, descriptionSnapshot: true, skuSnapshot: true, product: { select: { sku: true } }, variant: { select: { sku: true } } } } } },
         },
       });
       if (!current) throw new Error("Return request not found in your branch scope.");
       if (!returnTransitions[current.status].includes(parsed.data.status)) throw new Error(`Cannot move a return from ${current.status} to ${parsed.data.status}.`);
       if (parsed.data.status === "COMPLETED" && parsed.data.restockItemIds.some((id) => !current.items.some((item) => item.id === id))) throw new Error("Restock selections must belong to this return.");
+      if (parsed.data.status === "COMPLETED" && parsed.data.restockItemIds.some((id) => current.items.find((item) => item.id === id)?.saleItem.productId === null)) {
+        throw new Error("Custom service lines cannot be restocked.");
+      }
       if (parsed.data.status === "COMPLETED") {
         const payments = await tx.salePayment.aggregate({ where: { saleId: current.saleId }, _sum: { amount: true } });
         const netPaid = payments._sum.amount ?? new Prisma.Decimal(0);
@@ -2007,6 +4511,7 @@ export async function transitionCustomerReturnAction(input: { returnId: string; 
           const restock = parsed.data.restockItemIds.includes(item.id);
           await tx.customerReturnItem.update({ where: { id: item.id }, data: { restock, itemCondition: restock ? "SELLABLE" : "NOT_RESTOCKED" } });
           if (!restock) continue;
+          if (!item.saleItem.productId) throw new Error("Custom service lines cannot be restocked.");
           const warehouse = await tx.warehouse.findFirst({ where: { branchId: current.branchId, status: "ACTIVE" }, orderBy: { code: "asc" }, select: { id: true } });
           if (!warehouse) throw new Error("Create an active warehouse before restocking returned items.");
           let balance = await tx.inventoryBalance.findFirst({
@@ -2259,6 +4764,7 @@ export async function transitionCustomerReturnAction(input: { returnId: string; 
       error.message.startsWith("Return request") ||
       error.message.startsWith("Cannot move") ||
       error.message.startsWith("Restock selections") ||
+      error.message.startsWith("Custom service lines") ||
       error.message.startsWith("Refund exceeds") ||
       error.message.startsWith("Create an active warehouse") ||
       error.message.startsWith("Inventory changed") ||
@@ -2324,6 +4830,100 @@ export async function createInsuranceClaimRequestAction(input: {
   return { success: `Insurance paperwork request ${request.number} recorded.` };
 }
 
+export async function createOpticalOrderInsuranceRequestAction(input: {
+  orderId: string;
+  insurerName: string;
+  policyNumber: string;
+  memberNumber: string;
+  notes: string;
+}) {
+  const user = await requirePermission("create_insurance_requests");
+  const parsed = z.object({
+    orderId: z.uuid(),
+    insurerName: z.string().trim().min(2).max(160),
+    policyNumber: z.string().trim().max(100),
+    memberNumber: z.string().trim().max(100),
+    notes: z.string().trim().max(500),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the insurance request." };
+  const prisma = getPrisma();
+  const order = await prisma.opticalOrder.findFirst({
+    where: {
+      id: parsed.data.orderId,
+      organizationId: user.organizationId,
+      status: { notIn: ["CANCELLED", "DELIVERED"] },
+      branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+    },
+    select: { id: true, number: true, branchId: true, customerId: true },
+  });
+  if (!order) return { error: "Optical order not found in your branch scope or is already closed." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageCodes: ["INSURANCE_PROCESSING"] })) {
+    return { error: "The insurance-processing step is not assigned to your employee profile." };
+  }
+  const number = `INS-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+  try {
+    const request = await prisma.$transaction(async (tx) => {
+      const stage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: order.id, code: "INSURANCE_PROCESSING", status: { notIn: ["COMPLETED", "SKIPPED"] } },
+        select: { id: true },
+      });
+      if (!stage) throw new Error("The insurance workflow stage is not open for a new request.");
+      const existing = await tx.insuranceClaimRequest.findUnique({ where: { opticalOrderId: order.id }, select: { id: true } });
+      if (existing) throw new Error("An insurance request is already linked to this order. Update its existing request instead.");
+      const created = await tx.insuranceClaimRequest.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: order.branchId,
+          customerId: order.customerId,
+          opticalOrderId: order.id,
+          createdById: user.id,
+          number,
+          insurerName: parsed.data.insurerName,
+          policyNumber: parsed.data.policyNumber || null,
+          memberNumber: parsed.data.memberNumber || null,
+          notes: parsed.data.notes || null,
+        },
+      });
+      await writeCustomerEvent(tx, {
+        organizationId: user.organizationId,
+        customerId: order.customerId,
+        branchId: order.branchId,
+        actorId: user.id,
+        type: "INSURANCE",
+        title: `Insurance request ${number} linked to optical order ${order.number}`,
+        description: parsed.data.insurerName,
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "insurance_claim.optical_order_requested",
+          entity: "InsuranceClaimRequest",
+          entityId: created.id,
+          branchId: order.branchId,
+          metadata: { opticalOrderId: order.id, number },
+        },
+      });
+      return created;
+    }, { isolationLevel: "Serializable" });
+    revalidatePath("/orders");
+    revalidatePath("/insurance");
+    revalidatePath("/customers");
+    return { success: `Insurance request ${request.number} linked to order ${order.number}.` };
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return { error: "An insurance request was linked to this order concurrently. Refresh and use the existing request." };
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
+      return { error: "Insurance request details changed concurrently. Refresh and retry." };
+    }
+    if (error instanceof Error && (error.message.startsWith("The insurance workflow stage") || error.message.startsWith("An insurance request is already linked"))) {
+      return { error: error.message };
+    }
+    throw error;
+  }
+}
+
 export async function updateInsuranceClaimRequestAction(input: { requestId: string; status: InsuranceRequestStatus; claimReference: string; notes: string }) {
   const user = await requirePermission("manage_insurance_requests");
   const parsed = z.object({
@@ -2336,9 +4936,12 @@ export async function updateInsuranceClaimRequestAction(input: { requestId: stri
   const prisma = getPrisma();
   const request = await prisma.insuranceClaimRequest.findFirst({
     where: { id: parsed.data.requestId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-    select: { id: true, number: true, status: true, customerId: true, branchId: true },
+    select: { id: true, number: true, status: true, customerId: true, branchId: true, opticalOrderId: true },
   });
   if (!request) return { error: "Insurance request not found in your branch scope." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId ?? "", { stageCodes: ["INSURANCE_PROCESSING"] })) {
+    return { error: "The insurance-processing step is not assigned to your employee profile." };
+  }
   if (!canUpdateInsuranceRequestStatus(request.status, parsed.data.status)) return { error: `Cannot move an insurance request from ${request.status.toLowerCase()} to ${parsed.data.status.toLowerCase().replaceAll("_", " ")}.` };
   await prisma.$transaction(async (tx) => {
     await tx.insuranceClaimRequest.update({

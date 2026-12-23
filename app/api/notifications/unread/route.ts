@@ -1,0 +1,33 @@
+import { getCurrentUser } from "@/lib/auth";
+import { getPrisma } from "@/lib/prisma";
+
+function canViewNotifications(user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>) {
+  return user.roles.includes("Super Administrator") ||
+    ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]
+      .some((permission) => user.permissions.has(permission));
+}
+
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) return Response.json({ error: "Authentication required." }, { status: 401 });
+  if (!canViewNotifications(user)) return Response.json({ error: "You do not have permission to view notifications." }, { status: 403 });
+
+  const where = {
+    organizationId: user.organizationId,
+    userId: user.id,
+    readAt: null,
+    ...(user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }),
+  };
+  const [unreadCount, latest] = await Promise.all([
+    getPrisma().userNotification.count({ where }),
+    getPrisma().userNotification.findFirst({
+      where,
+      select: { id: true, title: true, message: true, href: true, createdAt: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    }),
+  ]);
+  return Response.json({
+    unreadCount,
+    latest: latest ? { ...latest, createdAt: latest.createdAt.toISOString() } : null,
+  }, { headers: { "Cache-Control": "private, no-store" } });
+}
