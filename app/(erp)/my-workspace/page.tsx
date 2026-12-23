@@ -38,12 +38,29 @@ export default async function MyWorkspacePage() {
   const hasGlobalBranchScope = user.scopeAllBranches && !user.workspaceOnly;
   const accessibleBranches = hasGlobalBranchScope ? {} : { id: { in: scopedBranchIds } };
   const branchesWhere = { organizationId: user.organizationId, status: "ACTIVE" as const, ...accessibleBranches };
-  const [branches, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, assignedStages] = await Promise.all([
-    canCreateOrders ? prisma.branch.findMany({
+  const employeeRoleIds = (await prisma.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } })).map(({ roleId }) => roleId);
+  const departmentTargets: Prisma.OpticalOrderWorkflowStageWhereInput[] = [
+    { assignedDepartmentId: null, assignedDepartment: null },
+    ...(employee.departmentId ? [{ assignedDepartmentId: employee.departmentId }] : []),
+    ...(employee.department ? [{ assignedDepartmentId: null, assignedDepartment: employee.department.name }] : []),
+  ];
+  const roleTargets: Prisma.OpticalOrderWorkflowStageWhereInput[] = [
+    { assignedRoleId: null },
+    ...(employeeRoleIds.length ? [{ assignedRoleId: { in: employeeRoleIds } }] : []),
+  ];
+  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, assignedStages, incomingTransferRows] = await Promise.all([
+    canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
       select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } },
       orderBy: { name: "asc" },
     }) : Promise.resolve([]),
+    canManageWorkflow
+      ? prisma.branch.findMany({
+          where: { organizationId: user.organizationId, status: "ACTIVE" },
+          select: { id: true, name: true },
+          orderBy: { name: "asc" },
+        })
+      : Promise.resolve([]),
     canCreateOrders ? prisma.customer.findMany({
       where: {
         organizationId: user.organizationId,
@@ -92,7 +109,7 @@ export default async function MyWorkspacePage() {
       select: {
         id: true, branchId: true, branch: { select: { name: true } }, name: true, description: true, revision: true,
         isActive: true, isDefault: true, requiresFrame: true, requiresInsurance: true, requiresLens: true,
-        requiresAccessories: true, defaultDueDays: true, escalationAfterDays: true, defaultDepartment: true,
+        requiresAccessories: true, defaultDueDays: true, escalationAfterDays: true, defaultDepartment: true, stagePolicies: true,
       },
       orderBy: { branchId: "desc" },
     }) : Promise.resolve([]),
@@ -121,8 +138,14 @@ export default async function MyWorkspacePage() {
       where: {
         organizationId: user.organizationId,
         branchId: employee.branchId,
-        assignedEmployeeId: employee.id,
-        status: { notIn: ["COMPLETED", "SKIPPED"] },
+        OR: [
+          { assignedEmployeeId: employee.id, status: { notIn: ["COMPLETED", "SKIPPED"] } },
+          {
+            assignedEmployeeId: null,
+            status: "READY",
+            AND: [{ OR: departmentTargets }, { OR: roleTargets }],
+          },
+        ],
         order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
       },
       include: {
@@ -143,6 +166,19 @@ export default async function MyWorkspacePage() {
             },
             labJobs: { include: { events: { orderBy: { createdAt: "desc" }, take: 15 } }, take: 1 },
             stockReservations: { select: { productId: true, variantId: true, status: true } },
+            branchTransfers: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              include: {
+                sourceBranch: { select: { name: true } },
+                destinationBranch: { select: { name: true } },
+                receiptDocuments: {
+                  where: { category: { in: ["TRANSFER_RECEIPT_PHOTO", "TRANSFER_RETURN_RECEIPT_PHOTO"] } },
+                  select: { id: true, category: true, originalName: true, mediaType: true, byteSize: true },
+                  orderBy: { uploadedAt: "desc" },
+                },
+              },
+            },
             workflowStages: {
               select: {
                 id: true, code: true, label: true, status: true, required: true, dueAt: true, startedAt: true, sequence: true, assignedEmployeeId: true,
@@ -167,6 +203,27 @@ export default async function MyWorkspacePage() {
       },
       orderBy: [{ dueAt: "asc" }, { sequence: "asc" }],
       take: 500,
+    }) : Promise.resolve([]),
+    canViewWorkflow ? prisma.opticalOrderBranchTransfer.findMany({
+      where: {
+        organizationId: user.organizationId,
+        OR: [
+          { destinationBranchId: employee.branchId, status: { in: ["DISPATCHED", "RETURN_REQUIRED"] } },
+          { sourceBranchId: employee.branchId, status: "RETURN_DISPATCHED" },
+        ],
+      },
+      include: {
+        order: { select: { id: true, number: true } },
+        sourceBranch: { select: { name: true } },
+        destinationBranch: { select: { name: true } },
+        receiptDocuments: {
+          where: { category: { in: ["TRANSFER_RECEIPT_PHOTO", "TRANSFER_RETURN_RECEIPT_PHOTO"] } },
+          select: { id: true, category: true, originalName: true, mediaType: true, byteSize: true },
+          orderBy: { uploadedAt: "desc" },
+        },
+      },
+      orderBy: { dispatchedAt: "asc" },
+      take: 100,
     }) : Promise.resolve([]),
   ]);
   const taskOrderIds = [...new Set(assignedStages.map(({ orderId }) => orderId))];
@@ -262,6 +319,7 @@ export default async function MyWorkspacePage() {
     defaultDueDays: template.defaultDueDays,
     escalationAfterDays: template.escalationAfterDays,
     defaultDepartment: template.defaultDepartment,
+    stagePolicies: template.stagePolicies as Record<string, import("@/lib/optical-workflow").OpticalWorkflowStagePolicy>,
   }));
   const tasks = assignedStages.map((stage) => ({
     id: stage.id,
@@ -273,6 +331,8 @@ export default async function MyWorkspacePage() {
     dueAt: stage.dueAt?.toISOString() ?? null,
     required: stage.required,
     assignedDepartment: stage.assignedDepartment,
+    assignedToCurrentEmployee: stage.assignedEmployeeId === employee.id,
+    isClaimable: stage.assignedEmployeeId === null && stage.status === "READY",
     dependsOnCodes: Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [],
     order: {
       id: stage.order.id,
@@ -284,6 +344,28 @@ export default async function MyWorkspacePage() {
       customer: stage.order.customer.fullName,
       branch: stage.order.branch.name,
       branchId: stage.order.branch.id,
+      branchTransfer: stage.order.branchTransfers[0] ? {
+        id: stage.order.branchTransfers[0].id,
+        status: stage.order.branchTransfers[0].status,
+        sourceBranchId: stage.order.branchTransfers[0].sourceBranchId,
+        sourceBranchName: stage.order.branchTransfers[0].sourceBranch.name,
+        destinationBranchId: stage.order.branchTransfers[0].destinationBranchId,
+        destinationBranchName: stage.order.branchTransfers[0].destinationBranch.name,
+        requestNote: stage.order.branchTransfers[0].requestNote,
+        dispatchReference: stage.order.branchTransfers[0].dispatchReference,
+        dispatchNote: stage.order.branchTransfers[0].dispatchNote,
+        receiptNote: stage.order.branchTransfers[0].receiptNote,
+        receivedByName: stage.order.branchTransfers[0].receivedByName,
+        receiverIdentityRef: stage.order.branchTransfers[0].receiverIdentityRef,
+        receiverSignatureRef: stage.order.branchTransfers[0].receiverSignatureRef,
+        returnDispatchReference: stage.order.branchTransfers[0].returnDispatchReference,
+        returnHandedToName: stage.order.branchTransfers[0].returnHandedToName,
+        returnReceivedByName: stage.order.branchTransfers[0].returnReceivedByName,
+        returnIdentityRef: stage.order.branchTransfers[0].returnIdentityRef,
+        returnSignatureRef: stage.order.branchTransfers[0].returnSignatureRef,
+        returnNote: stage.order.branchTransfers[0].returnNote,
+        receiptDocuments: stage.order.branchTransfers[0].receiptDocuments,
+      } : null,
       issues: stage.order.operationalIssues,
       workflowStages: stage.order.workflowStages.map((workflowStage) => ({
         id: workflowStage.id,
@@ -366,6 +448,32 @@ export default async function MyWorkspacePage() {
         .map(({ id, label }) => ({ id, label })),
     },
   }));
+  const incomingTransfers = incomingTransferRows.map((transfer) => ({
+    orderId: transfer.order.id,
+    orderNumber: transfer.order.number,
+    transfer: {
+      id: transfer.id,
+      status: transfer.status,
+      sourceBranchId: transfer.sourceBranchId,
+      sourceBranchName: transfer.sourceBranch.name,
+      destinationBranchId: transfer.destinationBranchId,
+      destinationBranchName: transfer.destinationBranch.name,
+      requestNote: transfer.requestNote,
+      dispatchReference: transfer.dispatchReference,
+      dispatchNote: transfer.dispatchNote,
+      receiptNote: transfer.receiptNote,
+      receivedByName: transfer.receivedByName,
+      receiverIdentityRef: transfer.receiverIdentityRef,
+      receiverSignatureRef: transfer.receiverSignatureRef,
+      returnDispatchReference: transfer.returnDispatchReference,
+      returnHandedToName: transfer.returnHandedToName,
+      returnReceivedByName: transfer.returnReceivedByName,
+      returnIdentityRef: transfer.returnIdentityRef,
+      returnSignatureRef: transfer.returnSignatureRef,
+      returnNote: transfer.returnNote,
+      receiptDocuments: transfer.receiptDocuments,
+    },
+  }));
 
   return <MyWorkspace
     employeeId={employee.id}
@@ -374,6 +482,7 @@ export default async function MyWorkspacePage() {
     employeePosition={employee.position}
     asOf={new Date().toISOString()}
     tasks={tasks}
+    incomingTransfers={incomingTransfers}
     branches={branches.map((branch) => ({
       id: branch.id,
       label: branch.name,
@@ -381,6 +490,7 @@ export default async function MyWorkspacePage() {
         ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
         : [],
     }))}
+    transferBranches={transferBranchRows.map((branch) => ({ id: branch.id, label: branch.name }))}
     bankAccounts={bankAccounts.map((account) => ({
       id: account.id, branchId: account.branchId, name: account.name, accountLastFour: account.accountLastFour, currencyCode: account.currencyCode,
     }))}
@@ -408,6 +518,7 @@ export default async function MyWorkspacePage() {
     baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
     canCreateOrders={canCreateOrders}
     canManageWorkflow={canManageWorkflow}
+    workspaceOnly={user.workspaceOnly}
     canViewPrescriptions={canViewPrescriptions}
     canManageInsuranceRequests={user.permissions.has("manage_insurance_requests")}
     canCreateInsuranceRequests={user.permissions.has("create_insurance_requests")}

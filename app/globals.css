@@ -1119,11 +1119,21 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .my-workspace-stage-badges { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:5px; }
 .status-current-assignment { color:#185a91; background:#e5f1fb; }
 .my-workspace-stage { min-width:0; padding:14px; border:1px solid #e8edf2; border-radius:10px; background:#fbfcfe; }
+.my-workspace-stage.is-ready { border-inline-start:4px solid #3b82c4; background:#f6faff; }
+.my-workspace-stage.is-in-progress { border-inline-start:4px solid #d59a28; background:#fffbf2; }
+.my-workspace-stage.is-blocked { border-inline-start:4px solid #d59a28; background:#fffaf0; }
+.my-workspace-stage.is-rejected { border-inline-start:4px solid #c84d45; background:#fff7f6; }
 .my-workspace-stage.is-overdue { border-color:#e6aaa6; background:#fffafa; }
 .my-workspace-stage-heading h3 { margin:0 0 4px; color:#193a53; font-size:14px; }
 .my-workspace-stage-heading>div>span { color:#91a1af; font-size:10px; font-weight:700; letter-spacing:.04em; }
 .my-workspace-stage-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; margin-top:12px; }
 .my-workspace-stage-actions form,.my-workspace-stage-actions label,.my-workspace-payment form { display:grid; gap:7px; }
+.my-workspace-stage-actions .my-workspace-complete-step { grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); align-items:end; }
+.my-workspace-stage-issue { padding:9px 10px; border:1px solid #f0d7a4; border-radius:9px; background:#fffaf0; }
+.my-workspace-stage-issue>summary { display:flex; align-items:center; gap:7px; color:#795b1f; cursor:pointer; font-size:12px; font-weight:800; }
+.my-workspace-stage-issue>form { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:9px; margin-top:10px; }
+.my-workspace-stage-issue label { display:grid; gap:5px; color:#60778b; font-size:11px; }
+.my-workspace-stage-issue input,.my-workspace-stage-issue select,.my-workspace-stage-issue textarea { width:100%; min-width:0; border:1px solid var(--line); border-radius:8px; background:#fff; padding:9px 10px; }
 .my-workspace-stage-actions input,.my-workspace-stage-actions textarea,.my-workspace-payment input,.my-workspace-payment select,.my-workspace-issue-report input,.my-workspace-issue-report select,.my-workspace-issue-report textarea,.my-workspace-handover input,.my-workspace-handover textarea { width:100%; min-width:0; border:1px solid var(--line); border-radius:8px; background:#fff; padding:9px 10px; }
 .my-workspace-warning { display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border:1px solid #f0d7a4; border-radius:9px; background:#fffaf0; color:#6d582e; font-size:12px; }
 .my-workspace-warning.danger { border-color:#efc4c0; background:#fff6f5; color:#873d37; }
@@ -1393,7 +1403,13 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .optical-workflow-document-groups a { color:#3474a2; }
 .optical-workflow-document-groups small { display:block; font-size:8px; }
 .optical-workflow-document-upload { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); align-items:end; gap:7px; padding:10px; border:1px dashed #d9e3eb; border-radius:8px; background:#fff; }
+.optical-workflow-document-upload-details { margin-top:9px; }
+.optical-workflow-document-upload-details>summary { width:max-content; max-width:100%; color:#3474a2; cursor:pointer; font-size:9px; font-weight:800; }
 .optical-workflow-document-upload button { justify-self:start; min-height:32px; }
+.optical-transfer-receipt-photos { display:flex; flex-wrap:wrap; gap:9px; margin:9px 0; }
+.optical-transfer-receipt-photos figure { width:min(220px,100%); margin:0; padding:7px; border:1px solid #e4ebf1; border-radius:9px; background:#fff; }
+.optical-transfer-receipt-photos img { display:block; width:100%; max-height:190px; object-fit:contain; border-radius:6px; background:#f4f7fb; }
+.optical-transfer-receipt-photos figcaption { margin-top:5px; overflow-wrap:anywhere; color:#60798c; font-size:9px; }
 .optical-workflow-task-queue { margin:10px 0; padding:10px; border:1px solid #e4ebf1; border-radius:9px; background:#fff; color:#60798c; font-size:9px; }
 .optical-workflow-task-queue>summary { cursor:pointer; font-weight:850; }
 .optical-workflow-task-list { display:grid; gap:6px; margin-top:9px; }

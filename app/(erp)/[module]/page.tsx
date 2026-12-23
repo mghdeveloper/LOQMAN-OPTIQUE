@@ -1186,8 +1186,11 @@ export default async function ModulePage({ params, searchParams }: {
     const canViewWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
     const canManageWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
     const canViewPurchasing = user.roles.includes("Super Administrator") || user.permissions.has("view_purchasing") || user.permissions.has("create_purchase_orders");
-    const [branches, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents] = await Promise.all([
+    const [branches, transferBranchOptions, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents] = await Promise.all([
       prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
+      canManageWorkflow
+        ? prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" } })
+        : Promise.resolve([]),
       prisma.customer.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...customerScope }, select: { id: true, fullName: true }, orderBy: { fullName: "asc" }, take: 500 }),
       prisma.employee.findMany({ where: { status: "ACTIVE", branch: { organizationId: user.organizationId, ...branchFilter } }, include: { user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" }, take: 300 }),
       prisma.product.findMany({
@@ -1196,7 +1199,15 @@ export default async function ModulePage({ params, searchParams }: {
         orderBy: { name: "asc" }, take: 500,
       }),
       prisma.opticalOrder.findMany({
-        where: { organizationId: user.organizationId, ...orderBranchFilter },
+        where: {
+          organizationId: user.organizationId,
+          ...(user.scopeAllBranches ? {} : {
+            OR: [
+              { branchId: { in: user.branchIds } },
+              { branchTransfers: { some: { destinationBranchId: { in: user.branchIds }, status: { in: ["DISPATCHED", "RETURN_REQUIRED"] } } } },
+            ],
+          }),
+        },
         include: {
           customer: { select: { id: true, fullName: true } },
           branch: { select: { name: true } },
@@ -1216,6 +1227,19 @@ export default async function ModulePage({ params, searchParams }: {
           },
           stockReservations: { select: { productId: true, variantId: true, status: true } },
           labJobs: { include: { events: { orderBy: { createdAt: "desc" }, take: 15 } }, take: 1 },
+          branchTransfers: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            include: {
+              sourceBranch: { select: { name: true } },
+              destinationBranch: { select: { name: true } },
+              receiptDocuments: {
+                where: { category: { in: ["TRANSFER_RECEIPT_PHOTO", "TRANSFER_RETURN_RECEIPT_PHOTO"] } },
+                select: { id: true, category: true, originalName: true, mediaType: true, byteSize: true },
+                orderBy: { uploadedAt: "desc" },
+              },
+            },
+          },
         },
         orderBy: { createdAt: "desc" }, take: 300,
       }),
@@ -1259,6 +1283,7 @@ export default async function ModulePage({ params, searchParams }: {
             orderBy: [{ orderId: "asc" }, { sequence: "asc" }],
             include: {
               assignedEmployee: { include: { user: { select: { fullName: true } } } },
+              assignedRole: { select: { id: true, name: true } },
               events: { orderBy: { createdAt: "desc" }, take: 25 },
             },
           }),
@@ -1282,6 +1307,20 @@ export default async function ModulePage({ params, searchParams }: {
             orderBy: [{ branchId: "asc" }, { name: "asc" }],
           })
         : [];
+    const [workflowDepartments, workflowRoles] = canManageWorkflow
+      ? await Promise.all([
+          prisma.department.findMany({
+            where: { OR: [{ organizationId: user.organizationId }, { organizationId: null }] },
+            select: { id: true, name: true },
+            orderBy: { name: "asc" },
+          }),
+          prisma.role.findMany({
+            where: { organizationId: user.organizationId },
+            select: { id: true, name: true },
+            orderBy: { name: "asc" },
+          }),
+        ])
+      : [[], []];
     const workflowDocumentRows = canViewWorkflow && orders.length
         ? await prisma.opticalWorkflowDocument.findMany({
             where: {
@@ -1344,6 +1383,7 @@ export default async function ModulePage({ params, searchParams }: {
         defaultDueDays: template.defaultDueDays,
         escalationAfterDays: template.escalationAfterDays,
         defaultDepartment: template.defaultDepartment,
+        stagePolicies: template.stagePolicies as Record<string, import("@/lib/optical-workflow").OpticalWorkflowStagePolicy>,
     }));
     const editableWorkflowTemplates = workflowTemplateRows
         .filter((template) => user.scopeAllBranches || Boolean(template.branchId && user.branchIds.includes(template.branchId)))
@@ -1363,6 +1403,7 @@ export default async function ModulePage({ params, searchParams }: {
           defaultDueDays: template.defaultDueDays,
           escalationAfterDays: template.escalationAfterDays,
           defaultDepartment: template.defaultDepartment,
+          stagePolicies: template.stagePolicies as Record<string, import("@/lib/optical-workflow").OpticalWorkflowStagePolicy>,
         }));
     const workflowStagesByOrder = new Map<string, typeof workflowStages>();
     for (const stage of workflowStages) workflowStagesByOrder.set(stage.orderId, [...(workflowStagesByOrder.get(stage.orderId) ?? []), stage]);
@@ -1384,6 +1425,8 @@ export default async function ModulePage({ params, searchParams }: {
       workflowTemplates={workflowTemplates}
       editableWorkflowTemplates={editableWorkflowTemplates}
       canManageGlobalTemplates={user.scopeAllBranches}
+      workflowDepartments={workflowDepartments.map((department) => ({ id: department.id, label: department.name }))}
+      workflowRoles={workflowRoles.map((role) => ({ id: role.id, label: role.name }))}
       workflowTasksAsOf={new Date().toISOString()}
       workflowTasks={workflowTaskRows.flatMap((task) => task.dueAt ? [{
         id: task.id,
@@ -1404,6 +1447,7 @@ export default async function ModulePage({ params, searchParams }: {
           ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
           : [],
       }))}
+      transferBranches={transferBranchOptions.map((branch) => ({ id: branch.id, label: branch.name }))}
       customers={customers.map((customer) => ({ id: customer.id, label: customer.fullName }))}
       employees={employees.map((employee) => ({ id: employee.id, label: employee.user?.fullName ?? employee.employeeNumber, branchId: employee.branchId }))}
       products={products.map((product) => ({
@@ -1503,6 +1547,9 @@ export default async function ModulePage({ params, searchParams }: {
             assignedEmployeeId: stage.assignedEmployeeId,
             assignedEmployeeName: stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.employeeNumber ?? null,
             assignedDepartment: stage.assignedDepartment,
+            assignedRoleId: stage.assignedRoleId,
+            assignedRoleName: stage.assignedRole?.name ?? null,
+            assignedDepartmentId: stage.assignedDepartmentId,
             dueAt: stage.dueAt?.toISOString() ?? null,
             events: stage.events.map((event) => ({
               id: event.id,
@@ -1520,6 +1567,28 @@ export default async function ModulePage({ params, searchParams }: {
               newAssignee: event.newAssignedEmployeeNameSnapshot,
             })),
           })),
+          branchTransfer: order.branchTransfers[0] ? {
+            id: order.branchTransfers[0].id,
+            status: order.branchTransfers[0].status,
+            sourceBranchId: order.branchTransfers[0].sourceBranchId,
+            sourceBranchName: order.branchTransfers[0].sourceBranch.name,
+            destinationBranchId: order.branchTransfers[0].destinationBranchId,
+            destinationBranchName: order.branchTransfers[0].destinationBranch.name,
+            requestNote: order.branchTransfers[0].requestNote,
+            dispatchReference: order.branchTransfers[0].dispatchReference,
+            dispatchNote: order.branchTransfers[0].dispatchNote,
+            receiptNote: order.branchTransfers[0].receiptNote,
+            receivedByName: order.branchTransfers[0].receivedByName,
+            receiverIdentityRef: order.branchTransfers[0].receiverIdentityRef,
+            receiverSignatureRef: order.branchTransfers[0].receiverSignatureRef,
+            returnDispatchReference: order.branchTransfers[0].returnDispatchReference,
+            returnHandedToName: order.branchTransfers[0].returnHandedToName,
+            returnReceivedByName: order.branchTransfers[0].returnReceivedByName,
+            returnIdentityRef: order.branchTransfers[0].returnIdentityRef,
+            returnSignatureRef: order.branchTransfers[0].returnSignatureRef,
+            returnNote: order.branchTransfers[0].returnNote,
+            receiptDocuments: order.branchTransfers[0].receiptDocuments,
+          } : null,
           workflowDocuments: (workflowDocumentsByOrder.get(order.id) ?? []).map((document) => ({
             id: document.id,
             documentKey: document.documentKey,

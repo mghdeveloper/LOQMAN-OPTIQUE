@@ -7,6 +7,7 @@ import {
   createOpticalWorkflowTemplateAction,
   updateOpticalWorkflowTemplateAction,
 } from "@/app/optical-sales-actions";
+import { OPTICAL_WORKFLOW_STAGE_CODES, type OpticalWorkflowStagePolicy } from "@/lib/optical-workflow";
 
 export type OpticalWorkflowTemplateOption = {
   id: string;
@@ -24,9 +25,24 @@ export type OpticalWorkflowTemplateOption = {
   defaultDueDays: number;
   escalationAfterDays: number;
   defaultDepartment: string | null;
+  stagePolicies: Record<string, OpticalWorkflowStagePolicy>;
 };
 
 type BranchOption = { id: string; label: string };
+type GroupOption = { id: string; label: string };
+
+const stageLabels: Record<(typeof OPTICAL_WORKFLOW_STAGE_CODES)[number], string> = {
+  DOCUMENT_PREPARATION: "Document preparation",
+  FRAME_REQUEST: "Frame production and inspection",
+  INSURANCE_PROCESSING: "Insurance processing",
+  LENS_PROCUREMENT: "Lens procurement and inspection",
+  ACCESSORIES: "Optional accessories used",
+  ASSEMBLY: "Assembly and fitting",
+  FINAL_QUALITY_CONTROL: "Final quality control",
+  READY_FOR_CUSTOMER: "Ready for customer",
+  CUSTOMER_NOTIFICATION: "Customer notification",
+  DELIVERED: "Customer handover",
+};
 
 function readSettings(form: FormData, branchId: string) {
   return {
@@ -36,6 +52,25 @@ function readSettings(form: FormData, branchId: string) {
 }
 
 function readEditableSettings(form: FormData) {
+  const stagePolicies: Record<string, OpticalWorkflowStagePolicy> = {};
+  for (const code of OPTICAL_WORKFLOW_STAGE_CODES) {
+    const policy: OpticalWorkflowStagePolicy = {};
+    const dueDays = String(form.get(`policy_${code}_dueDays`) ?? "");
+    const escalationAfterDays = String(form.get(`policy_${code}_escalationAfterDays`) ?? "");
+    const idleAfterHours = String(form.get(`policy_${code}_idleAfterHours`) ?? "");
+    const departmentId = String(form.get(`policy_${code}_departmentId`) ?? "");
+    const roleId = String(form.get(`policy_${code}_roleId`) ?? "");
+    const notifyDepartment = form.getAll(`policy_${code}_notifyDepartment`).includes("true");
+    const notifyBranchManager = form.getAll(`policy_${code}_notifyBranchManager`).includes("true");
+    if (dueDays) policy.dueDays = Number(dueDays);
+    if (escalationAfterDays) policy.escalationAfterDays = Number(escalationAfterDays);
+    if (idleAfterHours) policy.idleAfterHours = Number(idleAfterHours);
+    if (departmentId) policy.departmentId = departmentId;
+    if (roleId) policy.roleId = roleId;
+    if (form.has(`policy_${code}_notifyDepartment`)) policy.notifyDepartment = notifyDepartment;
+    if (form.has(`policy_${code}_notifyBranchManager`)) policy.notifyBranchManager = notifyBranchManager;
+    if (Object.keys(policy).length) stagePolicies[code] = policy;
+  }
   return {
     name: String(form.get("name") ?? ""),
     description: String(form.get("description") ?? ""),
@@ -48,17 +83,67 @@ function readEditableSettings(form: FormData) {
     defaultDueDays: Number(form.get("defaultDueDays") ?? 3),
     escalationAfterDays: Number(form.get("escalationAfterDays") ?? 2),
     defaultDepartment: String(form.get("defaultDepartment") ?? ""),
+    stagePolicies,
   };
+}
+
+function StagePolicyFields({
+  policies,
+  departments,
+  roles,
+}: {
+  policies: Record<string, OpticalWorkflowStagePolicy>;
+  departments: GroupOption[];
+  roles: GroupOption[];
+}) {
+  return <details className="workflow-stage-policy-settings">
+    <summary><LocalizedText>Per-stage timing and team routing</LocalizedText></summary>
+    <div className="workflow-stage-policy-list">
+      {OPTICAL_WORKFLOW_STAGE_CODES.map((code) => {
+        const policy = policies[code] ?? {};
+        return <fieldset key={code}>
+          <legend><LocalizedText>{stageLabels[code]}</LocalizedText></legend>
+          <label><LocalizedText>Stage duration override in days (blank uses default)</LocalizedText>
+            <input name={`policy_${code}_dueDays`} type="number" min={0} max={365} defaultValue={policy.dueDays ?? ""}/>
+          </label>
+          <label><LocalizedText>Escalate after overdue days (blank uses default)</LocalizedText>
+            <input name={`policy_${code}_escalationAfterDays`} type="number" min={1} max={365} defaultValue={policy.escalationAfterDays ?? ""}/>
+          </label>
+          {code === "ASSEMBLY" && <label><LocalizedText>Alert after inactive laboratory hours</LocalizedText>
+            <input name={`policy_${code}_idleAfterHours`} type="number" min={1} max={8760} defaultValue={policy.idleAfterHours ?? ""}/>
+          </label>}
+          <label><LocalizedText>Claimable department/team</LocalizedText>
+            <select name={`policy_${code}_departmentId`} defaultValue={policy.departmentId ?? ""}>
+              <option value=""><LocalizedText>Any active employee</LocalizedText></option>
+              {departments.map((department) => <option value={department.id} key={department.id}>{department.label}</option>)}
+            </select>
+          </label>
+          <label><LocalizedText>Claimable role (optional additional requirement)</LocalizedText>
+            <select name={`policy_${code}_roleId`} defaultValue={policy.roleId ?? ""}>
+              <option value=""><LocalizedText>Any role</LocalizedText></option>
+              {roles.map((role) => <option value={role.id} key={role.id}>{role.label}</option>)}
+            </select>
+          </label>
+          <label><input type="hidden" name={`policy_${code}_notifyDepartment`} value="false"/><input type="checkbox" name={`policy_${code}_notifyDepartment`} value="true" defaultChecked={policy.notifyDepartment !== false}/><LocalizedText>Notify this stage's department/team</LocalizedText></label>
+          <label><input type="hidden" name={`policy_${code}_notifyBranchManager`} value="false"/><input type="checkbox" name={`policy_${code}_notifyBranchManager`} value="true" defaultChecked={policy.notifyBranchManager !== false}/><LocalizedText>Escalate to branch manager</LocalizedText></label>
+        </fieldset>;
+      })}
+    </div>
+  </details>;
 }
 
 export function OpticalWorkflowTemplateManager({
   templates,
   branches,
   canManageGlobal,
+  departments,
+  roles,
 }: {
   templates: OpticalWorkflowTemplateOption[];
   branches: BranchOption[];
   canManageGlobal: boolean;
+  departments: GroupOption[];
+  roles: GroupOption[];
 }) {
   const router = useRouter();
   const [message, setMessage] = useState("");
@@ -108,6 +193,7 @@ export function OpticalWorkflowTemplateManager({
           <label><LocalizedText>Default stage duration (days)</LocalizedText><input name="defaultDueDays" type="number" min={0} max={365} required defaultValue={template.defaultDueDays}/></label>
           <label><LocalizedText>Escalate after (overdue days)</LocalizedText><input name="escalationAfterDays" type="number" min={1} max={365} required defaultValue={template.escalationAfterDays}/></label>
           <label><LocalizedText>Default department</LocalizedText><input name="defaultDepartment" maxLength={80} defaultValue={template.defaultDepartment ?? ""}/></label>
+          <StagePolicyFields policies={template.stagePolicies} departments={departments} roles={roles}/>
           <label><input type="checkbox" name="isActive" defaultChecked={template.isActive}/><LocalizedText>Active</LocalizedText></label>
           <label><input type="checkbox" name="isDefault" defaultChecked={template.isDefault}/><LocalizedText>Default for its branch scope</LocalizedText></label>
           <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Save template</LocalizedText></button>
@@ -138,6 +224,7 @@ export function OpticalWorkflowTemplateManager({
       <label><LocalizedText>Default stage duration (days)</LocalizedText><input name="defaultDueDays" type="number" min={0} max={365} required defaultValue={3}/></label>
       <label><LocalizedText>Escalate after (overdue days)</LocalizedText><input name="escalationAfterDays" type="number" min={1} max={365} required defaultValue={2}/></label>
       <label><LocalizedText>Default department</LocalizedText><input name="defaultDepartment" maxLength={80}/></label>
+      <StagePolicyFields policies={{}} departments={departments} roles={roles}/>
       <label><input type="checkbox" name="isActive" defaultChecked/><LocalizedText>Active</LocalizedText></label>
       <label><input type="checkbox" name="isDefault"/><LocalizedText>Default for its branch scope</LocalizedText></label>
       <button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Create template</LocalizedText></button>

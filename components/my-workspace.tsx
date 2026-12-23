@@ -14,8 +14,8 @@ import {
   updateOpticalOrderWorkflowStageAction,
 } from "@/app/optical-sales-actions";
 import { OpticalWorkflowDocuments, type OpticalWorkflowDocumentItem } from "@/components/optical-workflow-documents";
+import { OpticalBranchTransfer, type OpticalBranchTransferOption } from "@/components/optical-branch-transfer";
 import {
-  AccessoryReservationForm,
   FrameProcurementAction,
   InsuranceWorkflowAction,
   LabJobCard,
@@ -25,6 +25,7 @@ import {
 import { LensProcurementWorkspace, type LensProcurementRequirementOption } from "@/components/lens-procurement-workspace";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import type { OpticalWorkflowTemplateOption } from "@/components/optical-workflow-template-manager";
+import { getOpticalWorkspaceOrderPriority } from "@/lib/optical-workflow";
 
 type WorkspaceBranch = { id: string; label: string; paymentMethods: string[] };
 type WorkspaceAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
@@ -38,6 +39,8 @@ type WorkspaceTask = {
   code: string;
   label: string;
   status: string;
+  assignedToCurrentEmployee: boolean;
+  isClaimable: boolean;
   dueAt: string | null;
   startedAt: string | null;
   required: boolean;
@@ -53,6 +56,7 @@ type WorkspaceTask = {
     customer: string;
     branch: string;
     branchId: string;
+    branchTransfer: OpticalBranchTransferOption | null;
     issues: { id: string; severity: string; status: string; description: string }[];
     workflowStages: {
       id: string; code: string; label: string; status: string; required: boolean; dueAt: string | null; startedAt: string | null;
@@ -85,7 +89,9 @@ export function MyWorkspace({
   employeePosition,
   asOf,
   tasks,
+  incomingTransfers,
   branches,
+  transferBranches,
   bankAccounts,
   customers,
   employees,
@@ -98,6 +104,7 @@ export function MyWorkspace({
   baseCurrencyCode,
   canCreateOrders,
   canManageWorkflow,
+  workspaceOnly,
   canViewPrescriptions,
   canManageInsuranceRequests,
   canCreateInsuranceRequests,
@@ -115,7 +122,9 @@ export function MyWorkspace({
   employeePosition: string;
   asOf: string;
   tasks: WorkspaceTask[];
+  incomingTransfers: { orderId: string; orderNumber: string; transfer: OpticalBranchTransferOption }[];
   branches: WorkspaceBranch[];
+  transferBranches: { id: string; label: string }[];
   bankAccounts: WorkspaceAccount[];
   customers: WorkspaceCustomer[];
   employees: WorkspaceEmployee[];
@@ -128,6 +137,7 @@ export function MyWorkspace({
   baseCurrencyCode: string;
   canCreateOrders: boolean;
   canManageWorkflow: boolean;
+  workspaceOnly: boolean;
   canViewPrescriptions: boolean;
   canManageInsuranceRequests: boolean;
   canCreateInsuranceRequests: boolean;
@@ -167,11 +177,13 @@ export function MyWorkspace({
     const groups = new Map<string, WorkspaceTask[]>();
     for (const task of tasks) groups.set(task.orderId, [...(groups.get(task.orderId) ?? []), task]);
     return [...groups.values()].sort((first, second) => {
+      const priorityDifference = getOpticalWorkspaceOrderPriority(first, now) - getOpticalWorkspaceOrderPriority(second, now);
+      if (priorityDifference) return priorityDifference;
       const firstDue = Math.min(...first.map((task) => task.dueAt ? new Date(task.dueAt).getTime() : Number.MAX_SAFE_INTEGER));
       const secondDue = Math.min(...second.map((task) => task.dueAt ? new Date(task.dueAt).getTime() : Number.MAX_SAFE_INTEGER));
       return firstDue - secondDue;
     });
-  }, [tasks]);
+  }, [tasks, now]);
   const focusedOrderId = selectedOrderId && groupedTasks.some((group) => group[0].orderId === selectedOrderId) ? selectedOrderId : null;
   useEffect(() => {
     if (!focusedOrderId) return;
@@ -277,6 +289,22 @@ export function MyWorkspace({
             if (toast.href?.startsWith("#optical-order-")) setSelectedOrderId(toast.href.slice("#optical-order-".length));
           }}><LocalizedText>{toast.href.startsWith("/purchasing#") ? "Open purchase order" : "Open order"}</LocalizedText></Link>}
         </div>
+        {!!incomingTransfers.length && <section className="panel my-workspace-incoming-transfers">
+          <h2><LocalizedText>Incoming branch transfers</LocalizedText> · {incomingTransfers.length}</h2>
+          {incomingTransfers.map(({ orderId, orderNumber, transfer }) => <article key={transfer.id}>
+            <h3>{orderNumber}</h3>
+            <p><LocalizedText>From branch</LocalizedText>: {transfer.sourceBranchName} · <LocalizedText>To branch</LocalizedText>: {transfer.destinationBranchName}</p>
+            <OpticalBranchTransfer
+              orderId={orderId}
+              currentBranchId={employeeBranchId}
+              branches={transferBranches}
+              transfer={transfer}
+              canManage={canManageWorkflow}
+              busy={busy}
+              runAction={(action) => void run(action)}
+            />
+          </article>)}
+        </section>}
         <button type="button" className="workspace-toast-dismiss" aria-label={t("Dismiss notification")} onClick={() => dismissToast(toast.id)}><X size={15}/></button>
       </div>)}
     </div>
@@ -298,7 +326,7 @@ export function MyWorkspace({
       />
     </section>}
 
-    {!tasks.length && <section className="panel my-workspace-empty">
+    {!tasks.length && !incomingTransfers.length && <section className="panel my-workspace-empty">
       <CheckCircle2 size={26}/>
       <h2><LocalizedText>No assigned workflow steps</LocalizedText></h2>
       <p><LocalizedText>When a manager assigns an order step to your employee profile, it will appear here. If you expected a task, ask your branch manager to check the assignment and your employee-account link.</LocalizedText></p>
@@ -318,6 +346,8 @@ export function MyWorkspace({
     <section className="my-workspace-task-list">
       {displayedGroups.map((orderTasks) => {
         const order = orderTasks[0].order;
+        const activeAssignedStages = orderTasks.filter((task) => task.assignedToCurrentEmployee && ["READY", "IN_PROGRESS"].includes(task.status)).map(({ id, label }) => ({ id, label }));
+        const canManageDocuments = canManageWorkflow && !workspaceOnly;
         const openIssues = order.issues.filter((issue) => !["RESOLVED", "VERIFIED", "CLOSED"].includes(issue.status));
         const balance = Math.max(0, Number(order.total) - Number(order.paidAmount));
         const passedSteps = order.workflowStages.filter((stage) => ["COMPLETED", "SKIPPED"].includes(stage.status)).length;
@@ -353,6 +383,15 @@ export function MyWorkspace({
           {(order.expectedAt && new Date(order.expectedAt).getTime() < now && order.status !== "DELIVERED") && <p className="my-workspace-warning danger"><AlertTriangle size={16}/><LocalizedText>Customer delivery date has passed. Contact your manager and update the customer.</LocalizedText></p>}
           {openIssues.length > 0 && <div className="my-workspace-warning danger"><ShieldAlert size={16}/><div><strong><LocalizedText>Resolve these order issues before handover</LocalizedText></strong>{openIssues.map((issue) => <p key={issue.id}><LocalizedText>{issue.severity}</LocalizedText> · {issue.description}</p>)}</div></div>}
           {balance > 0 && <p className="my-workspace-warning"><AlertTriangle size={16}/><LocalizedText>Outstanding balance</LocalizedText>: {balance.toFixed(2)} {baseCurrencyCode} · <LocalizedText>full payment is required before customer handover</LocalizedText></p>}
+          <OpticalBranchTransfer
+            orderId={order.id}
+            currentBranchId={order.branchId}
+            branches={transferBranches}
+            transfer={order.branchTransfer}
+            canManage={canManageWorkflow}
+            busy={busy}
+            runAction={(action) => void run(action, `#optical-order-${order.id}`)}
+          />
 
           <section className="my-workspace-workflow-progress" aria-label={t("Order workflow progress")}>
             <div className="my-workspace-workflow-progress-heading">
@@ -382,20 +421,24 @@ export function MyWorkspace({
 
           <div className="my-workspace-stages">
             <header className="my-workspace-assigned-heading">
-              <div><h3><LocalizedText>Your assigned workflow steps</LocalizedText></h3><span><LocalizedText>Employee role</LocalizedText>: <LocalizedText>{employeePosition}</LocalizedText></span></div>
+              <div><h3><LocalizedText>Assigned or claimable workflow steps</LocalizedText></h3><span><LocalizedText>Employee role</LocalizedText>: <LocalizedText>{employeePosition}</LocalizedText></span></div>
               <p><LocalizedText>Only the steps assigned to you can be actioned here.</LocalizedText></p>
             </header>
             {orderTasks.map((task) => {
               const isOverdue = task.dueAt && new Date(task.dueAt).getTime() < now && !["COMPLETED", "SKIPPED"].includes(task.status);
-              const canAct = canManageWorkflow && ["READY", "IN_PROGRESS"].includes(task.status);
-              return <section className={`my-workspace-stage${isOverdue ? " is-overdue" : ""}`} key={task.id}>
+              const canAct = task.assignedToCurrentEmployee && ["READY", "IN_PROGRESS"].includes(task.status);
+              const canClaim = task.isClaimable;
+              const canReportIssue = canManageWorkflow || task.assignedToCurrentEmployee || task.isClaimable;
+              const isInProgress = task.status === "IN_PROGRESS";
+              return <section className={`my-workspace-stage is-${task.status.toLowerCase().replaceAll("_", "-")}${isOverdue ? " is-overdue" : ""}`} key={task.id}>
                 <div className="my-workspace-stage-heading">
                   <div><h3><LocalizedText>{task.label}</LocalizedText></h3></div>
                   <div className="my-workspace-stage-badges">
                     <span className={`status-pill status-${task.status.toLowerCase()}`}><LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></span>
-                    <span className="status-pill status-current-assignment"><LocalizedText>Assigned to you</LocalizedText></span>
+                    <span className="status-pill status-current-assignment"><LocalizedText>{task.isClaimable ? "Available to claim" : "Assigned to you"}</LocalizedText></span>
                   </div>
                 </div>
+                {canClaim && <button className="secondary-button" type="button" disabled={busy} onClick={() => void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "CLAIM", notes: "" }), `#optical-order-${order.id}`)}><LocalizedText>Claim this step</LocalizedText></button>}
                 <p className="my-workspace-stage-meta">
                   {task.dueAt ? <><LocalizedText>Due</LocalizedText> {dateFormatter.format(new Date(task.dueAt))}</> : <LocalizedText>No deadline set</LocalizedText>}
                   {!task.required && <> · <LocalizedText>Optional stage</LocalizedText></>}
@@ -404,8 +447,10 @@ export function MyWorkspace({
                 </p>
                 {task.status === "BLOCKED" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Waiting for earlier required stages to finish.</LocalizedText></p>}
                 {task.status === "REJECTED" && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>This stage was rejected. Ask the workflow manager to reopen it after correction.</LocalizedText></p>}
+                {task.code === "DOCUMENT_PREPARATION" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Upload both the frame/prescription card and the optical prescription photos before completing this step.</LocalizedText></p>}
+                {task.code === "FRAME_REQUEST" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Upload frame work or inspection evidence before completing this stage.</LocalizedText></p>}
                 {task.code === "DELIVERED" && balance > 0 && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>Do not hand over the order until the full balance is paid.</LocalizedText></p>}
-                {task.code === "INSURANCE_PROCESSING" && canManageWorkflow && <InsuranceWorkflowAction
+                {isInProgress && task.code === "INSURANCE_PROCESSING" && <InsuranceWorkflowAction
                   orderId={order.id}
                   request={order.insuranceRequest}
                   canCreate={canCreateInsuranceRequests}
@@ -413,7 +458,7 @@ export function MyWorkspace({
                   busy={busy}
                   runAction={run}
                 />}
-                {task.code === "FRAME_REQUEST" && canManageWorkflow && <FrameProcurementAction
+                {isInProgress && task.code === "FRAME_REQUEST" && <FrameProcurementAction
                   orderId={order.id}
                   request={order.frameProcurement}
                   products={products}
@@ -424,8 +469,7 @@ export function MyWorkspace({
                   busy={busy}
                   runAction={run}
                 />}
-                {task.code === "ACCESSORIES" && canManageWorkflow && <AccessoryReservationForm orderId={order.id} products={products} busy={busy} runAction={run}/>}
-                {task.code === "LENS_PROCUREMENT" && lensRequirements.some((requirement) => requirement.orderNumber === order.number) && <LensProcurementWorkspace
+                {isInProgress && task.code === "LENS_PROCUREMENT" && lensRequirements.some((requirement) => requirement.orderNumber === order.number) && <LensProcurementWorkspace
                   requirements={lensRequirements.filter((requirement) => requirement.orderNumber === order.number)}
                   canQuote={canQuoteLens}
                   canApprove={canApproveLens}
@@ -436,14 +480,14 @@ export function MyWorkspace({
                     stageLabel: task.label,
                   })}
                 />}
-                {["ASSEMBLY", "FINAL_QUALITY_CONTROL"].includes(task.code) && order.labJob && <LabJobCard
+                {isInProgress && ["ASSEMBLY", "FINAL_QUALITY_CONTROL"].includes(task.code) && order.labJob && <LabJobCard
                   job={order.labJob}
                   workstations={labWorkstations.filter((workstation) => workstation.branchId === order.branchId)}
                   busy={busy}
                   canEdit={canManageLabJobs}
                   onSave={(payload) => run(() => updateLabJobAction(payload))}
                 />}
-                {task.code === "ASSEMBLY" && !order.labJob && canManageLabJobs && <LabJobForm
+                {isInProgress && task.code === "ASSEMBLY" && !order.labJob && canManageLabJobs && <LabJobForm
                   orderId={order.id}
                   busy={busy}
                   onCancel={() => undefined}
@@ -473,20 +517,38 @@ export function MyWorkspace({
                 </form>}
                 {canAct && task.code !== "DELIVERED" && <div className="my-workspace-stage-actions">
                   {task.status === "READY" && <button className="secondary-button" type="button" disabled={busy} onClick={() => void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "START", notes: "" }))}><LocalizedText>Start step</LocalizedText></button>}
-                  <form onSubmit={(event) => {
+                  {isInProgress && <form className="my-workspace-complete-step" onSubmit={(event) => {
                     event.preventDefault();
                     const form = new FormData(event.currentTarget);
                     void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "COMPLETE", notes: String(form.get("notes") ?? "") }), `#optical-order-${order.id}`);
                   }}>
-                    <label><LocalizedText>Work performed / result</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "CUSTOMER_NOTIFICATION" ? 3 : 0} required={task.code === "FRAME_REQUEST" || task.code === "CUSTOMER_NOTIFICATION"} placeholder={t(task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : "Enter concise work notes")}/></label>
+                    {["FRAME_REQUEST", "CUSTOMER_NOTIFICATION"].includes(task.code) && <label><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : "Frame work and inspection notes"}</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "CUSTOMER_NOTIFICATION" ? 3 : 10} required placeholder={t(task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : "Frame work and inspection notes")}/></label>}
                     <button className="primary-button action-button" disabled={busy}><LocalizedText>Complete this step</LocalizedText></button>
-                  </form>
+                  </form>}
+                </div>}
+                {canReportIssue && <details className="my-workspace-stage-issue">
+                  <summary><ShieldAlert size={15}/><LocalizedText>Report an issue on this order</LocalizedText></summary>
                   <form onSubmit={(event) => {
                     event.preventDefault();
-                    const form = new FormData(event.currentTarget);
-                    void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "REJECT", notes: String(form.get("reason") ?? "") }));
-                  }}><label><LocalizedText>Report a rejection / correction reason</LocalizedText><input name="reason" minLength={3} required/></label><button className="text-button danger-text" disabled={busy}><LocalizedText>Return for correction</LocalizedText></button></form>
-                </div>}
+                    const formElement = event.currentTarget;
+                    const form = new FormData(formElement);
+                    void run(() => reportOpticalOrderIssueAction({
+                      orderId: order.id,
+                      stageId: task.id,
+                      category: String(form.get("category") ?? "UNKNOWN"),
+                      severity: String(form.get("severity") ?? "NORMAL"),
+                      description: String(form.get("description") ?? ""),
+                      linkedEventId: "",
+                    }), `#optical-order-${order.id}`).then((result) => {
+                      if (!result.error) formElement.reset();
+                    });
+                  }}>
+                    <label><LocalizedText>Severity</LocalizedText><select name="severity" defaultValue="NORMAL">{["LOW", "NORMAL", "HIGH", "CRITICAL"].map((severity) => <option key={severity} value={severity}><LocalizedText>{severity}</LocalizedText></option>)}</select></label>
+                    <label><LocalizedText>Category</LocalizedText><select name="category" defaultValue="UNKNOWN">{["DATA_ENTRY", "SUPPLIER_DEFECT", "MANUFACTURING_DEFECT", "CUSTOMER_INFORMATION", "PRESCRIPTION_MEASUREMENT", "TRANSPORT_DAMAGE", "PROCESS_SYSTEM", "UNKNOWN"].map((category) => <option key={category} value={category}><LocalizedText>{category.replaceAll("_", " ")}</LocalizedText></option>)}</select></label>
+                    <label className="span-two"><LocalizedText>Describe the problem and evidence</LocalizedText><textarea name="description" rows={3} minLength={5} maxLength={2000} required/></label>
+                    <button className="secondary-button action-button" disabled={busy}><LocalizedText>Send issue alert</LocalizedText></button>
+                  </form>
+                </details>}
               </section>;
             })}
           </div>
@@ -534,11 +596,12 @@ export function MyWorkspace({
             </form>
           </details>}
 
-          {canManageWorkflow && <OpticalWorkflowDocuments
+          {(canManageDocuments || activeAssignedStages.length > 0) && <OpticalWorkflowDocuments
             orderId={order.id}
-            stages={order.assignedStages}
+            stages={canManageDocuments ? order.assignedStages : activeAssignedStages}
             documents={order.documents}
-            canManage
+            canManage={canManageDocuments}
+            canUpload={canManageDocuments || activeAssignedStages.length > 0}
           />}
           </div>
         </article>;

@@ -168,6 +168,7 @@ model Organization {
   opticalOrderIssues          OpticalOrderIssue[]
   opticalWorkflowTemplates    OpticalWorkflowTemplate[]
   opticalWorkflowDocuments    OpticalWorkflowDocument[]
+  opticalOrderBranchTransfers OpticalOrderBranchTransfer[]
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensReservations            LensReservation[]
   opticalOrderReservations    OpticalOrderStockReservation[]
@@ -269,6 +270,8 @@ model Branch {
   appointments               Appointment[]
   opticalOrders              OpticalOrder[]
   opticalOrderWorkflowStages OpticalOrderWorkflowStage[]
+  opticalTransfersOut       OpticalOrderBranchTransfer[] @relation("OpticalTransferSource")
+  opticalTransfersIn        OpticalOrderBranchTransfer[] @relation("OpticalTransferDestination")
   opticalOrderWorkflowEvents OpticalOrderWorkflowEvent[]
   opticalOrderIssues         OpticalOrderIssue[]
   opticalWorkflowTemplates  OpticalWorkflowTemplate[]
@@ -313,6 +316,7 @@ model Department {
   name           String
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employees      Employee[]
+  opticalWorkflowStages OpticalOrderWorkflowStage[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -404,6 +408,11 @@ model User {
   custodyEventsRecorded         OpticalCustodyEvent[]          @relation("CustodyActor")
   custodyEventsReceived         OpticalCustodyEvent[]          @relation("CustodyReceiver")
   opticalTasksCreated           OpticalTask[]                  @relation("OpticalTaskCreator")
+  opticalTransfersRequested    OpticalOrderBranchTransfer[]   @relation("OpticalTransferRequester")
+  opticalTransfersDispatched   OpticalOrderBranchTransfer[]   @relation("OpticalTransferDispatcher")
+  opticalTransfersReceived     OpticalOrderBranchTransfer[]   @relation("OpticalTransferReceiver")
+  opticalTransfersReturnDispatched OpticalOrderBranchTransfer[] @relation("OpticalTransferReturnDispatcher")
+  opticalTransfersReturnReceived   OpticalOrderBranchTransfer[] @relation("OpticalTransferReturnReceiver")
 
   @@index([organizationId, status])
 }
@@ -468,6 +477,7 @@ model Role {
   users           UserRole[]
   permissions     RolePermission[]
   accountRequests AccountRequest[] @relation("AccountRequestAssignedRole")
+  opticalWorkflowStages OpticalOrderWorkflowStage[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -654,6 +664,17 @@ enum OpticalOrderStatus {
   CUSTOMER_NOTIFIED
   DELIVERED
   CANCELLED
+}
+
+enum OpticalOrderBranchTransferStatus {
+  REQUESTED
+  DISPATCHED
+  RECEIVED
+  RETURN_REQUIRED
+  RETURN_DISPATCHED
+  REJECTED
+  CANCELLED
+  NOT_REQUIRED
 }
 
 enum AppointmentStatus {
@@ -1492,6 +1513,7 @@ model OpticalOrder {
   lensProcurementRequirements LensProcurementRequirement[]
   custodyEvents               OpticalCustodyEvent[]
   tasks                       OpticalTask[]
+  branchTransfers             OpticalOrderBranchTransfer[]
 
   @@index([organizationId, status, expectedAt])
   @@index([branchId, status, createdAt])
@@ -1558,6 +1580,7 @@ model OpticalWorkflowTemplate {
   defaultDueDays         Int           @default(3)
   escalationAfterDays    Int           @default(2)
   defaultDepartment      String?
+  stagePolicies          Json          @default("{}")
   createdById            String        @db.Uuid
   updatedById            String        @db.Uuid
   createdAt              DateTime      @default(now())
@@ -1584,6 +1607,8 @@ model OpticalOrderWorkflowStage {
   dependsOnCodes     Json                        @default("[]")
   assignedEmployeeId String?                     @db.Uuid
   assignedDepartment String?
+  assignedDepartmentId String?                    @db.Uuid
+  assignedRoleId      String?                     @db.Uuid
   dueAt              DateTime?
   startedAt          DateTime?
   completedAt        DateTime?
@@ -1594,6 +1619,8 @@ model OpticalOrderWorkflowStage {
   branch             Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
   order              OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Restrict)
   assignedEmployee   Employee?                   @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  assignedDepartmentRecord Department?           @relation(fields: [assignedDepartmentId], references: [id], onDelete: SetNull)
+  assignedRole       Role?                       @relation(fields: [assignedRoleId], references: [id], onDelete: SetNull)
   events             OpticalOrderWorkflowEvent[]
   issues             OpticalOrderIssue[]
   documents          OpticalWorkflowDocument[]
@@ -1604,12 +1631,61 @@ model OpticalOrderWorkflowStage {
   @@index([orderId, sequence])
 }
 
+model OpticalOrderBranchTransfer {
+  id                 String                              @id @default(uuid()) @db.Uuid
+  organizationId     String                              @db.Uuid
+  orderId            String                              @db.Uuid
+  sourceBranchId     String                              @db.Uuid
+  destinationBranchId String                             @db.Uuid
+  requestedById      String                              @db.Uuid
+  dispatchedById     String?                             @db.Uuid
+  receivedById       String?                             @db.Uuid
+  status             OpticalOrderBranchTransferStatus   @default(REQUESTED)
+  requestNote        String?
+  dispatchNote       String?
+  dispatchReference  String?
+  receiptNote        String?
+  receivedByName     String?
+  receiverIdentityRef String?
+  receiverSignatureRef String?
+  returnDispatchedById String?                         @db.Uuid
+  returnReceivedById String?                            @db.Uuid
+  returnDispatchReference String?
+  returnHandedToName String?
+  returnReceivedByName String?
+  returnIdentityRef String?
+  returnSignatureRef String?
+  returnNote        String?
+  requestedAt        DateTime                            @default(now())
+  dispatchedAt       DateTime?
+  receivedAt         DateTime?
+  returnDispatchedAt DateTime?
+  returnReceivedAt   DateTime?
+  createdAt          DateTime                            @default(now())
+  updatedAt          DateTime                            @updatedAt
+  organization       Organization                        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  order              OpticalOrder                        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  sourceBranch       Branch                              @relation("OpticalTransferSource", fields: [sourceBranchId], references: [id], onDelete: Restrict)
+  destinationBranch  Branch                              @relation("OpticalTransferDestination", fields: [destinationBranchId], references: [id], onDelete: Restrict)
+  requestedBy        User                                @relation("OpticalTransferRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  dispatchedBy       User?                               @relation("OpticalTransferDispatcher", fields: [dispatchedById], references: [id], onDelete: SetNull)
+  receivedBy         User?                               @relation("OpticalTransferReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+  returnDispatchedBy User?                               @relation("OpticalTransferReturnDispatcher", fields: [returnDispatchedById], references: [id], onDelete: SetNull)
+  returnReceivedBy   User?                               @relation("OpticalTransferReturnReceiver", fields: [returnReceivedById], references: [id], onDelete: SetNull)
+  receiptDocuments   OpticalWorkflowDocument[]
+
+  @@index([organizationId, sourceBranchId, status, requestedAt])
+  @@index([organizationId, destinationBranchId, status, requestedAt])
+  @@index([orderId, createdAt])
+}
+
 model OpticalWorkflowDocument {
   id             String                    @id @default(uuid()) @db.Uuid
   organizationId String                    @db.Uuid
   branchId       String                    @db.Uuid
   orderId        String                    @db.Uuid
   stageId        String?                   @db.Uuid
+  branchTransferId String?                 @db.Uuid
   documentKey    String
   version        Int                       @default(1)
   category       String
@@ -1624,11 +1700,13 @@ model OpticalWorkflowDocument {
   branch         Branch                    @relation(fields: [branchId], references: [id], onDelete: Restrict)
   order          OpticalOrder              @relation(fields: [orderId], references: [id], onDelete: Restrict)
   stage          OpticalOrderWorkflowStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  branchTransfer OpticalOrderBranchTransfer? @relation(fields: [branchTransferId], references: [id], onDelete: SetNull)
   uploadedBy     User                      @relation("OpticalWorkflowDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
 
   @@unique([orderId, documentKey, version])
   @@index([organizationId, branchId, orderId, category, uploadedAt])
   @@index([stageId, uploadedAt])
+  @@index([branchTransferId, category, uploadedAt])
 }
 
 model OpticalOrderWorkflowEvent {

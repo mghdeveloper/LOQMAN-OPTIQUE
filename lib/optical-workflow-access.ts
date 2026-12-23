@@ -17,6 +17,20 @@ export function employeeAssignedWorkflowStageWhere(input: {
   };
 }
 
+export function canActOnOpticalWorkflowStage(input: {
+  userId: string;
+  employeeId: string | null;
+  assignedEmployeeId: string | null;
+  branchManagerUserId: string | null;
+  isSupervisor: boolean;
+  workspaceOnly: boolean;
+}) {
+  if (input.workspaceOnly) return Boolean(input.employeeId && input.employeeId === input.assignedEmployeeId);
+  return input.isSupervisor
+    || input.userId === input.branchManagerUserId
+    || Boolean(input.employeeId && input.employeeId === input.assignedEmployeeId);
+}
+
 export function canViewOpticalWorkflowDocuments(user: { roles: readonly string[]; permissions: ReadonlySet<string> }) {
   return user.roles.includes("Super Administrator")
     || user.permissions.has("view_optical_workflow")
@@ -33,7 +47,7 @@ export function findAccessibleOpticalWorkflowDocument(
       organizationId: input.organizationId,
       branch: input.scopeAllBranches ? {} : { id: { in: input.branchIds } },
     },
-    select: { id: true, orderId: true, stageId: true, branchId: true, storageKey: true, originalName: true, mediaType: true, byteSize: true, sha256: true, organizationId: true },
+    select: { id: true, orderId: true, stageId: true, branchId: true, branchTransferId: true, category: true, storageKey: true, originalName: true, mediaType: true, byteSize: true, sha256: true, organizationId: true },
   });
 }
 
@@ -55,7 +69,11 @@ export function findAccessibleOpticalWorkflowStage(
       code: true,
       label: true,
       status: true,
+      required: true,
       assignedEmployeeId: true,
+      assignedDepartment: true,
+      assignedDepartmentId: true,
+      assignedRoleId: true,
       dependsOnCodes: true,
       dueAt: true,
       order: {
@@ -71,6 +89,8 @@ export function findAccessibleOpticalWorkflowStage(
         },
       },
       assignedEmployee: { select: { userId: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } } },
+      assignedRole: { select: { id: true, name: true } },
+      assignedDepartmentRecord: { select: { id: true, name: true } },
     },
   });
 }

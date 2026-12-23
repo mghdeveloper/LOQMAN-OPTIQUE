@@ -24,11 +24,13 @@ export function OpticalWorkflowDocuments({
   stages,
   documents,
   canManage,
+  canUpload = canManage,
 }: {
   orderId: string;
   stages: StageOption[];
   documents: OpticalWorkflowDocumentItem[];
   canManage: boolean;
+  canUpload?: boolean;
 }) {
   const router = useRouter();
   const { locale } = useI18n();
@@ -72,27 +74,31 @@ export function OpticalWorkflowDocuments({
         </p>)}
       </details>)}
     </div> : <p><LocalizedText>No supporting documents have been uploaded.</LocalizedText></p>}
-    {canManage && <form className="optical-workflow-document-upload" onSubmit={(event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const formData = new FormData(form);
-      void upload(formData).then((success) => { if (success) form.reset(); });
-    }}>
-      <label><LocalizedText>Document version key</LocalizedText><input name="documentKey" required minLength={2} maxLength={40} pattern="[A-Za-z][A-Za-z0-9_]+" placeholder="INSURANCE_CLAIM"/></label>
-      <label><LocalizedText>Document category</LocalizedText>
-        <select name="category" defaultValue="OTHER">
-          {["PRESCRIPTION", "FRAME", "INSURANCE", "ACCESSORY", "LAB_QC", "ORDER", "OTHER"].map((category) => <option value={category} key={category}><LocalizedText>{category}</LocalizedText></option>)}
-        </select>
-      </label>
-      <label><LocalizedText>Related workflow stage</LocalizedText>
-        <select name="stageId" defaultValue="">
-          <option value=""><LocalizedText>Order-level document</LocalizedText></option>
-          {stages.map((stage) => <option value={stage.id} key={stage.id}>{stage.label}</option>)}
-        </select>
-      </label>
-      <label><LocalizedText>Files (PDF, JPEG, PNG, WebP; up to 10 MB each)</LocalizedText><input type="file" name="files" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" multiple required/></label>
-      <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Upload new version</LocalizedText></button>
-    </form>}
+    {canUpload && <details className="optical-workflow-document-upload-details">
+      <summary><LocalizedText>Upload new version</LocalizedText></summary>
+      <form className="optical-workflow-document-upload" onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const formData = new FormData(form);
+        void upload(formData).then((success) => { if (success) form.reset(); });
+      }}>
+        <label><LocalizedText>Document version key</LocalizedText><input name="documentKey" required minLength={2} maxLength={40} pattern="[A-Za-z][A-Za-z0-9_]+" placeholder="INSURANCE_CLAIM"/></label>
+        <label><LocalizedText>Document category</LocalizedText>
+          <select name="category" defaultValue="OTHER">
+            {["FRAME_CARD", "OPTICAL_PRESCRIPTION", "PRESCRIPTION", "FRAME", "INSURANCE", "ACCESSORY", "LAB_QC", "ORDER", "ORDER_PAYMENT", "WARRANTY", "OTHER"].map((category) => <option value={category} key={category}><LocalizedText>{category}</LocalizedText></option>)}
+          </select>
+        </label>
+        <label><LocalizedText>Related workflow stage</LocalizedText>
+          <select name="stageId" defaultValue={canManage ? "" : stages.length === 1 ? stages[0].id : ""} required={!canManage}>
+            {canManage && <option value=""><LocalizedText>Order-level document</LocalizedText></option>}
+              {!canManage && stages.length !== 1 && <option value="" disabled><LocalizedText>Related workflow stage</LocalizedText></option>}
+            {stages.map((stage) => <option value={stage.id} key={stage.id}>{stage.label}</option>)}
+          </select>
+        </label>
+        <label><LocalizedText>Files (PDF, JPEG, PNG, WebP; up to 10 MB each)</LocalizedText><input type="file" name="files" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" multiple required/></label>
+        <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Upload new version</LocalizedText></button>
+      </form>
+    </details>}
     {message && <p className={hasError ? "error-message" : "success-message"} role="status">{message}</p>}
   </section>;
 }

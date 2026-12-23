@@ -14,7 +14,7 @@ import { z } from "zod";
 
 const uploadSchema = z.object({
   documentKey: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9_]{1,39}$/),
-  category: z.enum(["PRESCRIPTION", "FRAME", "INSURANCE", "ACCESSORY", "LAB_QC", "ORDER", "OTHER"]),
+  category: z.enum(["FRAME_CARD", "OPTICAL_PRESCRIPTION", "PRESCRIPTION", "FRAME", "INSURANCE", "ACCESSORY", "LAB_QC", "ORDER", "ORDER_PAYMENT", "WARRANTY", "OTHER"]),
   stageId: z.union([z.uuid(), z.literal("")]),
 });
 
@@ -66,7 +66,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "Authentication required." }, { status: 401 });
-  if (!user.roles.includes("Super Administrator") && !user.permissions.has("manage_optical_workflow")) {
+  const hasManagePermission = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
+  const canManage = hasManagePermission && !user.workspaceOnly;
+  if (!hasManagePermission && !user.permissions.has("view_optical_workflow")) {
     return Response.json({ error: "You do not have permission to upload optical order documents." }, { status: 403 });
   }
   const { id } = await params;
@@ -80,11 +82,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     select: { id: true, branchId: true, number: true },
   });
   if (!order) return Response.json({ error: "Optical order not found in your branch scope." }, { status: 404 });
-  const employee = user.workspaceOnly ? await prisma.employee.findFirst({
+  const employee = await prisma.employee.findFirst({
     where: { userId: user.id, branchId: order.branchId, status: "ACTIVE" },
     select: { id: true },
-  }) : null;
-  if (user.workspaceOnly && !employee) return Response.json({ error: "An active employee link at this order's branch is required." }, { status: 403 });
+  });
+  if (!canManage && !employee) return Response.json({ error: "An active employee link at this order's branch is required." }, { status: 403 });
 
   const maximumRequestBytes = OPTICAL_WORKFLOW_DOCUMENT_MAX_FILES * OPTICAL_WORKFLOW_DOCUMENT_MAX_FILE_SIZE + 64 * 1024;
   const contentLength = Number(request.headers.get("content-length") ?? 0);
@@ -106,8 +108,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     stageId: formData.get("stageId") ?? "",
   });
   if (!parsed.success) return Response.json({ error: "Choose a valid document type and workflow stage." }, { status: 400 });
-  if (user.workspaceOnly && !parsed.data.stageId) {
-    return Response.json({ error: "Workspace uploads must be attached to a step assigned to your employee profile." }, { status: 403 });
+  if ((user.workspaceOnly || !canManage) && !parsed.data.stageId) {
+    return Response.json({ error: "Employee uploads must be attached to a step assigned to your employee profile." }, { status: 403 });
   }
   if (entries.length < 1 || entries.length > OPTICAL_WORKFLOW_DOCUMENT_MAX_FILES || files.length !== entries.length) {
     return Response.json({ error: `Choose between 1 and ${OPTICAL_WORKFLOW_DOCUMENT_MAX_FILES} documents.` }, { status: 400 });
@@ -122,14 +124,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         orderId: order.id,
         organizationId: user.organizationId,
         branchId: order.branchId,
-        ...(user.workspaceOnly ? {
+        ...(user.workspaceOnly || !canManage ? {
           ...employeeAssignedWorkflowStageWhere({ orderId: order.id, employeeId: employee!.id, stageId: parsed.data.stageId }),
-          status: { notIn: ["COMPLETED", "SKIPPED"] },
+          status: { in: ["READY", "IN_PROGRESS"] },
         } : {}),
       },
       select: { id: true },
     });
-    if (!stage) return Response.json({ error: "Choose a workflow stage belonging to this order." }, { status: 400 });
+    if (!stage) return Response.json({ error: "Choose an active workflow step assigned to your employee profile." }, { status: 400 });
   }
   if (await prisma.opticalWorkflowDocument.count({ where: { orderId: order.id } }) + files.length > 250) {
     return Response.json({ error: "This order has reached its document version limit." }, { status: 400 });

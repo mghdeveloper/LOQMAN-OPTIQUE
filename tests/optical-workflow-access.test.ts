@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import {
+  canActOnOpticalWorkflowStage,
   canViewOpticalWorkflowDocuments,
   employeeAssignedWorkflowStageWhere,
   findAccessibleOpticalWorkflowDocument,
@@ -62,6 +63,23 @@ test("workspace stage access is bounded to the linked employee, order, and relev
     assignedEmployeeId: "employee-id",
     code: { in: ["ASSEMBLY", "FINAL_QUALITY_CONTROL"] },
   });
+});
+
+test("workflow employees can act only on their assigned stage while authorized supervisors can override", () => {
+  const base = {
+    userId: "employee-user",
+    employeeId: "employee-id",
+    assignedEmployeeId: "other-employee-id",
+    branchManagerUserId: "manager-user",
+    isSupervisor: false,
+    workspaceOnly: false,
+  };
+  assert.equal(canActOnOpticalWorkflowStage(base), false);
+  assert.equal(canActOnOpticalWorkflowStage({ ...base, assignedEmployeeId: "employee-id" }), true);
+  assert.equal(canActOnOpticalWorkflowStage({ ...base, employeeId: null }), false);
+  assert.equal(canActOnOpticalWorkflowStage({ ...base, isSupervisor: true }), true);
+  assert.equal(canActOnOpticalWorkflowStage({ ...base, userId: "manager-user" }), true);
+  assert.equal(canActOnOpticalWorkflowStage({ ...base, isSupervisor: true, workspaceOnly: true }), false);
 });
 
 test("PostgreSQL scopes optical documents by organization and branch and serializes open frame requests", {

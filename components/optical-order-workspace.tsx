@@ -8,12 +8,12 @@ import { SearchableSelect } from "@/components/searchable-select";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import { OpticalWorkflowTemplateManager, type OpticalWorkflowTemplateOption } from "@/components/optical-workflow-template-manager";
 import { OpticalWorkflowDocuments, type OpticalWorkflowDocumentItem } from "@/components/optical-workflow-documents";
+import { OpticalBranchTransfer, type OpticalBranchTransferOption } from "@/components/optical-branch-transfer";
 import { OpticalWorkflowTaskQueue, type OpticalWorkflowTask } from "@/components/optical-workflow-task-queue";
 import {
   createLabJobAction,
   createOpticalOrderAction,
   createOpticalOrderInsuranceRequestAction,
-  addOpticalOrderAccessoryAction,
   createOpticalOrderFramePurchaseOrderAction,
   reserveReceivedOpticalOrderFrameAction,
   recordOpticalOrderPaymentAction,
@@ -71,10 +71,11 @@ type Order = {
   workflowStages: WorkflowStage[];
   issues: WorkflowIssue[];
   workflowDocuments: OpticalWorkflowDocumentItem[];
+  branchTransfer: OpticalBranchTransferOption | null;
 };
 type WorkflowEvent = { id: string; action: string; actorName: string; role: string | null; previousStatus: string | null; newStatus: string | null; notes: string | null; createdAt: string; relatedEventId: string | null; previousDueAt: string | null; newDueAt: string | null; previousAssignee: string | null; newAssignee: string | null };
 type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null };
-type WorkflowStage = { id: string; code: string; label: string; status: string; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; dueAt: string | null; events: WorkflowEvent[] };
+type WorkflowStage = { id: string; code: string; label: string; status: string; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; events: WorkflowEvent[] };
 type WorkflowIssue = { id: string; issueNumber: string; category: string; severity: string; status: string; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; correctiveAction: string | null; resolutionNotes: string | null };
 type Line = { key: number; productId: string; variantId: string; description: string; quantity: number; unitPrice: string };
 
@@ -108,6 +109,7 @@ const labNext: Record<string, string[]> = {
 export function OpticalOrderWorkspace({
   orders,
   branches,
+  transferBranches,
   bankAccounts,
   customers,
   employees,
@@ -125,6 +127,8 @@ export function OpticalOrderWorkspace({
   workflowTemplates,
   editableWorkflowTemplates,
   canManageGlobalTemplates,
+  workflowDepartments,
+  workflowRoles,
   workflowTasks,
   workflowTasksAsOf,
   labWorkstations,
@@ -134,6 +138,7 @@ export function OpticalOrderWorkspace({
 }: {
   orders: Order[];
   branches: Branch[];
+  transferBranches: { id: string; label: string }[];
   bankAccounts: BankAccountOption[];
   customers: Customer[];
   employees: Employee[];
@@ -151,6 +156,8 @@ export function OpticalOrderWorkspace({
   workflowTemplates: OpticalWorkflowTemplateOption[];
   editableWorkflowTemplates: OpticalWorkflowTemplateOption[];
   canManageGlobalTemplates: boolean;
+  workflowDepartments: { id: string; label: string }[];
+  workflowRoles: { id: string; label: string }[];
   workflowTasks: OpticalWorkflowTask[];
   workflowTasksAsOf: string;
   labWorkstations: LabWorkstationOption[];
@@ -239,7 +246,7 @@ export function OpticalOrderWorkspace({
       </div>
       <details className="order-history"><summary>Custody timeline · {custodyEvents.length}</summary>{custodyEvents.map((event) => <p key={event.id}><strong>{event.eventType.replaceAll("_", " ")}</strong> · {new Date(event.occurredAt).toLocaleString()} · {event.receivedByName ?? event.handedToName ?? "Recorded"}{event.identityRef ? ` · ID ${event.identityRef}` : ""}</p>)}</details>
     </details>}
-    {canManageWorkflow && view === "orders" && <OpticalWorkflowTemplateManager templates={editableWorkflowTemplates} branches={branches} canManageGlobal={canManageGlobalTemplates}/>}
+    {canManageWorkflow && view === "orders" && <OpticalWorkflowTemplateManager templates={editableWorkflowTemplates} branches={branches} canManageGlobal={canManageGlobalTemplates} departments={workflowDepartments} roles={workflowRoles}/>}
     {canViewWorkflow && view === "orders" && <OpticalWorkflowTaskQueue tasks={workflowTasks} now={workflowTasksAsOf}/>}
     {creating && <OrderForm branches={branches} bankAccounts={bankAccounts} baseCurrencyCode={baseCurrencyCode} customers={customers} employees={employees} products={products} prescriptions={prescriptions} workflowTemplates={workflowTemplates} busy={busy} onCancel={() => setCreating(false)} onSave={(payload) => run(createOpticalOrderAction, payload)} />}
     <div className="optical-order-list">
@@ -251,6 +258,15 @@ export function OpticalOrderWorkspace({
         {canManageWorkflow && <CustodyEventForm orderId={order.id} busy={busy} onSave={(payload) => void run(recordOpticalCustodyEventAction, payload)}/>}
         {["READY", "CUSTOMER_NOTIFIED"].includes(order.status) && Number(order.paidAmount) < Number(order.total) && <p className="order-note"><LocalizedText>Full payment is required before customer handover.</LocalizedText></p>}
         {order.notes && <p className="order-note">{order.notes}</p>}
+        <OpticalBranchTransfer
+          orderId={order.id}
+          currentBranchId={order.branchId}
+          branches={transferBranches}
+          transfer={order.branchTransfer}
+          canManage={canManageWorkflow}
+          busy={busy}
+          runAction={(action) => void runWorkflow(action)}
+        />
         {canViewWorkflow && <WorkflowPanel
           orderId={order.id}
           branchId={order.branchId}
@@ -259,6 +275,8 @@ export function OpticalOrderWorkspace({
           issues={order.issues}
           documents={order.workflowDocuments}
           employees={employees}
+          departments={workflowDepartments}
+          roles={workflowRoles}
           canManage={canManageWorkflow}
           canCreateInsurance={canCreateInsuranceRequests}
           canManageInsurance={canManageInsuranceRequests}
@@ -340,6 +358,8 @@ function WorkflowPanel({
   issues,
   documents,
   employees,
+  departments,
+  roles,
   canManage,
   canCreateInsurance,
   canManageInsurance,
@@ -360,6 +380,8 @@ function WorkflowPanel({
   issues: WorkflowIssue[];
   documents: OpticalWorkflowDocumentItem[];
   employees: Employee[];
+  departments: { id: string; label: string }[];
+  roles: { id: string; label: string }[];
   canManage: boolean;
   canCreateInsurance: boolean;
   canManageInsurance: boolean;
@@ -390,7 +412,7 @@ function WorkflowPanel({
           <span className={`status-pill status-${stage.status.toLowerCase()}`}><LocalizedText>{stage.status.replaceAll("_", " ")}</LocalizedText></span>
         </div>
         <p className="workflow-stage-meta">
-          {stage.assignedEmployeeName ? <><LocalizedText>Assigned</LocalizedText>: {stage.assignedEmployeeName}</> : stage.assignedDepartment ? <><LocalizedText>Assigned department</LocalizedText>: {stage.assignedDepartment}</> : <LocalizedText>Unassigned</LocalizedText>}
+          {stage.assignedEmployeeName ? <><LocalizedText>Assigned</LocalizedText>: {stage.assignedEmployeeName}</> : stage.assignedDepartment ? <><LocalizedText>Assigned department</LocalizedText>: {stage.assignedDepartment}</> : stage.assignedRoleName ? <><LocalizedText>Assigned role</LocalizedText>: {stage.assignedRoleName}</> : <LocalizedText>Unassigned</LocalizedText>}
           {stage.dueAt ? <> · <LocalizedText>Due</LocalizedText> {new Date(stage.dueAt).toLocaleDateString(locale === "ar" ? "ar-MA" : locale === "fr" ? "fr-FR" : "en-US")}</> : ""}
           {stage.required ? <> · <LocalizedText>Required</LocalizedText></> : <> · <LocalizedText>Optional</LocalizedText></>}
         </p>
@@ -402,7 +424,6 @@ function WorkflowPanel({
           busy={busy}
           runAction={runAction}
         />}
-        {stage.code === "ACCESSORIES" && !["COMPLETED", "SKIPPED"].includes(stage.status) && <AccessoryReservationForm orderId={orderId} products={products} busy={busy} runAction={runAction}/>}
         {stage.code === "DELIVERED" && !isFullyPaid && <p className="order-note"><LocalizedText>Full payment is required before customer handover.</LocalizedText></p>}
         {stage.code === "DELIVERED" && <p className="order-note"><LocalizedText>Record a notified, fully paid customer handover in the custody section to complete delivery.</LocalizedText></p>}
         {stage.code === "FRAME_REQUEST" && !["COMPLETED", "SKIPPED"].includes(stage.status) && <FrameProcurementAction
@@ -431,17 +452,38 @@ function WorkflowPanel({
           <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
+            runAction(() => updateOpticalOrderWorkflowStageAction({
+              stageId: stage.id,
+              action: "ROUTE_TO_GROUP",
+              assignedDepartmentId: String(form.get("assignedDepartmentId") ?? ""),
+              assignedRoleId: String(form.get("assignedRoleId") ?? ""),
+              notes: "",
+            }));
+          }}>
+            <select aria-label={`${t("Claimable department/team")} ${t(stage.label)}`} name="assignedDepartmentId" defaultValue={stage.assignedDepartmentId ?? ""}>
+              <option value="">{t("Any department")}</option>
+              {departments.map((department) => <option key={department.id} value={department.id}>{department.label}</option>)}
+            </select>
+            <select aria-label={`${t("Claimable role")} ${t(stage.label)}`} name="assignedRoleId" defaultValue={stage.assignedRoleId ?? ""}>
+              <option value="">{t("Any role")}</option>
+              {roles.map((role) => <option key={role.id} value={role.id}>{role.label}</option>)}
+            </select>
+            <button type="submit" className="text-button" disabled={busy}><LocalizedText>Route to claimable team</LocalizedText></button>
+          </form>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "SET_DEADLINE", dueAt: String(form.get("dueAt") ?? ""), notes: "" }));
           }}>
             <input aria-label={`${t("Deadline for")} ${t(stage.label)}`} name="dueAt" type="date" required defaultValue={stage.dueAt?.slice(0, 10) ?? ""}/>
             <button type="submit" className="text-button" disabled={busy}><LocalizedText>Set deadline</LocalizedText></button>
           </form>
           {stage.status === "READY" && <button className="secondary-button" disabled={busy} onClick={() => runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "START", notes: "" }))}><LocalizedText>Start</LocalizedText></button>}
-          {["READY", "IN_PROGRESS"].includes(stage.status) && stage.code !== "DELIVERED" && <form onSubmit={(event) => {
+          {stage.status === "IN_PROGRESS" && stage.code !== "DELIVERED" && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "COMPLETE", notes: String(form.get("notes") ?? "") }));
-          }}><input name="notes" required={["FRAME_REQUEST", "CUSTOMER_NOTIFICATION"].includes(stage.code)} minLength={stage.code === "FRAME_REQUEST" ? 10 : 3} maxLength={1000} placeholder={t(stage.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : stage.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was notified" : "Confirmation note")}/><button type="submit" className="primary-button action-button" disabled={busy || (stage.code === "DELIVERED" && !isFullyPaid)}><LocalizedText>Confirm complete</LocalizedText></button></form>}
+          }}><>{["FRAME_REQUEST", "CUSTOMER_NOTIFICATION"].includes(stage.code) && <input name="notes" required minLength={stage.code === "FRAME_REQUEST" ? 10 : 3} maxLength={1000} placeholder={t(stage.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Record how and when the customer was notified")}/>}</><button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Confirm complete</LocalizedText></button></form>}
           {["READY", "IN_PROGRESS"].includes(stage.status) && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
@@ -452,6 +494,11 @@ function WorkflowPanel({
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "REOPEN", notes: String(form.get("notes") ?? "") }));
           }}><input name="notes" required minLength={3} maxLength={1000} placeholder={t("Correction reason")}/><button type="submit" className="text-button" disabled={busy}><LocalizedText>Return for correction</LocalizedText></button></form>}
+          {!stage.required && stage.status === "READY" && <form onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "SKIP", notes: String(form.get("notes") ?? "") }));
+          }}><input name="notes" required minLength={3} maxLength={1000} placeholder={t("Why this optional step was not required")}/><button type="submit" className="text-button" disabled={busy}><LocalizedText>Record not required</LocalizedText></button></form>}
         </div>}
         {!!stage.events.length && <details className="workflow-stage-history">
           <summary><LocalizedText>Confirmation history</LocalizedText> · {stage.events.length}</summary>
@@ -601,58 +648,6 @@ export function InsuranceWorkflowAction({
       <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Create insurance request</LocalizedText></button>
     </form> : <p><LocalizedText>No linked insurance request. Ask an authorized insurance user to create one.</LocalizedText></p>}
   </section>;
-}
-
-export function AccessoryReservationForm({
-  orderId,
-  products,
-  busy,
-  runAction,
-}: {
-  orderId: string;
-  products: CatalogItem[];
-  busy: boolean;
-  runAction: (action: () => Promise<{ error?: string; success?: string }>) => void;
-}) {
-  const accessories = products.filter((product) => product.productType === "OPTICAL_ACCESSORY" && product.inventoryTracked);
-  const [productId, setProductId] = useState(accessories[0]?.id ?? "");
-  const selectedProduct = accessories.find((product) => product.id === productId);
-  const [variantId, setVariantId] = useState(selectedProduct?.variants[0]?.id ?? "");
-  const { t } = useI18n();
-
-  if (!accessories.length) return <p><LocalizedText>No active stock-tracked accessories are available to add.</LocalizedText></p>;
-  return <form className="workflow-accessory-form" onSubmit={(event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    runAction(() => addOpticalOrderAccessoryAction({
-      orderId,
-      productId,
-      variantId,
-      quantity: Number(form.get("quantity") ?? 1),
-    }));
-  }}>
-    <label><LocalizedText>Accessory</LocalizedText>
-      <SearchableSelect
-        ariaLabel={t("Accessory")}
-        value={productId}
-        options={accessories.map((product) => ({ value: product.id, label: `${product.sku} · ${product.name}` }))}
-        onChange={(value) => {
-          setProductId(value);
-          setVariantId(accessories.find((product) => product.id === value)?.variants[0]?.id ?? "");
-        }}
-      />
-    </label>
-    {selectedProduct?.variants.length ? <label><LocalizedText>Variant</LocalizedText>
-      <SearchableSelect
-        ariaLabel={t("Variant")}
-        value={variantId}
-        options={selectedProduct.variants.map((variant) => ({ value: variant.id, label: `${variant.sku} · ${[variant.color, variant.size].filter(Boolean).join(" ")}` }))}
-        onChange={setVariantId}
-      />
-    </label> : null}
-    <label><LocalizedText>Quantity</LocalizedText><input name="quantity" type="number" min={1} max={100} step={1} required defaultValue={1}/></label>
-    <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Add and reserve</LocalizedText></button>
-  </form>;
 }
 
 export function FrameProcurementAction({
