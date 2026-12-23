@@ -352,7 +352,12 @@ export async function resetPasswordAction(_previous: { error?: string; success?:
         passwordResetTokenHash: hashToken(parsed.data.token),
         passwordResetExpiresAt: { gt: new Date() },
       },
-      data: { passwordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null },
+      data: {
+        passwordHash,
+        passwordResetTokenHash: null,
+        passwordResetExpiresAt: null,
+        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+      },
     });
     if (!updated.count) return false;
     await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
@@ -362,5 +367,8 @@ export async function resetPasswordAction(_previous: { error?: string; success?:
     return true;
   });
   if (!reset) return { error: "This reset link has already been used or expired. Ask an administrator for a new one." };
+  revalidatePath("/account-requests");
+  revalidatePath("/users");
+  revalidatePath("/dashboard");
   return { success: "Password reset successfully. You can now sign in." };
 }

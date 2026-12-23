@@ -100,9 +100,9 @@ const requestSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: z.email().max(254).transform((value) => value.toLowerCase()),
   phone: z.string().trim().min(5).max(32),
-  branchId: z.uuid(),
-  position: z.string().trim().min(2).max(100),
-  reason: z.string().trim().min(10).max(1500),
+  branchId: z.union([z.uuid(), z.literal("")]).optional().transform((value) => value || undefined),
+  position: z.string().trim().max(100).optional().default(""),
+  reason: z.string().trim().max(1500).optional().default(""),
 });
 
 export async function accountRequestAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
@@ -123,11 +123,13 @@ export async function accountRequestAction(_previous: ActionState, formData: For
   const existingUser = await prisma.user.findUnique({ where: { email: parsed.data.email } });
   if (existingUser) return { error: "This email already has an account. Contact your administrator." };
 
-  const branch = await prisma.branch.findFirst({
-    where: { id: parsed.data.branchId, organizationId: organization.id, onboardingStatus: { notIn: [BranchOnboardingStatus.SUSPENDED, BranchOnboardingStatus.CLOSED] } },
-    select: { id: true },
-  });
-  if (!branch) return { error: "Choose a branch in this organization that is not closed or suspended." };
+  const branch = parsed.data.branchId
+    ? await prisma.branch.findFirst({
+        where: { id: parsed.data.branchId, organizationId: organization.id, onboardingStatus: { notIn: [BranchOnboardingStatus.SUSPENDED, BranchOnboardingStatus.CLOSED] } },
+        select: { id: true },
+      })
+    : null;
+  if (parsed.data.branchId && !branch) return { error: "Choose a branch in this organization that is not closed or suspended." };
 
   const duplicate = await prisma.accountRequest.findFirst({
     where: { email: parsed.data.email, status: { in: [AccountRequestStatus.PENDING, AccountRequestStatus.UNDER_REVIEW, AccountRequestStatus.NEEDS_INFORMATION] } },
@@ -141,7 +143,7 @@ export async function accountRequestAction(_previous: ActionState, formData: For
         fullName: parsed.data.fullName,
         email: parsed.data.email,
         phone: parsed.data.phone,
-        requestedBranchId: branch.id,
+        requestedBranchId: branch?.id ?? null,
         requestedPosition: parsed.data.position,
         reason: parsed.data.reason,
       },
@@ -152,7 +154,7 @@ export async function accountRequestAction(_previous: ActionState, formData: For
         action: "account_request.created",
         entity: "AccountRequest",
         entityId: request.id,
-        branchId: branch.id,
+        branchId: branch?.id ?? null,
       },
     });
   });
@@ -1969,34 +1971,96 @@ export async function checkoutSaleAction(input: {
 
 export async function reviewAccountRequestAction(input: {
   requestId: string;
-  action: "start_review" | "request_information" | "approve" | "reject" | "expire";
+  action: "start_review" | "request_information" | "approve" | "reject" | "expire" | "resend_activation" | "resend_password_setup";
   roleId?: string;
   branchId?: string;
   note?: string;
+  activationMode?: "invite" | "activate_directly";
 }) {
   const user = await requirePermission("approve_account_requests");
   const parsed = z.object({
     requestId: z.uuid(),
-    action: z.enum(["start_review", "request_information", "approve", "reject", "expire"]),
+    action: z.enum(["start_review", "request_information", "approve", "reject", "expire", "resend_activation", "resend_password_setup"]),
     roleId: z.uuid().optional(),
     branchId: z.uuid().optional(),
     note: z.string().trim().max(2000).optional().default(""),
+    activationMode: z.enum(["invite", "activate_directly"]).optional().default("invite"),
   }).safeParse(input);
   if (!parsed.success) return { error: "Choose a valid account request action." };
-  if (parsed.data.action === "approve") await requirePermission("invite_users");
+  if (["approve", "resend_activation", "resend_password_setup"].includes(parsed.data.action)) await requirePermission("invite_users");
   const prisma = getPrisma();
+  const isResend = ["resend_activation", "resend_password_setup"].includes(parsed.data.action);
   const request = await prisma.accountRequest.findFirst({
     where: {
       id: parsed.data.requestId,
       organizationId: user.organizationId,
-      status: { in: [AccountRequestStatus.PENDING, AccountRequestStatus.UNDER_REVIEW, AccountRequestStatus.NEEDS_INFORMATION] },
-      ...(!user.scopeAllBranches ? { requestedBranchId: { in: user.branchIds } } : {}),
+      ...(isResend
+        ? { status: AccountRequestStatus.APPROVED }
+        : { status: { in: [AccountRequestStatus.PENDING, AccountRequestStatus.UNDER_REVIEW, AccountRequestStatus.NEEDS_INFORMATION] } }),
+      ...(!user.scopeAllBranches
+        ? isResend
+          ? { assignedBranchId: { in: user.branchIds } }
+          : { OR: [{ requestedBranchId: { in: user.branchIds } }, { requestedBranchId: null }] }
+        : {}),
     },
   });
   if (!request) return { error: "This request is already closed, outside your branch scope, or does not exist." };
   if (request.email === user.email) return { error: "You cannot review your own account request." };
 
-  if (parsed.data.action !== "approve") {
+  if (parsed.data.action === "resend_activation" || parsed.data.action === "resend_password_setup") {
+    const account = await prisma.user.findFirst({
+      where: { organizationId: user.organizationId, email: request.email },
+      select: { id: true, status: true, onboardingStatus: true, emailVerifiedAt: true, passwordResetTokenHash: true },
+    });
+    if (!account) return { error: "The approved request has no linked user account." };
+    const isActivation = parsed.data.action === "resend_activation";
+    if (isActivation && (account.status !== "INACTIVE" || account.onboardingStatus !== UserOnboardingStatus.PENDING_ACCEPTANCE)) {
+      return { error: "This account is no longer waiting for activation." };
+    }
+    if (!isActivation && (account.status !== "ACTIVE" || account.emailVerifiedAt || !account.passwordResetTokenHash)) {
+      return { error: "This account is no longer waiting for initial password setup." };
+    }
+
+    const rawToken = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + (isActivation ? 48 : 1) * 60 * 60 * 1000);
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.user.updateMany({
+        where: isActivation
+          ? { id: account.id, status: "INACTIVE", onboardingStatus: UserOnboardingStatus.PENDING_ACCEPTANCE }
+          : { id: account.id, status: "ACTIVE", emailVerifiedAt: null, passwordResetTokenHash: { not: null } },
+        data: isActivation
+          ? { activationTokenHash: hashToken(rawToken), activationExpiresAt: expiresAt }
+          : { passwordResetTokenHash: hashToken(rawToken), passwordResetExpiresAt: expiresAt },
+      });
+      if (!changed.count) return false;
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: isActivation ? "account.activation_link_reissued" : "account.password_setup_link_reissued",
+          entity: "User",
+          entityId: account.id,
+          branchId: request.assignedBranchId,
+        },
+      });
+      return true;
+    });
+    if (!updated) return { error: "The account status changed while the link was being issued. Refresh and try again." };
+    revalidatePath("/account-requests");
+    revalidatePath("/users");
+    const path = isActivation ? "/activate" : "/reset-password";
+    const link = `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}${path}?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(request.email)}`;
+    return isActivation
+      ? { success: "Activation link reissued. It expires in 48 hours.", activationUrl: link }
+      : { success: "Password setup link reissued. It expires in one hour.", passwordSetupUrl: link };
+  }
+
+  if (
+    parsed.data.action === "start_review" ||
+    parsed.data.action === "request_information" ||
+    parsed.data.action === "reject" ||
+    parsed.data.action === "expire"
+  ) {
     if (parsed.data.action === "request_information" && parsed.data.note.length < 5) {
       return { error: "Add a clear note describing the information required." };
     }
@@ -2070,12 +2134,20 @@ export async function reviewAccountRequestAction(input: {
         select: { id: true },
       })
     : null;
-  if (!branch) return { error: "The requested branch is no longer available." };
+  if (!branch) return { error: "Choose an available branch before approving this request." };
 
-  const rawActivationToken = randomBytes(32).toString("base64url");
-  const activationTokenHash = hashToken(rawActivationToken);
+  const activateDirectly = parsed.data.activationMode === "activate_directly";
+  const rawToken = randomBytes(32).toString("base64url");
   const randomPasswordHash = await hash(randomBytes(32).toString("base64url"), 12);
-  const activationUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/activate?token=${encodeURIComponent(rawActivationToken)}&email=${encodeURIComponent(request.email)}`;
+  const linkExpiresAt = new Date(Date.now() + (activateDirectly ? 60 : 60 * 48) * 60 * 1000);
+  const userStatus = activateDirectly ? "ACTIVE" : "INACTIVE";
+  const onboardingStatus = activateDirectly ? UserOnboardingStatus.ACTIVE : UserOnboardingStatus.PENDING_ACCEPTANCE;
+  const activationUrl = activateDirectly
+      ? undefined
+      : `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/activate?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(request.email)}`;
+  const passwordSetupUrl = activateDirectly
+      ? `${process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"}/reset-password?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(request.email)}`
+      : undefined;
 
   try {
     const created = await prisma.$transaction(async (tx) => {
@@ -2106,10 +2178,12 @@ export async function reviewAccountRequestAction(input: {
           passwordHash: randomPasswordHash,
           fullName: request.fullName,
           phone: request.phone,
-          status: "INACTIVE",
-          onboardingStatus: UserOnboardingStatus.PENDING_ACCEPTANCE,
-          activationTokenHash,
-          activationExpiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+          status: userStatus,
+          onboardingStatus,
+          activationTokenHash: activateDirectly ? null : hashToken(rawToken),
+          activationExpiresAt: activateDirectly ? null : linkExpiresAt,
+          passwordResetTokenHash: activateDirectly ? hashToken(rawToken) : null,
+          passwordResetExpiresAt: activateDirectly ? linkExpiresAt : null,
         },
       });
       await tx.userRole.create({ data: { userId: createdUser.id, roleId: role.id } });
@@ -2119,13 +2193,13 @@ export async function reviewAccountRequestAction(input: {
           userId: createdUser.id,
           branchId: branch.id,
           employeeNumber,
-          position: request.requestedPosition,
-          status: "INACTIVE",
+          position: request.requestedPosition || role.name,
+          status: userStatus,
           joiningDate: new Date(),
         },
       });
       await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "account_request.approved", entity: "AccountRequest", entityId: request.id, branchId: branch.id, metadata: { assignedRoleId: role.id, assignedRole: role.name, assignedBranchId: branch.id, onboardingStatus: UserOnboardingStatus.PENDING_ACCEPTANCE } },
+        data: { organizationId: user.organizationId, actorId: user.id, action: "account_request.approved", entity: "AccountRequest", entityId: request.id, branchId: branch.id, metadata: { assignedRoleId: role.id, assignedRole: role.name, assignedBranchId: branch.id, onboardingStatus, activationMode: parsed.data.activationMode } },
       });
       return true;
     });
@@ -2140,7 +2214,9 @@ export async function reviewAccountRequestAction(input: {
   revalidatePath("/account-requests");
   revalidatePath("/users");
   revalidatePath("/dashboard");
-  return { success: "Approved. Share this one-time activation link with the employee.", activationUrl };
+  return activateDirectly
+    ? { success: "Approved and activated. Share the one-time password setup link; it expires in one hour.", passwordSetupUrl }
+    : { success: "Approved. Share the one-time activation link; it expires in 48 hours.", activationUrl };
 }
 
 export async function respondToAccountRequestAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
@@ -2226,5 +2302,8 @@ export async function activateAccountAction(_previous: ActionState, formData: Fo
     await tx.employee.updateMany({ where: { userId: user.id }, data: { status: "ACTIVE" } });
     await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "account.activated", entity: "User", entityId: user.id } });
   });
+  revalidatePath("/account-requests");
+  revalidatePath("/users");
+  revalidatePath("/dashboard");
   return { success: "Your account is active. You can now sign in." };
 }

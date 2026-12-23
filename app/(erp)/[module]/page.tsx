@@ -2430,7 +2430,13 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.accountRequest.findMany({
         where: {
           organizationId: user.organizationId,
-          ...(!user.scopeAllBranches ? { requestedBranchId: { in: user.branchIds } } : {}),
+          ...(!user.scopeAllBranches ? {
+            OR: [
+              { status: { in: ["PENDING", "UNDER_REVIEW", "NEEDS_INFORMATION"] }, OR: [{ requestedBranchId: { in: user.branchIds } }, { requestedBranchId: null }] },
+              { status: "APPROVED", assignedBranchId: { in: user.branchIds } },
+              { status: { in: ["REJECTED", "EXPIRED"] }, OR: [{ requestedBranchId: { in: user.branchIds } }, { assignedBranchId: { in: user.branchIds } }, { requestedBranchId: null, assignedBranchId: null }] },
+            ],
+          } : {}),
         },
         include: {
           requestedBranch: { select: { id: true, name: true, city: true } },
@@ -2447,6 +2453,21 @@ export default async function ModulePage({ params, searchParams }: {
         orderBy: { name: "asc" },
       }),
     ]);
+    const approvedEmails = requests.filter((request) => request.status === "APPROVED").map((request) => request.email);
+    const approvedUsers = approvedEmails.length ? await prisma.user.findMany({
+      where: { organizationId: user.organizationId, email: { in: approvedEmails } },
+      select: {
+        email: true,
+        status: true,
+        onboardingStatus: true,
+        emailVerifiedAt: true,
+        activationTokenHash: true,
+        activationExpiresAt: true,
+        passwordResetTokenHash: true,
+        passwordResetExpiresAt: true,
+      },
+    }) : [];
+    const approvedUserByEmail = new Map(approvedUsers.map((approvedUser) => [approvedUser.email, approvedUser]));
     const reviewerIds = requests.flatMap((request) => request.reviewedBy ? [request.reviewedBy] : []);
     const reviewers = reviewerIds.length ? await prisma.user.findMany({ where: { id: { in: reviewerIds }, organizationId: user.organizationId }, select: { id: true, fullName: true } }) : [];
     const reviewerById = new Map(reviewers.map((reviewer) => [reviewer.id, reviewer.fullName]));
@@ -2469,6 +2490,16 @@ export default async function ModulePage({ params, searchParams }: {
           requestedBranch: record.requestedBranch,
           assignedBranch: record.assignedBranch,
           assignedRole: record.assignedRole,
+          linkedUser: (() => {
+            const linkedUser = approvedUserByEmail.get(record.email);
+            return linkedUser ? {
+              status: linkedUser.status,
+              activationPending: linkedUser.status === "INACTIVE" && linkedUser.onboardingStatus === "PENDING_ACCEPTANCE",
+              activationExpiresAt: linkedUser.activationExpiresAt?.toISOString() ?? null,
+              passwordSetupPending: linkedUser.status === "ACTIVE" && !linkedUser.emailVerifiedAt && Boolean(linkedUser.passwordResetTokenHash),
+              passwordSetupExpiresAt: linkedUser.passwordResetExpiresAt?.toISOString() ?? null,
+            } : null;
+          })(),
         }))} roles={roles} branches={branches}/></section>
       </div>
     );

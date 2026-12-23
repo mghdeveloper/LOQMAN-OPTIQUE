@@ -720,6 +720,9 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .modal-head p { margin:6px 0 0; color:#7b8c9b; font-size:12px; }
 .modal-fields { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
 .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.account-request-group { display:grid; gap:10px; margin-top:22px; }
+.account-request-group h2 { margin:0; color:#1e4059; font-size:16px; }
+.account-request-group>p { margin:0; color:#728698; font-size:12px; }
 .request-list { display:grid; gap:12px; }
 .request-card { padding:17px; border:1px solid var(--line); border-radius:11px; }
 .request-title { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
@@ -753,6 +756,8 @@ button:disabled { opacity:.58; cursor:not-allowed; }
   .branch-context { font-size:0; padding:0 8px; }
   .modal-fields { grid-template-columns:1fr; }
   .request-meta { gap:12px; }
+  .activation-box { align-items:flex-start; flex-direction:column; }
+  .activation-box>div { max-width:100%; }
 }
 .pos-layout { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(320px,.8fr); gap:15px; margin-bottom:18px; }
 .pos-products { min-width:0; }
