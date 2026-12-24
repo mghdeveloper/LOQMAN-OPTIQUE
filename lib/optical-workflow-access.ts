@@ -26,7 +26,8 @@ export function canActOnOpticalWorkflowStage(input: {
   workspaceOnly: boolean;
   hasStepPermission?: boolean;
 }) {
-  if (input.hasStepPermission) return true;
+  if (input.hasStepPermission === false) return false;
+  if (input.hasStepPermission === true) return true;
   if (input.workspaceOnly) return Boolean(input.employeeId && input.employeeId === input.assignedEmployeeId);
   return input.isSupervisor
     || input.userId === input.branchManagerUserId

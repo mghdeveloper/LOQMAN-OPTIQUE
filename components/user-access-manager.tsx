@@ -15,6 +15,7 @@ import {
 import { transitionUserAccessAction } from "@/app/onboarding-actions";
 import { SearchableSelect } from "@/components/searchable-select";
 import { useI18n } from "@/components/language-provider";
+import { ALL_WORKFLOW_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 
 type Permission = { id: string; code: string; description: string | null };
 type UserRow = {
@@ -61,6 +62,7 @@ const resourceNames: Record<string, string> = {
 };
 
 function resourceFor(code: string) {
+  if ((ALL_WORKFLOW_PERMISSIONS as readonly string[]).includes(code)) return "Optical workflow steps";
   const resource = code.replace(/^(view|create|edit|manage|approve|export|invite|receive|adjust|transfer|delete)_/, "");
   return resourceNames[resource] ?? resource.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
@@ -120,10 +122,16 @@ export function UserAccessManager({
   const [userPhone, setUserPhone] = useState("");
   const [userPosition, setUserPosition] = useState("");
   const [userWorkspaceOnly, setUserWorkspaceOnly] = useState(false);
+  const [showAllWorkspacePermissions, setShowAllWorkspacePermissions] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleDescription, setNewRoleDescription] = useState("");
   const [resetUrl, setResetUrl] = useState("");
   const groups = useMemo(() => groupPermissions(permissions), [permissions]);
+  const workflowGroups = useMemo(
+    () => groups.filter(([group]) => group === "Optical workflow steps"),
+    [groups],
+  );
+  const visibleUserGroups = userWorkspaceOnly && !showAllWorkspacePermissions ? workflowGroups : groups;
   const selectedRole = roles.find((role) => role.id === selectedRoleId) ?? null;
   const filteredUsers = users.filter((user) =>
     `${user.fullName} ${user.email} ${user.position} ${user.branch} ${user.roles.join(" ")}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
@@ -171,6 +179,7 @@ export function UserAccessManager({
     setUserPhone(user.phone ?? "");
     setUserPosition(user.position);
     setUserWorkspaceOnly(user.workspaceOnly);
+    setShowAllWorkspacePermissions(false);
   }
 
   function toggle(values: string[], id: string, update: (next: string[]) => void) {
@@ -256,9 +265,22 @@ export function UserAccessManager({
               ...current,
               ...Object.fromEntries(assignablePermissionIds.map((permissionId) => [permissionId, true])),
             }))}><CheckCircle2 size={14}/>{t("Allow all permissions you can grant")}</button>
-            <span>{t("Bulk grants remain limited to permissions your account is authorized to assign.")}</span>
+            {userWorkspaceOnly && <button type="button" className="secondary-button action-button" onClick={() => setShowAllWorkspacePermissions((value) => !value)}>
+              {showAllWorkspacePermissions ? t("Show workflow permissions only") : t("Show all permissions")}
+            </button>}
+            <span>{userWorkspaceOnly && !showAllWorkspacePermissions ? t("Simplified view: showing only optical workflow step permissions for this workspace-only employee.") : t("Bulk grants remain limited to permissions your account is authorized to assign.")}</span>
           </div>
-          <PermissionMatrix groups={groups} mode="user" values={userOverrides} onOverride={(permissionId, value) => setUserOverrides((current) => ({ ...current, [permissionId]: value }))}/>
+          {userWorkspaceOnly && !showAllWorkspacePermissions ? <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10, marginTop: 10 }}>
+            {(workflowGroups[0]?.[1] ?? []).map((permission) => <div className="user-override" key={permission.id} title={permission.description ?? permission.code} style={{ padding: 10, border: "1px solid var(--line)", borderRadius: 10, background: "#fff" }}>
+              <strong style={{ display: "block", fontSize: 13 }}>{t(permission.code.replaceAll("_", " "))}</strong>
+              {permission.description && <small style={{ display: "block", color: "#64748b", margin: "3px 0 8px" }}>{permission.description}</small>}
+              <div role="group" aria-label={`${t(permission.code.replaceAll("_", " "))} override`}>
+                <button type="button" aria-pressed={userOverrides[permission.id] === null || userOverrides[permission.id] === undefined} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: null }))}>{t("Role")}</button>
+                <button type="button" aria-pressed={userOverrides[permission.id] === true} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: true }))}>{t("Allow")}</button>
+                <button type="button" aria-pressed={userOverrides[permission.id] === false} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: false }))}>{t("Deny")}</button>
+              </div>
+            </div>)}
+          </div> : <PermissionMatrix groups={visibleUserGroups} mode="user" values={userOverrides} onOverride={(permissionId, value) => setUserOverrides((current) => ({ ...current, [permissionId]: value }))}/>}
           <div className="admin-save-row"><button type="button" className="primary-button action-button" disabled={busy !== ""} onClick={() => void run(`${user.id}:policy`, () => saveUserAccessPolicyAction({
             userId: user.id,
             fullName: userFullName,

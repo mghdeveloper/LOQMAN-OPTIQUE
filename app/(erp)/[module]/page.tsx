@@ -35,6 +35,8 @@ import { WarehouseLocationWorkspace } from "@/components/warehouse-location-work
 import { LocalizedText } from "@/components/language-provider";
 import { InsuranceRequestsWorkspace } from "@/components/insurance-requests-workspace";
 import { NotificationCenter } from "@/components/notification-center";
+import { SystemSettingsWorkspace } from "@/components/system-settings-workspace";
+import { INSURANCE_TAX_SOURCE_TYPE } from "@/lib/insurance-tax";
 import { getFinanceDateRange } from "@/lib/finance-date-range";
 import { calculateCashSessionBalance, calculateMovementTotals, calculateOutstandingBalance, calculateSimplifiedOperatingResult } from "@/lib/finance-metrics";
 
@@ -113,6 +115,7 @@ export default async function ModulePage({ params, searchParams }: {
   let hrContent: React.ReactNode = null;
   let reportsContent: React.ReactNode = null;
   let usersContent: React.ReactNode = null;
+  let settingsContent: React.ReactNode = null;
   let insuranceRequestsContent: React.ReactNode = null;
   let notificationContent: React.ReactNode = null;
   let emptyMessage = `No ${config.title.toLocaleLowerCase()} records have been created yet.`;
@@ -516,13 +519,35 @@ export default async function ModulePage({ params, searchParams }: {
         branch: { select: { name: true } },
         customer: { select: { id: true, customerNumber: true, fullName: true, phone: true, email: true } },
         sale: { select: { id: true, number: true, total: true, balanceAmount: true, status: true, createdAt: true } },
-        opticalOrder: { select: { id: true, number: true, total: true, paidAmount: true, createdAt: true, branch: { select: { name: true } } } },
+        opticalOrder: { select: { id: true, number: true, total: true, paidAmount: true, insuranceTaxAmount: true, createdAt: true, branch: { select: { name: true } } } },
         createdBy: { select: { fullName: true, email: true } },
       },
       orderBy: [{ status: "asc" }, { requestedAt: "asc" }],
       take: 500,
     });
-    insuranceRequestsContent = <InsuranceRequestsWorkspace
+    const insuranceTaxAgg = await prisma.financeEntry.aggregate({
+      where: {
+        organizationId: user.organizationId,
+        sourceType: INSURANCE_TAX_SOURCE_TYPE,
+        status: { not: "CANCELLED" },
+        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      },
+      _sum: { amount: true },
+      _count: { _all: true },
+    });
+    insuranceRequestsContent = <>
+      <div className="my-workspace-metrics" style={{ marginBottom: 16 }}>
+        <article>
+          <span><LocalizedText>Total insurance claims</LocalizedText></span>
+          <strong>{requests.length}</strong>
+        </article>
+        <article>
+          <span><LocalizedText>Automatic state insurance tax accrued</LocalizedText></span>
+          <strong>{Number(insuranceTaxAgg._sum.amount ?? 0).toFixed(2)} MAD</strong>
+          <small>{insuranceTaxAgg._count._all} <LocalizedText>tax entries posted to Finance</LocalizedText></small>
+        </article>
+      </div>
+      <InsuranceRequestsWorkspace
       canManage={user.roles.includes("Super Administrator") || user.permissions.has("manage_insurance_requests")}
       canViewCustomers={user.roles.includes("Super Administrator") || user.permissions.has("view_customers")}
       canViewSales={user.roles.includes("Super Administrator") || user.permissions.has("view_sales")}
@@ -555,7 +580,7 @@ export default async function ModulePage({ params, searchParams }: {
         } : null,
         createdBy: request.createdBy.fullName,
       }))}
-    />;
+    /></>;
   } else if (module === "prescriptions") {
     const branchFilter = user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
     const customerScope = user.scopeAllBranches ? {} : { OR: [
@@ -899,7 +924,7 @@ export default async function ModulePage({ params, searchParams }: {
   } else if (module === "purchasing") {
     const branchFilter = user.scopeAllBranches ? {} : { id: { in: user.branchIds } };
     const canViewLensDetails = user.roles.includes("Super Administrator") || user.permissions.has("view_prescriptions");
-    const [branches, suppliers, products, orders, lensRequirements, organization] = await Promise.all([
+    const [branches, suppliers, products, orders, lensRequirements, frameProcurements, workspaceLensStages, organization] = await Promise.all([
       prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, city: true }, orderBy: { name: "asc" } }),
       prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true, currencyCode: true }, orderBy: { name: "asc" }, take: 300 }),
       prisma.product.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, sku: true, name: true, purchaseCost: true, taxRate: true }, orderBy: { name: "asc" }, take: 500 }),
@@ -940,6 +965,43 @@ export default async function ModulePage({ params, searchParams }: {
           take: 200,
         })
         : Promise.resolve([]),
+      prisma.opticalFrameProcurementRequest.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+        },
+        include: {
+          opticalOrder: { select: { id: true, number: true, customer: { select: { fullName: true } } } },
+          branch: { select: { name: true } },
+          product: { select: { sku: true, name: true } },
+          supplier: { select: { name: true, currencyCode: true } },
+          purchaseOrder: { select: { id: true, number: true, status: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+      prisma.opticalOrderWorkflowStage.findMany({
+        where: {
+          organizationId: user.organizationId,
+          code: { in: ["LENS_SPECS_FORWARD", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"] },
+          ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+        },
+        include: {
+          order: {
+            select: {
+              id: true,
+              number: true,
+              status: true,
+              customer: { select: { fullName: true } },
+              branch: { select: { name: true } },
+              events: { orderBy: { createdAt: "desc" }, take: 5, select: { description: true, createdAt: true } },
+            },
+          },
+          assignedEmployee: { select: { fullName: true, user: { select: { fullName: true } } } },
+        },
+        orderBy: { updatedAt: "desc" },
+        take: 150,
+      }),
       prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
     ]);
     if (!organization) throw new Error("Organization not found while loading purchasing.");
@@ -1026,6 +1088,41 @@ export default async function ModulePage({ params, searchParams }: {
           canReceive={user.roles.includes("Super Administrator") || user.permissions.has("receive_goods")}
           currentUserId={user.id}
         />
+      </>;
+    }
+    if (frameProcurements.length || workspaceLensStages.length) {
+      operationsContent = <>
+        {operationsContent}
+        {frameProcurements.length > 0 && <section className="panel" style={{ marginTop: 18, padding: 18 }}>
+          <div className="panel-head"><h2 className="panel-title"><LocalizedText>Workspace frame procurement requests</LocalizedText> · {frameProcurements.length}</h2></div>
+          <div className="table-wrap"><table className="data-table">
+            <thead><tr><th><LocalizedText>Order</LocalizedText></th><th><LocalizedText>Customer</LocalizedText></th><th><LocalizedText>Branch</LocalizedText></th><th><LocalizedText>Frame</LocalizedText></th><th><LocalizedText>Supplier</LocalizedText></th><th><LocalizedText>PO</LocalizedText></th><th><LocalizedText>Status</LocalizedText></th></tr></thead>
+            <tbody>{frameProcurements.map((req) => <tr key={req.id}>
+              <td><a className="text-button" href={`/orders#optical-order-${req.opticalOrder.id}`}>{req.opticalOrder.number}</a></td>
+              <td>{req.opticalOrder.customer.fullName}</td>
+              <td>{req.branch.name}</td>
+              <td>{req.product.sku} · {req.product.name} × {req.quantity}</td>
+              <td>{req.supplier.name} ({req.supplier.currencyCode})</td>
+              <td>{req.purchaseOrder?.number ?? "—"}</td>
+              <td><span className={`status-pill status-${req.status.toLowerCase()}`}>{req.status.replaceAll("_", " ")}</span></td>
+            </tr>)}</tbody>
+          </table></div>
+        </section>}
+        {workspaceLensStages.length > 0 && <section className="panel" style={{ marginTop: 18, padding: 18 }}>
+          <div className="panel-head"><h2 className="panel-title"><LocalizedText>Workspace supplier lens workflow queue</LocalizedText> · {workspaceLensStages.length}</h2></div>
+          <div className="table-wrap"><table className="data-table">
+            <thead><tr><th><LocalizedText>Order</LocalizedText></th><th><LocalizedText>Customer</LocalizedText></th><th><LocalizedText>Origin branch</LocalizedText></th><th><LocalizedText>Stage</LocalizedText></th><th><LocalizedText>Status</LocalizedText></th><th><LocalizedText>Handled by</LocalizedText></th><th><LocalizedText>Latest note / supplier ref</LocalizedText></th></tr></thead>
+            <tbody>{workspaceLensStages.map((stage) => <tr key={stage.id}>
+              <td><a className="text-button" href={`/orders#optical-order-${stage.order.id}`}>{stage.order.number}</a></td>
+              <td>{stage.order.customer.fullName}</td>
+              <td>{stage.order.branch.name}</td>
+              <td><LocalizedText>{stage.label}</LocalizedText></td>
+              <td><span className={`status-pill status-${stage.status.toLowerCase()}`}>{stage.status.replaceAll("_", " ")}</span></td>
+              <td>{stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.fullName ?? "—"}</td>
+              <td>{stage.order.events.find((e) => e.description?.includes("Supplier ref:"))?.description ?? stage.order.events[0]?.description ?? "—"}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </section>}
       </>;
     }
   } else if (module === "pos") {
@@ -2654,11 +2751,50 @@ export default async function ModulePage({ params, searchParams }: {
       permissionIds: role.permissions.map(({ permissionId }) => permissionId),
       userCount: role._count.users,
     }))} permissions={permissions} branches={branches} canManageOrganizationRoles={user.scopeAllBranches}/>;
+  } else if (module === "settings") {
+    const [organization, mainHubBranch, insuranceTaxAgg, insuredOrdersCount] = await Promise.all([
+      prisma.organization.findUnique({
+        where: { id: user.organizationId },
+        select: {
+          name: true,
+          code: true,
+          baseCurrencyCode: true,
+          insuranceTaxEnabled: true,
+          insuranceTaxAmount: true,
+          insuranceTaxLabel: true,
+        },
+      }),
+      prisma.branch.findFirst({
+        where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true },
+        select: { id: true, name: true },
+      }),
+      prisma.financeEntry.aggregate({
+        where: { organizationId: user.organizationId, sourceType: INSURANCE_TAX_SOURCE_TYPE, status: { not: "CANCELLED" } },
+        _sum: { amount: true },
+      }),
+      prisma.opticalOrder.count({
+        where: { organizationId: user.organizationId, insuranceTaxRecordedAt: { not: null } },
+      }),
+    ]);
+    if (organization) {
+      settingsContent = <SystemSettingsWorkspace
+        organizationName={organization.name}
+        organizationCode={organization.code}
+        baseCurrencyCode={organization.baseCurrencyCode}
+        mainHubBranchId={mainHubBranch?.id ?? null}
+        mainHubBranchName={mainHubBranch?.name ?? null}
+        insuranceTaxEnabled={organization.insuranceTaxEnabled}
+        insuranceTaxAmount={organization.insuranceTaxAmount.toString()}
+        insuranceTaxLabel={organization.insuranceTaxLabel}
+        totalInsuranceTaxRecorded={insuranceTaxAgg._sum.amount?.toString() ?? "0"}
+        insuredOrdersCount={insuredOrdersCount}
+      />;
+    }
   }
 
   const Icon = config.icon;
   const supported = ["branches", "customers", "suppliers"].includes(module);
-  const showTable = !["branches", "products", "suppliers", "transfers", "purchasing", "customers", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "warehouses", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support", "insurance"].includes(module);
+  const showTable = !["branches", "products", "suppliers", "transfers", "purchasing", "customers", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "warehouses", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support", "insurance", "settings"].includes(module);
   const unconnectedModuleMessages: Record<string, string> = {
     budgets: "Budget planning, variance tracking and approval records do not yet have a dedicated data model.",
     "targets-commissions": "Sales target dashboards reuse HR performance records; commission and payout workflows are not connected yet.",
@@ -2688,10 +2824,11 @@ export default async function ModulePage({ params, searchParams }: {
         {hrContent}
         {reportsContent}
         {usersContent}
+        {settingsContent}
         {insuranceRequestsContent}
         {notificationContent}
         {showTable && <ModuleTable columns={columns} rows={rows} emptyMessage={emptyMessage}/>}
-        {!supported && !["branches", "products", "customers", "suppliers", "inventory", "warehouses", "pos", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support", "notifications"].includes(module) && (
+        {!supported && !["branches", "products", "customers", "suppliers", "inventory", "warehouses", "pos", "prescriptions", "orders", "laboratory", "appointments", "returns", "finance", "accounting", "hr", "reports", "users", "settings", "audit-center", "budgets", "targets-commissions", "marketing-loyalty", "logistics", "workflow-center", "customer-support", "notifications"].includes(module) && (
           <div className="module-info"><CheckCircle2 size={16}/>{unconnectedModuleMessages[module] ?? "This area is permission-protected. Its records will populate when the corresponding business workflow is connected."}</div>
         )}
       </section>

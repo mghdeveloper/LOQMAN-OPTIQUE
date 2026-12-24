@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Bell, CheckCircle2, ChevronDown, CircleAlert, CircleCheck, Clock3, ExternalLink, Plus, Search, ShieldAlert, X } from "lucide-react";
 import {
+  createCustomerForPosAction,
+  createCustomerPrescriptionAction,
   createOpticalOrderAction,
   createLabJobAction,
   recordOpticalCustodyEventAction,
@@ -138,6 +140,8 @@ export function MyWorkspace({
   lensRequirements,
   baseCurrencyCode,
   canCreateOrders,
+  canCreateCustomers = false,
+  canCreatePrescriptions = false,
   canOverridePrices = false,
   hasMainHub = false,
   canManageWorkflow,
@@ -175,6 +179,8 @@ export function MyWorkspace({
   lensRequirements: LensProcurementRequirementOption[];
   baseCurrencyCode: string;
   canCreateOrders: boolean;
+  canCreateCustomers?: boolean;
+  canCreatePrescriptions?: boolean;
   canOverridePrices?: boolean;
   hasMainHub?: boolean;
   canManageWorkflow: boolean;
@@ -195,6 +201,17 @@ export function MyWorkspace({
   const router = useRouter();
   const { t, locale } = useI18n();
   const [creating, setCreating] = useState(false);
+  const [quickPanel, setQuickPanel] = useState<"NONE" | "CUSTOMER" | "PRESCRIPTION">("NONE");
+  const [addedCustomers, setAddedCustomers] = useState<WorkspaceCustomer[]>([]);
+  const [addedPrescriptions, setAddedPrescriptions] = useState<WorkspacePrescription[]>([]);
+  const localCustomers = useMemo(() => {
+    const existingIds = new Set(customers.map((c) => c.id));
+    return [...addedCustomers.filter((c) => !existingIds.has(c.id)), ...customers];
+  }, [addedCustomers, customers]);
+  const localPrescriptions = useMemo(() => {
+    const existingIds = new Set(prescriptions.map((p) => p.id));
+    return [...addedPrescriptions.filter((p) => !existingIds.has(p.id)), ...prescriptions];
+  }, [addedPrescriptions, prescriptions]);
   const [busy, setBusy] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<WorkspaceToast[]>([]);
@@ -206,7 +223,7 @@ export function MyWorkspace({
   const [taskFilter, setTaskFilter] = useState<"ALL" | "OVERDUE" | "ATTENTION">("ALL");
   const [activeQueue, setActiveQueue] = useState<WorkspaceQueueKey>("ALL");
   const permissionSet = useMemo(() => new Set(userPermissions), [userPermissions]);
-  const isFullWorkflowManager = userRoles.includes("Super Administrator") || permissionSet.has("manage_optical_workflow");
+  const isFullWorkflowManager = userRoles.includes("Super Administrator");
   const availableQueues = useMemo(() => WORKSPACE_QUEUE_META.filter((queue) => {
     if (queue.key === "ALL") return true;
     if (isFullWorkflowManager) return true;
@@ -328,7 +345,11 @@ export function MyWorkspace({
         <h1><LocalizedText>My Workspace</LocalizedText></h1>
         <p><LocalizedText>Welcome</LocalizedText>, {employeeName} · <LocalizedText>{employeePosition}</LocalizedText></p>
       </div>
-      {canCreateOrders && <button className="primary-button action-button" onClick={() => setCreating((value) => !value)}><Plus size={16}/><LocalizedText>New optical order</LocalizedText></button>}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {canCreateCustomers && <button type="button" className="secondary-button action-button" onClick={() => setQuickPanel((current) => current === "CUSTOMER" ? "NONE" : "CUSTOMER")}><Plus size={16}/><LocalizedText>New customer</LocalizedText></button>}
+        {canCreatePrescriptions && <button type="button" className="secondary-button action-button" onClick={() => setQuickPanel((current) => current === "PRESCRIPTION" ? "NONE" : "PRESCRIPTION")}><Plus size={16}/><LocalizedText>New prescription</LocalizedText></button>}
+        {canCreateOrders && <button className="primary-button action-button" onClick={() => setCreating((value) => !value)}><Plus size={16}/><LocalizedText>New optical order</LocalizedText></button>}
+      </div>
     </header>
 
     <section className="my-workspace-metrics" aria-label={t("My work summary")}>
@@ -367,16 +388,115 @@ export function MyWorkspace({
         />
       </article>)}
     </section>}
+    {quickPanel === "CUSTOMER" && canCreateCustomers && <section className="panel my-workspace-create-order">
+      <div className="panel-head"><h2 className="panel-title"><LocalizedText>Add new customer</LocalizedText></h2><button className="text-button" type="button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Close</LocalizedText></button></div>
+      <form className="prescription-form-grid" onSubmit={async (event) => {
+        event.preventDefault();
+        const formElement = event.currentTarget;
+        const form = new FormData(formElement);
+        setBusy(true);
+        try {
+          const result = await createCustomerForPosAction({
+            branchId: employeeBranchId,
+            fullName: String(form.get("fullName") ?? ""),
+            phone: String(form.get("phone") ?? ""),
+            email: String(form.get("email") ?? ""),
+          });
+          if (result.error) {
+            notify(result.error, "error");
+          } else if (result.customer) {
+            const added = result.customer;
+            setAddedCustomers((current) => current.some((c) => c.id === added.id) ? current : [{ id: added.id, label: added.fullName }, ...current]);
+            notify(result.success ?? "Customer added.", "success");
+            formElement.reset();
+            setQuickPanel("NONE");
+            router.refresh();
+          }
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <label><LocalizedText>Full name</LocalizedText><input name="fullName" required minLength={2} maxLength={120}/></label>
+        <label><LocalizedText>Phone</LocalizedText><input name="phone" required minLength={5} maxLength={32}/></label>
+        <label><LocalizedText>Email (optional)</LocalizedText><input name="email" type="email" maxLength={254}/></label>
+        <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Cancel</LocalizedText></button><button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Save customer</LocalizedText></button></div>
+      </form>
+    </section>}
+    {quickPanel === "PRESCRIPTION" && canCreatePrescriptions && <section className="panel my-workspace-create-order">
+      <div className="panel-head"><h2 className="panel-title"><LocalizedText>Add detailed prescription</LocalizedText></h2><button className="text-button" type="button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Close</LocalizedText></button></div>
+      <form className="prescription-form-grid" onSubmit={async (event) => {
+        event.preventDefault();
+        const formElement = event.currentTarget;
+        const form = new FormData(formElement);
+        const text = (name: string) => String(form.get(name) ?? "");
+        const eye = (side: "od" | "os") => ({
+          sph: text(`${side}.sph`),
+          cyl: text(`${side}.cyl`),
+          axis: text(`${side}.axis`),
+          add: text(`${side}.add`),
+          pd: text(`${side}.pd`),
+          nearPd: text(`${side}.nearPd`),
+          prism: text(`${side}.prism`),
+          base: text(`${side}.base`),
+        });
+        setBusy(true);
+        try {
+          const rxDate = text("date");
+          const result = await createCustomerPrescriptionAction({
+            customerId: text("customerId"),
+            branchId: employeeBranchId,
+            date: rxDate,
+            expiresAt: text("expiresAt"),
+            nextExamAt: text("nextExamAt"),
+            doctorName: text("doctorName"),
+            pd: text("pd"),
+            attachmentUrl: "",
+            notes: text("notes"),
+            od: eye("od"),
+            os: eye("os"),
+          });
+          if (result.error) {
+            notify(result.error, "error");
+          } else if (result.prescriptionId) {
+            const addedId = result.prescriptionId;
+            const addedCustomerId = text("customerId");
+            const addedLabel = dateFormatter.format(new Date(`${rxDate}T00:00:00.000Z`));
+            setAddedPrescriptions((current) => [{ id: addedId, customerId: addedCustomerId, label: addedLabel }, ...current]);
+            notify(result.success ?? "Prescription saved.", "success");
+            formElement.reset();
+            setQuickPanel("NONE");
+            router.refresh();
+          }
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <label><LocalizedText>Customer</LocalizedText><select name="customerId" required defaultValue=""><option value="" disabled><LocalizedText>Select customer</LocalizedText></option>{localCustomers.map((customer) => <option key={customer.id} value={customer.id}>{customer.label}</option>)}</select></label>
+        <label><LocalizedText>Prescription date</LocalizedText><input type="date" name="date" required defaultValue={new Date().toISOString().slice(0, 10)}/></label>
+        <label><LocalizedText>Expiry date</LocalizedText><input type="date" name="expiresAt"/></label>
+        <label><LocalizedText>Next exam</LocalizedText><input type="date" name="nextExamAt"/></label>
+        <label><LocalizedText>Doctor / specialist</LocalizedText><input name="doctorName" maxLength={120}/></label>
+        <label><LocalizedText>Binocular PD</LocalizedText><input name="pd" inputMode="decimal" maxLength={12}/></label>
+        <fieldset className="eye-inputs"><legend><LocalizedText>Right eye · OD</LocalizedText></legend>
+          {(["sph", "cyl", "axis", "add", "pd", "nearPd", "prism", "base"] as const).map((field) => <label key={`od-${field}`}>{field.toUpperCase()}<input name={`od.${field}`} required={field === "sph"}/></label>)}
+        </fieldset>
+        <fieldset className="eye-inputs"><legend><LocalizedText>Left eye · OS</LocalizedText></legend>
+          {(["sph", "cyl", "axis", "add", "pd", "nearPd", "prism", "base"] as const).map((field) => <label key={`os-${field}`}>{field.toUpperCase()}<input name={`os.${field}`} required={field === "sph"}/></label>)}
+        </fieldset>
+        <label className="span-two"><LocalizedText>Clinical notes</LocalizedText><textarea name="notes" rows={2} maxLength={1000}/></label>
+        <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Cancel</LocalizedText></button><button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Save prescription</LocalizedText></button></div>
+      </form>
+    </section>}
     {creating && canCreateOrders && <section className="panel my-workspace-create-order">
       <div className="panel-head"><h2 className="panel-title"><LocalizedText>Create customer optical order</LocalizedText></h2><button className="text-button" type="button" onClick={() => setCreating(false)}><LocalizedText>Close</LocalizedText></button></div>
       <OrderForm
         branches={branches}
         bankAccounts={bankAccounts}
         baseCurrencyCode={baseCurrencyCode}
-        customers={customers}
+        customers={localCustomers}
         employees={employees}
         products={products}
-        prescriptions={canViewPrescriptions ? prescriptions : []}
+        prescriptions={canViewPrescriptions || canCreatePrescriptions ? localPrescriptions : []}
         workflowTemplates={workflowTemplates}
         canOverridePrices={canOverridePrices}
         hasMainHub={hasMainHub}
@@ -510,9 +630,9 @@ export function MyWorkspace({
             </header>
             {orderTasks.map((task) => {
               const isOverdue = task.dueAt && new Date(task.dueAt).getTime() < now && !["COMPLETED", "SKIPPED"].includes(task.status);
-              const canAct = (task.assignedToCurrentEmployee || Boolean(task.canActByPermission)) && ["READY", "IN_PROGRESS"].includes(task.status);
-              const canClaim = task.isClaimable;
-              const canReportIssue = canManageWorkflow || task.assignedToCurrentEmployee || Boolean(task.canActByPermission) || task.isClaimable;
+              const canAct = Boolean(task.canActByPermission) && ["READY", "IN_PROGRESS"].includes(task.status);
+              const canClaim = task.isClaimable && Boolean(task.canActByPermission);
+              const canReportIssue = canManageWorkflow || Boolean(task.canActByPermission);
               const isInProgress = task.status === "IN_PROGRESS";
               return <section className={`my-workspace-stage is-${task.status.toLowerCase().replaceAll("_", "-")}${isOverdue ? " is-overdue" : ""}`} key={task.id}>
                 <div className="my-workspace-stage-heading">
@@ -531,13 +651,13 @@ export function MyWorkspace({
                 </p>
                 {task.status === "BLOCKED" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Waiting for earlier required stages to finish.</LocalizedText></p>}
                 {task.status === "REJECTED" && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>This stage was rejected. Ask the workflow manager to reopen it after correction.</LocalizedText></p>}
-                {task.code === "DOCUMENT_PREPARATION" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Upload both the frame/prescription card and the optical prescription photos before completing this step.</LocalizedText>{order.warrantyIncluded && <> · <strong><LocalizedText>Attach warranty card document</LocalizedText></strong></>}</p>}
+                {task.code === "DOCUMENT_PREPARATION" && <p className="my-workspace-warning"><LocalizedText>Optional: attach frame/prescription card and optical prescription photos if available.</LocalizedText>{order.warrantyIncluded && <> · <strong><LocalizedText>Optional: attach warranty card document</LocalizedText></strong></>}</p>}
                 {["LENS_SPECS_FORWARD", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"].includes(task.code) && rxSummary && <p className="my-workspace-warning"><strong><LocalizedText>Prescription specs</LocalizedText>:</strong> {rxSummary}</p>}
                 {task.code === "LAB_CUTTING_FITTING" && order.labQueuedAt && <p className="my-workspace-stage-meta"><LocalizedText>In lab queue since</LocalizedText>: {dateFormatter.format(new Date(order.labQueuedAt))}</p>}
                 {task.code === "FINAL_ASSEMBLY" && <p className="my-workspace-warning"><LocalizedText>Mount lenses into the frame, clean eyewear, place in case, and add accessories before marking complete.</LocalizedText>{order.warrantyIncluded && <> · <LocalizedText>Include warranty card in case.</LocalizedText></>}</p>}
                 {task.code === "FINAL_QC" && <p className="my-workspace-warning"><LocalizedText>Inspect lenses, frame fit, cleanliness, case, and accessories. Passing routes main-branch orders to sales or satellite orders to return delivery.</LocalizedText></p>}
                 {task.code === "BRANCH_RECEPTION" && <p className="my-workspace-warning"><LocalizedText>Confirm the finished eyewear arrived at your branch in good condition. If damaged, report an issue below instead of confirming.</LocalizedText></p>}
-                {task.code === "FRAME_REQUEST" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Upload frame work or inspection evidence before completing this stage.</LocalizedText></p>}
+                {task.code === "FRAME_REQUEST" && <p className="my-workspace-warning"><LocalizedText>Optional: upload frame work or inspection evidence if available.</LocalizedText></p>}
                 {["DELIVERED", "CUSTOMER_DELIVERY"].includes(task.code) && balance > 0 && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>Do not hand over the order until the full balance is paid.</LocalizedText></p>}
                 {isInProgress && task.code === "INSURANCE_PROCESSING" && <InsuranceWorkflowAction
                   orderId={order.id}

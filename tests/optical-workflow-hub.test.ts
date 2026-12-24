@@ -91,11 +91,17 @@ test("per-step permissions allow granting any single step to any employee", () =
   assert.equal(permitted.includes("LAB_CUTTING_FITTING"), false);
 
   assert.equal(getPermittedStageCodes(new Set(), ["Super Administrator"]), "ALL");
-  assert.equal(getPermittedStageCodes(new Set(["manage_optical_workflow"]), []), "ALL");
+  const manageOnly = getPermittedStageCodes(new Set(["manage_optical_workflow"]), []);
+  assert.deepEqual(manageOnly, []);
+  assert.equal(canPerformWorkflowStageByPermission({
+    stageCode: "FINAL_ASSEMBLY",
+    permissions: new Set(["manage_optical_workflow", "workflow_step_intake"]),
+    roles: [],
+  }), false);
   assert.equal(WORKFLOW_STEP_PERMISSIONS.length, 12);
 });
 
-test("step permission grants action access even on workspaceOnly accounts", () => {
+test("explicit denied step permission blocks even supervisors and assigned employees", () => {
   assert.equal(canActOnOpticalWorkflowStage({
     userId: "courier-1",
     employeeId: "emp-courier",
@@ -107,12 +113,12 @@ test("step permission grants action access even on workspaceOnly accounts", () =
   }), true);
 
   assert.equal(canActOnOpticalWorkflowStage({
-    userId: "courier-1",
-    employeeId: "emp-courier",
-    assignedEmployeeId: null,
-    branchManagerUserId: "mgr",
-    isSupervisor: false,
-    workspaceOnly: true,
+    userId: "specialist-1",
+    employeeId: "emp-specialist",
+    assignedEmployeeId: "emp-specialist",
+    branchManagerUserId: "specialist-1",
+    isSupervisor: true,
+    workspaceOnly: false,
     hasStepPermission: false,
   }), false);
 });

@@ -138,7 +138,7 @@ export function getPermittedStageCodes(
   permissions: ReadonlySet<string>,
   roles: readonly string[],
 ): string[] | "ALL" {
-  if (roles.includes("Super Administrator") || permissions.has("manage_optical_workflow")) return "ALL";
+  if (roles.includes("Super Administrator")) return "ALL";
   return Object.entries(STAGE_CODE_TO_PERMISSION)
     .filter(([, perm]) => permissions.has(perm))
     .map(([stageCode]) => stageCode);
@@ -150,9 +150,9 @@ export function canPerformWorkflowStageByPermission(input: {
   roles: readonly string[];
 }) {
   if (input.roles.includes("Super Administrator")) return true;
-  if (input.permissions.has("manage_optical_workflow")) return true;
   const required = STAGE_CODE_TO_PERMISSION[input.stageCode];
-  return Boolean(required && input.permissions.has(required));
+  if (!required) return input.permissions.has("manage_optical_workflow");
+  return input.permissions.has(required);
 }
 
 export function canUserWorkCrossBranchAtHub(input: {

@@ -45,6 +45,8 @@ export default async function MyWorkspacePage() {
 
   const hasStepPerm = hasAnyWorkflowStepPermission(user.permissions);
   const canCreateOrders = user.permissions.has("create_sales") || user.permissions.has("workflow_step_intake");
+  const canCreateCustomers = user.permissions.has("create_customers") || user.permissions.has("create_sales") || user.permissions.has("workflow_step_intake");
+  const canCreatePrescriptions = user.permissions.has("edit_customers") || user.permissions.has("workflow_step_intake");
   const canOverridePrices = canOverrideOrderPrice(user);
   const canViewPrescriptions = user.permissions.has("view_prescriptions") || user.permissions.has("workflow_step_forward_lens_specs") || user.permissions.has("workflow_step_verify_lenses") || user.permissions.has("workflow_step_supplier_lens_order");
   const canViewWorkflow = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow") || hasStepPerm;
@@ -74,19 +76,22 @@ export default async function MyWorkspacePage() {
     { assignedRoleId: null },
     ...(employeeRoleIds.length ? [{ assignedRoleId: { in: employeeRoleIds } }] : []),
   ];
-  const stageVisibilityFilters: Prisma.OpticalOrderWorkflowStageWhereInput[] = [
-    { assignedEmployeeId: employee.id, status: { notIn: ["COMPLETED", "SKIPPED"] } },
-    {
-      assignedEmployeeId: null,
-      status: "READY",
-      AND: [{ OR: departmentTargets }, { OR: roleTargets }],
-    },
-    ...(permittedStageCodes === "ALL"
-      ? [{ status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } }]
-      : permittedStageCodes.length
-        ? [{ code: { in: permittedStageCodes }, status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } }]
-        : []),
-  ];
+  const stageVisibilityFilters: Prisma.OpticalOrderWorkflowStageWhereInput[] = permittedStageCodes === "ALL"
+    ? [
+        { assignedEmployeeId: employee.id, status: { notIn: ["COMPLETED", "SKIPPED"] } },
+        {
+          assignedEmployeeId: null,
+          status: "READY",
+          AND: [{ OR: departmentTargets }, { OR: roleTargets }],
+        },
+        { status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } },
+      ]
+    : permittedStageCodes.length
+      ? [
+          { assignedEmployeeId: employee.id, code: { in: permittedStageCodes }, status: { notIn: ["COMPLETED", "SKIPPED"] } },
+          { code: { in: permittedStageCodes }, status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } },
+        ]
+      : [];
   const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
@@ -174,7 +179,7 @@ export default async function MyWorkspacePage() {
     }),
     prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
     prisma.branch.findFirst({ where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true }, select: { id: true, name: true } }),
-    canViewWorkflow ? prisma.opticalOrderWorkflowStage.findMany({
+    canViewWorkflow && stageVisibilityFilters.length ? prisma.opticalOrderWorkflowStage.findMany({
       where: {
         organizationId: user.organizationId,
         ...stageBranchScope,
@@ -332,7 +337,8 @@ export default async function MyWorkspacePage() {
       lastVerificationFailures: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string") : [],
     };
   });
-  const prescriptions = prescriptionRows.filter((prescription) => !prescription.expiresAt || prescription.expiresAt >= new Date()).map((prescription) => ({
+  const todayUtc = new Date(new Date().toISOString().slice(0, 10));
+  const prescriptions = prescriptionRows.filter((prescription) => !prescription.expiresAt || prescription.expiresAt >= todayUtc).map((prescription) => ({
     id: prescription.id,
     customerId: prescription.customerId,
     label: new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(prescription.date),
@@ -355,7 +361,13 @@ export default async function MyWorkspacePage() {
     defaultDepartment: template.defaultDepartment,
     stagePolicies: template.stagePolicies as Record<string, import("@/lib/optical-workflow").OpticalWorkflowStagePolicy>,
   }));
-  const tasks = assignedStages.map((stage) => ({
+  const tasks = assignedStages.map((stage) => {
+    const canActByPermission = canPerformWorkflowStageByPermission({
+      stageCode: stage.code,
+      permissions: user.permissions,
+      roles: user.roles,
+    });
+    return {
     id: stage.id,
     orderId: stage.orderId,
     code: stage.code,
@@ -366,12 +378,8 @@ export default async function MyWorkspacePage() {
     required: stage.required,
     assignedDepartment: stage.assignedDepartment,
     assignedToCurrentEmployee: stage.assignedEmployeeId === employee.id,
-    canActByPermission: canPerformWorkflowStageByPermission({
-      stageCode: stage.code,
-      permissions: user.permissions,
-      roles: user.roles,
-    }),
-    isClaimable: stage.assignedEmployeeId === null && stage.status === "READY",
+    canActByPermission,
+    isClaimable: stage.assignedEmployeeId === null && stage.status === "READY" && canActByPermission,
     dependsOnCodes: Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [],
     order: {
       id: stage.order.id,
@@ -501,7 +509,8 @@ export default async function MyWorkspacePage() {
         .filter((workflowStage) => workflowStage.assignedEmployeeId === employee.id || canPerformWorkflowStageByPermission({ stageCode: workflowStage.code, permissions: user.permissions, roles: user.roles }))
         .map(({ id, label }) => ({ id, label })),
     },
-  }));
+    };
+  });
   const incomingTransfers = incomingTransferRows.map((transfer) => ({
     orderId: transfer.order.id,
     orderNumber: transfer.order.number,
@@ -571,6 +580,8 @@ export default async function MyWorkspacePage() {
     lensRequirements={lensRequirements}
     baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
     canCreateOrders={canCreateOrders}
+    canCreateCustomers={canCreateCustomers}
+    canCreatePrescriptions={canCreatePrescriptions}
     canOverridePrices={canOverridePrices}
     hasMainHub={Boolean(mainHubBranch)}
     canManageWorkflow={canManageWorkflow}
