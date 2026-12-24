@@ -10,7 +10,7 @@ type WarehouseRow = { id: string; code: string; name: string; address: string | 
 type EmployeeChoice = { id: string; name: string };
 
 export function BranchDetailTools({ branch, warehouses, employees, canManage }: {
-  branch: { id: string; name: string; city: string; address: string | null; phone: string | null; email: string | null; status: "ACTIVE" | "INACTIVE"; managerId: string | null; deputyManagerId: string | null };
+  branch: { id: string; name: string; city: string; address: string | null; phone: string | null; email: string | null; status: "ACTIVE" | "INACTIVE"; isMainHub?: boolean; managerId: string | null; deputyManagerId: string | null };
   warehouses: WarehouseRow[];
   employees: EmployeeChoice[];
   canManage: boolean;
@@ -33,6 +33,7 @@ export function BranchDetailTools({ branch, warehouses, employees, canManage }: 
         phone: String(formData.get("phone") ?? ""),
         email: String(formData.get("email") ?? ""),
         status: String(formData.get("status") ?? "ACTIVE") as "ACTIVE" | "INACTIVE",
+        isMainHub: formData.get("isMainHub") === "on",
         managerId: String(formData.get("managerId") ?? ""),
         deputyManagerId: String(formData.get("deputyManagerId") ?? ""),
       });
@@ -62,6 +63,7 @@ export function BranchDetailTools({ branch, warehouses, employees, canManage }: 
         <div className="field"><label htmlFor="edit-branch-status">Status</label><SearchableSelect ariaLabel="Branch status" name="status" defaultValue={branch.status} options={[{ value: "ACTIVE", label: "Active" }, { value: "INACTIVE", label: "Inactive" }]}/></div>
         <div className="field"><label htmlFor="edit-branch-manager">Branch manager</label><SearchableSelect ariaLabel="Branch manager" searchPlaceholder="Search employees" name="managerId" defaultValue={branch.managerId ?? ""} placeholder="Not assigned" options={[{ value: "", label: "Not assigned" }, ...employees.map((employee) => ({ value: employee.id, label: employee.name }))]}/></div>
         <div className="field"><label htmlFor="edit-branch-deputy">Deputy manager</label><SearchableSelect ariaLabel="Deputy manager" searchPlaceholder="Search employees" name="deputyManagerId" defaultValue={branch.deputyManagerId ?? ""} placeholder="Not assigned" options={[{ value: "", label: "Not assigned" }, ...employees.map((employee) => ({ value: employee.id, label: employee.name }))]}/></div>
+        <div className="field"><label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}><input type="checkbox" name="isMainHub" defaultChecked={Boolean(branch.isMainHub)}/><span>Main branch hub (central lab, lens coordination & assembly)</span></label></div>
         <button className="primary-button action-button" type="submit" disabled={busy === "branch"}><Save size={14}/>{busy === "branch" ? "Saving..." : "Save profile"}</button>
       </form> : <div className="branch-readonly">{branch.address ?? "No address entered"} · {branch.phone ?? "No phone"} · {branch.email ?? "No email"}</div>}
     </section>

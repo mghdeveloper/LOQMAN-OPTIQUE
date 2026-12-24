@@ -24,7 +24,9 @@ export function canActOnOpticalWorkflowStage(input: {
   branchManagerUserId: string | null;
   isSupervisor: boolean;
   workspaceOnly: boolean;
+  hasStepPermission?: boolean;
 }) {
+  if (input.hasStepPermission) return true;
   if (input.workspaceOnly) return Boolean(input.employeeId && input.employeeId === input.assignedEmployeeId);
   return input.isSupervisor
     || input.userId === input.branchManagerUserId
@@ -34,7 +36,8 @@ export function canActOnOpticalWorkflowStage(input: {
 export function canViewOpticalWorkflowDocuments(user: { roles: readonly string[]; permissions: ReadonlySet<string> }) {
   return user.roles.includes("Super Administrator")
     || user.permissions.has("view_optical_workflow")
-    || user.permissions.has("manage_optical_workflow");
+    || user.permissions.has("manage_optical_workflow")
+    || [...user.permissions].some((code) => code.startsWith("workflow_step_"));
 }
 
 export function findAccessibleOpticalWorkflowDocument(
@@ -83,9 +86,13 @@ export function findAccessibleOpticalWorkflowStage(
           customerId: true,
           total: true,
           paidAmount: true,
+          isHubOrder: true,
+          warrantyIncluded: true,
+          warrantyDetails: true,
+          warrantyExpiresAt: true,
           workflowTemplateSnapshot: true,
           assignedEmployee: { select: { userId: true } },
-          branch: { select: { manager: { select: { userId: true } } } },
+          branch: { select: { manager: { select: { userId: true } }, isMainHub: true } },
         },
       },
       assignedEmployee: { select: { userId: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } } },

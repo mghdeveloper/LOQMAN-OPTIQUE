@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { hashToken, requirePermission } from "@/lib/auth";
 import { resolveEffectivePermissions } from "@/lib/permission-overrides";
+import { WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { getPrisma } from "@/lib/prisma";
 
 const uuid = z.uuid();
@@ -190,7 +191,7 @@ export async function saveUserAccessPolicyAction(input: {
   if (workspaceOnly && (!target.employee || target.employee.status !== "ACTIVE")) {
     return { error: "Workspace-only access requires an active employee profile linked to this account." };
   }
-  if (workspaceOnly && !["create_sales", "view_orders", "view_lab_jobs", "view_optical_workflow", "manage_optical_workflow"].some((code) => effective.has(code))) {
+  if (workspaceOnly && !["create_sales", "view_orders", "view_lab_jobs", "view_optical_workflow", "manage_optical_workflow", ...WORKFLOW_STEP_PERMISSIONS].some((code) => effective.has(code))) {
     return { error: "Grant at least one optical order, laboratory, or workflow permission before enabling workspace-only access." };
   }
   if (!actor.roles.includes("Super Administrator") && [...effective].some((code) => !actor.permissions.has(code))) {

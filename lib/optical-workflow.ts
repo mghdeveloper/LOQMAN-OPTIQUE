@@ -32,6 +32,230 @@ export const OPTICAL_WORKFLOW_STAGE_CODES = [
   "DELIVERED",
 ] as const;
 
+export const HUB_SPOKE_WORKFLOW_STAGE_CODES = [
+  "ORDER_REGISTRATION",
+  "DOCUMENT_PREPARATION",
+  "FRAME_REQUEST",
+  "OUTBOUND_DELIVERY",
+  "MAIN_BRANCH_RECEPTION",
+  "LENS_SPECS_FORWARD",
+  "LENS_SUPPLIER_ORDER",
+  "LENS_VERIFICATION",
+  "LAB_CUTTING_FITTING",
+  "FINAL_ASSEMBLY",
+  "FINAL_QC",
+  "RETURN_DELIVERY",
+  "BRANCH_RECEPTION",
+  "INSURANCE_PROCESSING",
+  "CUSTOMER_DELIVERY",
+] as const;
+
+export type WorkflowMode = "STANDARD" | "HUB_SPOKE";
+
+export const ALL_WORKFLOW_STAGE_CODES = [
+  ...new Set([...OPTICAL_WORKFLOW_STAGE_CODES, ...HUB_SPOKE_WORKFLOW_STAGE_CODES]),
+] as const;
+
+/**
+ * Human-readable labels and short instructions for every workflow stage.
+ */
+export const WORKFLOW_STAGE_LABELS: Record<string, string> = {
+  ORDER_REGISTRATION: "Order intake",
+  DOCUMENT_PREPARATION: "Form, photos & warranty",
+  FRAME_REQUEST: "Frame sourcing",
+  OUTBOUND_DELIVERY: "Delivery to main branch",
+  MAIN_BRANCH_RECEPTION: "Main branch reception",
+  LENS_SPECS_FORWARD: "Send lens specs to coordinator",
+  LENS_SUPPLIER_ORDER: "Order lenses from supplier",
+  LENS_VERIFICATION: "Verify arrived lenses",
+  LAB_CUTTING_FITTING: "Lab queue, cutting & fitting",
+  FINAL_ASSEMBLY: "Final assembly, cleaning & case",
+  FINAL_QC: "Final quality inspection",
+  RETURN_DELIVERY: "Return delivery to branch",
+  BRANCH_RECEPTION: "Branch arrival confirmation",
+  INSURANCE_PROCESSING: "Insurance documentation",
+  LENS_PROCUREMENT: "Lens procurement and inspection",
+  ACCESSORIES: "Optional accessories used",
+  ASSEMBLY: "Assembly and fitting",
+  FINAL_QUALITY_CONTROL: "Final quality control",
+  READY_FOR_CUSTOMER: "Ready for customer",
+  CUSTOMER_NOTIFICATION: "Customer notification",
+  CUSTOMER_DELIVERY: "Customer handover & payment",
+  DELIVERED: "Delivered to customer",
+};
+
+/**
+ * Builds the real-life enterprise hub-and-spoke workflow matching the 7-branch model:
+ * - Main branch orders automatically skip OUTBOUND_DELIVERY, RETURN_DELIVERY, and BRANCH_RECEPTION.
+ * - Lens orders include LENS_SPECS_FORWARD -> LENS_SUPPLIER_ORDER -> LENS_VERIFICATION before lab cutting.
+ * - Warranty & insurance are integrated with intake and customer handover.
+ */
+export function createHubSpokeWorkflowStages(options: {
+  isMainHubOrigin: boolean;
+  requiresFrame: boolean;
+  requiresInsurance: boolean;
+  requiresLens: boolean;
+  requiresAccessories: boolean;
+}): OpticalWorkflowStageSeed[] {
+  const stages: OpticalWorkflowStageSeed[] = [
+    {
+      code: "ORDER_REGISTRATION",
+      label: WORKFLOW_STAGE_LABELS.ORDER_REGISTRATION,
+      sequence: 10,
+      required: true,
+      dependsOnCodes: [],
+      status: "COMPLETED",
+    },
+    {
+      code: "DOCUMENT_PREPARATION",
+      label: WORKFLOW_STAGE_LABELS.DOCUMENT_PREPARATION,
+      sequence: 20,
+      required: true,
+      dependsOnCodes: ["ORDER_REGISTRATION"],
+      status: "READY",
+    },
+  ];
+
+  const afterDocs: string[] = ["DOCUMENT_PREPARATION"];
+  if (options.requiresFrame) {
+    stages.push({
+      code: "FRAME_REQUEST",
+      label: WORKFLOW_STAGE_LABELS.FRAME_REQUEST,
+      sequence: 25,
+      required: true,
+      dependsOnCodes: ["DOCUMENT_PREPARATION"],
+      status: "BLOCKED",
+    });
+    afterDocs.push("FRAME_REQUEST");
+  }
+
+  let beforeMainReception = afterDocs;
+  if (!options.isMainHubOrigin) {
+    stages.push({
+      code: "OUTBOUND_DELIVERY",
+      label: WORKFLOW_STAGE_LABELS.OUTBOUND_DELIVERY,
+      sequence: 30,
+      required: true,
+      dependsOnCodes: [...afterDocs],
+      status: "BLOCKED",
+    });
+    beforeMainReception = ["OUTBOUND_DELIVERY"];
+  }
+
+  stages.push({
+    code: "MAIN_BRANCH_RECEPTION",
+    label: WORKFLOW_STAGE_LABELS.MAIN_BRANCH_RECEPTION,
+    sequence: 40,
+    required: true,
+    dependsOnCodes: beforeMainReception,
+    status: "BLOCKED",
+  });
+
+  let beforeLab = ["MAIN_BRANCH_RECEPTION"];
+  if (options.requiresLens) {
+    stages.push(
+      {
+        code: "LENS_SPECS_FORWARD",
+        label: WORKFLOW_STAGE_LABELS.LENS_SPECS_FORWARD,
+        sequence: 50,
+        required: true,
+        dependsOnCodes: ["MAIN_BRANCH_RECEPTION"],
+        status: "BLOCKED",
+      },
+      {
+        code: "LENS_SUPPLIER_ORDER",
+        label: WORKFLOW_STAGE_LABELS.LENS_SUPPLIER_ORDER,
+        sequence: 60,
+        required: true,
+        dependsOnCodes: ["LENS_SPECS_FORWARD"],
+        status: "BLOCKED",
+      },
+      {
+        code: "LENS_VERIFICATION",
+        label: WORKFLOW_STAGE_LABELS.LENS_VERIFICATION,
+        sequence: 70,
+        required: true,
+        dependsOnCodes: ["LENS_SUPPLIER_ORDER"],
+        status: "BLOCKED",
+      },
+    );
+    beforeLab = ["LENS_VERIFICATION"];
+  }
+
+  stages.push(
+    {
+      code: "LAB_CUTTING_FITTING",
+      label: WORKFLOW_STAGE_LABELS.LAB_CUTTING_FITTING,
+      sequence: 80,
+      required: true,
+      dependsOnCodes: beforeLab,
+      status: "BLOCKED",
+    },
+    {
+      code: "FINAL_ASSEMBLY",
+      label: WORKFLOW_STAGE_LABELS.FINAL_ASSEMBLY,
+      sequence: 90,
+      required: true,
+      dependsOnCodes: ["LAB_CUTTING_FITTING"],
+      status: "BLOCKED",
+    },
+    {
+      code: "FINAL_QC",
+      label: WORKFLOW_STAGE_LABELS.FINAL_QC,
+      sequence: 100,
+      required: true,
+      dependsOnCodes: ["FINAL_ASSEMBLY"],
+      status: "BLOCKED",
+    },
+  );
+
+  let beforeCustomerDelivery = ["FINAL_QC"];
+  if (!options.isMainHubOrigin) {
+    stages.push(
+      {
+        code: "RETURN_DELIVERY",
+        label: WORKFLOW_STAGE_LABELS.RETURN_DELIVERY,
+        sequence: 110,
+        required: true,
+        dependsOnCodes: ["FINAL_QC"],
+        status: "BLOCKED",
+      },
+      {
+        code: "BRANCH_RECEPTION",
+        label: WORKFLOW_STAGE_LABELS.BRANCH_RECEPTION,
+        sequence: 120,
+        required: true,
+        dependsOnCodes: ["RETURN_DELIVERY"],
+        status: "BLOCKED",
+      },
+    );
+    beforeCustomerDelivery = ["BRANCH_RECEPTION"];
+  }
+
+  if (options.requiresInsurance) {
+    stages.push({
+      code: "INSURANCE_PROCESSING",
+      label: WORKFLOW_STAGE_LABELS.INSURANCE_PROCESSING,
+      sequence: 125,
+      required: true,
+      dependsOnCodes: [...beforeCustomerDelivery],
+      status: "BLOCKED",
+    });
+    beforeCustomerDelivery = [...beforeCustomerDelivery, "INSURANCE_PROCESSING"];
+  }
+
+  stages.push({
+    code: "CUSTOMER_DELIVERY",
+    label: WORKFLOW_STAGE_LABELS.CUSTOMER_DELIVERY,
+    sequence: 130,
+    required: true,
+    dependsOnCodes: beforeCustomerDelivery,
+    status: "BLOCKED",
+  });
+
+  return stages;
+}
+
 export function getOpticalWorkflowStagePolicy(
   policies: Prisma.JsonValue | null | undefined,
   code: string,
@@ -96,6 +320,10 @@ export function isWorkflowStageUnlocked(
 
 export function canCompleteOpticalWorkflowStage(status: string) {
   return status === "IN_PROGRESS";
+}
+
+export function isHubSpokeOrder(snapshot: Prisma.JsonValue | null | undefined) {
+  return Boolean(snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) && snapshot.workflowMode === "HUB_SPOKE");
 }
 
 export function hasRequiredOrderDocumentEvidence(categories: readonly string[]) {

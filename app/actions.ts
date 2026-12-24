@@ -391,6 +391,7 @@ export async function updateBranchAction(branchId: string, input: {
   phone: string;
   email: string;
   status: "ACTIVE" | "INACTIVE";
+  isMainHub?: boolean;
   managerId: string;
   deputyManagerId: string;
 }) {
@@ -402,6 +403,7 @@ export async function updateBranchAction(branchId: string, input: {
     phone: z.string().trim().max(32),
     email: z.union([z.email().max(254), z.literal("")]),
     status: z.enum(["ACTIVE", "INACTIVE"]),
+    isMainHub: z.boolean().optional(),
     managerId: z.union([z.uuid(), z.literal("")]),
     deputyManagerId: z.union([z.uuid(), z.literal("")]),
   }).safeParse(input);
@@ -422,6 +424,12 @@ export async function updateBranchAction(branchId: string, input: {
     if (activeEmployees.length !== managerIds.length) return { error: "Branch manager and deputy must be active employees of this branch." };
   }
   await prisma.$transaction(async (tx) => {
+    if (parsed.data.isMainHub === true) {
+      await tx.branch.updateMany({
+        where: { organizationId: user.organizationId, id: { not: branch.id }, isMainHub: true },
+        data: { isMainHub: false },
+      });
+    }
     await tx.branch.update({
       where: { id: branch.id },
       data: {
@@ -431,6 +439,7 @@ export async function updateBranchAction(branchId: string, input: {
         phone: parsed.data.phone || null,
         email: parsed.data.email || null,
         status: parsed.data.status,
+        ...(parsed.data.isMainHub !== undefined ? { isMainHub: parsed.data.isMainHub } : {}),
         managerId: parsed.data.managerId || null,
         deputyManagerId: parsed.data.deputyManagerId || null,
       },
@@ -442,7 +451,7 @@ export async function updateBranchAction(branchId: string, input: {
         action: "branch.updated",
         entity: "Branch",
         entityId: branch.id,
-        metadata: { status: parsed.data.status, managerId: parsed.data.managerId || null, deputyManagerId: parsed.data.deputyManagerId || null },
+        metadata: { status: parsed.data.status, ...(parsed.data.isMainHub !== undefined ? { isMainHub: parsed.data.isMainHub } : {}), managerId: parsed.data.managerId || null, deputyManagerId: parsed.data.deputyManagerId || null },
       },
     });
   });

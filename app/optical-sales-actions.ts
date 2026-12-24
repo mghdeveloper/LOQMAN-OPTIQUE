@@ -13,8 +13,9 @@ import { addLineToOpticalInvoice, cancelUnpaidOpticalInvoice, createOpticalOrder
 import { decrementInventoryWithBatches } from "@/lib/inventory-batches";
 import { hasPassedLaboratoryQualityCheck, type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
 import { canUpdateInsuranceRequestStatus } from "@/lib/insurance-request-workflow";
-import { canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTransitionOpticalIssue, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, hasRequiredOrderDocumentEvidence, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, OPTICAL_WORKFLOW_STAGE_CODES } from "@/lib/optical-workflow";
+import { canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTransitionOpticalIssue, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, hasRequiredOrderDocumentEvidence, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, OPTICAL_WORKFLOW_STAGE_CODES } from "@/lib/optical-workflow";
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
+import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, STAGE_CODE_TO_PERMISSION, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
 
 const scopedBranch = (user: Awaited<ReturnType<typeof requirePermission>>, branchId: string) => ({
@@ -1127,9 +1128,11 @@ const orderLineSchema = z.object({
   description: z.string().trim().min(2).max(160),
   quantity: z.number().int().min(1).max(100),
   unitPrice: z.string().regex(/^\d+(?:\.\d{1,2})?$/).optional(),
+  manualPriceOverride: z.boolean().optional(),
 }).superRefine((item, context) => {
   if (item.variantId && !item.productId) context.addIssue({ code: "custom", message: "Choose a base product for each variant." });
   if (!item.productId && !item.unitPrice) context.addIssue({ code: "custom", message: "Enter a price for custom service lines." });
+  if (item.manualPriceOverride && !item.unitPrice) context.addIssue({ code: "custom", message: "Enter a manual override price." });
 });
 
 export async function createOpticalOrderAction(input: {
@@ -1144,6 +1147,10 @@ export async function createOpticalOrderAction(input: {
   requiresLens: boolean;
   requiresAccessories: boolean;
   workflowTemplateId?: string;
+  workflowMode?: "STANDARD" | "HUB_SPOKE";
+  warrantyIncluded?: boolean;
+  warrantyDetails?: string;
+  warrantyExpiresAt?: string;
   expectedAt: string;
   notes: string;
   deposit: string;
@@ -1151,7 +1158,7 @@ export async function createOpticalOrderAction(input: {
   depositBankAccountId?: string;
   items: z.input<typeof orderLineSchema>[];
 }) {
-  const user = await requirePermission("create_sales");
+  const user = await requireAnyPermission(["create_sales", "workflow_step_intake"]);
   const parsed = z.object({
     idempotencyKey: z.uuid(),
     customerId: z.uuid(),
@@ -1164,6 +1171,10 @@ export async function createOpticalOrderAction(input: {
     requiresLens: z.boolean(),
     requiresAccessories: z.boolean(),
     workflowTemplateId: z.union([z.uuid(), z.literal("")]).optional(),
+    workflowMode: z.enum(["STANDARD", "HUB_SPOKE"]).optional(),
+    warrantyIncluded: z.boolean().optional(),
+    warrantyDetails: z.string().trim().max(500).optional(),
+    warrantyExpiresAt: z.union([z.iso.date(), z.literal("")]).optional(),
     expectedAt: z.union([z.iso.date(), z.literal("")]),
     notes: z.string().trim().max(1000),
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
@@ -1182,13 +1193,17 @@ export async function createOpticalOrderAction(input: {
     return { success: `Order ${priorOrder.number} was already created.`, orderId: priorOrder.id };
   }
   if (parsed.data.prescriptionId) await requirePermission("view_prescriptions");
-  const [customer, branch, organization] = await Promise.all([
+  const [customer, branch, organization, mainHubBranch] = await Promise.all([
     prisma.customer.findFirst({ where: { ...scopedCustomer(user, parsed.data.customerId), status: "ACTIVE" }, select: { id: true, fullName: true } }),
     prisma.branch.findFirst({
       where: scopedBranch(user, parsed.data.branchId),
-      select: { id: true, operationalConfig: { select: { paymentMethods: true } } },
+      select: { id: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
     }),
     prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+    prisma.branch.findFirst({
+      where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true },
+      select: { id: true, name: true },
+    }),
   ]);
   if (!customer || !branch) return { error: "Select an active customer and a branch within your access." };
   if (!organization) throw new Error("Organization not found while issuing an optical invoice.");
@@ -1248,11 +1263,19 @@ export async function createOpticalOrderAction(input: {
   }) : [];
   if (products.length !== productIds.length) return { error: "One or more selected catalog products are unavailable." };
   const productsById = new Map(products.map((product) => [product.id, product]));
+  const allowPriceOverride = canOverrideOrderPrice(user);
+  if (parsed.data.items.some((item) => item.productId && item.manualPriceOverride) && !allowPriceOverride) {
+    return { error: "You do not have permission to manually override catalog prices." };
+  }
   const mappedLines = parsed.data.items.map((item) => {
     const product = item.productId ? productsById.get(item.productId) : null;
     const variant = item.variantId ? product?.variants.find((candidate) => candidate.id === item.variantId) : null;
     if ((item.variantId && !variant) || (product?.inventoryTracked && product.variants.length > 0 && !variant)) return null;
-    const unitPrice = product ? variant?.retailPrice ?? product.retailPrice : new Prisma.Decimal(item.unitPrice ?? "0");
+    const catalogUnitPrice = product ? variant?.retailPrice ?? product.retailPrice : null;
+    const isManualPrice = !product || Boolean(item.manualPriceOverride && item.unitPrice !== undefined);
+    const unitPrice = product
+      ? (isManualPrice && item.unitPrice !== undefined ? new Prisma.Decimal(item.unitPrice) : catalogUnitPrice!)
+      : new Prisma.Decimal(item.unitPrice ?? "0");
     const description = product ? `${variant?.sku ?? product.sku} · ${product.name}` : item.description;
     const unitCostSnapshot = product?.inventoryTracked ? variant?.purchaseCost ?? product.purchaseCost : new Prisma.Decimal(0);
     return {
@@ -1262,12 +1285,20 @@ export async function createOpticalOrderAction(input: {
       sku: variant?.sku ?? product?.sku ?? null,
       quantity: item.quantity,
       unitPrice,
+      catalogUnitPrice,
+      isManualPrice,
       taxRate: product?.taxRate ?? new Prisma.Decimal(0),
       unitCostSnapshot,
     };
   });
   if (mappedLines.some((line) => line === null)) return { error: "Choose a valid variant for each tracked product." };
   const lines = mappedLines.filter((line): line is NonNullable<typeof line> => line !== null);
+  const resolvedWorkflowMode: "STANDARD" | "HUB_SPOKE" = parsed.data.workflowMode
+    ?? (workflowTemplate?.workflowMode === "HUB_SPOKE" ? "HUB_SPOKE" : mainHubBranch ? "HUB_SPOKE" : "STANDARD");
+  const isHubOrder = branch.isMainHub;
+  const warrantyIncluded = Boolean(parsed.data.warrantyIncluded);
+  const warrantyDetails = warrantyIncluded ? (parsed.data.warrantyDetails || null) : null;
+  const warrantyExpiresAt = warrantyIncluded && parsed.data.warrantyExpiresAt ? new Date(`${parsed.data.warrantyExpiresAt}T00:00:00.000Z`) : null;
   const invoice = priceOpticalInvoiceLines(lines);
   const total = invoice.total;
   const deposit = new Prisma.Decimal(parsed.data.deposit).toDecimalPlaces(2);
@@ -1296,20 +1327,25 @@ export async function createOpticalOrderAction(input: {
         prescriptionId: prescription?.id ?? null,
         workflowTemplateId: workflowTemplate?.id ?? null,
         workflowTemplateVersion: workflowTemplate?.revision ?? null,
-        workflowTemplateSnapshot: workflowTemplate
-          ? {
-              name: workflowTemplate.name,
-              revision: workflowTemplate.revision,
-              requiresFrame: workflowTemplate.requiresFrame || parsed.data.requiresFrame,
-              requiresInsurance: workflowTemplate.requiresInsurance || parsed.data.requiresInsurance,
-              requiresLens: workflowTemplate.requiresLens || parsed.data.requiresLens,
-              requiresAccessories: workflowTemplate.requiresAccessories || parsed.data.requiresAccessories,
-              defaultDueDays: workflowTemplate.defaultDueDays,
-              escalationAfterDays: workflowTemplate.escalationAfterDays,
-              defaultDepartment: workflowTemplate.defaultDepartment,
-              stagePolicies: workflowTemplate.stagePolicies,
-            }
-          : Prisma.JsonNull,
+        isHubOrder,
+        warrantyIncluded,
+        warrantyDetails,
+        warrantyExpiresAt,
+        workflowTemplateSnapshot: {
+          name: workflowTemplate?.name ?? (resolvedWorkflowMode === "HUB_SPOKE" ? "Multi-branch hub workflow" : "Standard optical order"),
+          revision: workflowTemplate?.revision ?? 1,
+          workflowMode: resolvedWorkflowMode,
+          isHubOrder,
+          mainHubBranchId: mainHubBranch?.id ?? null,
+          requiresFrame: (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame,
+          requiresInsurance: (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance,
+          requiresLens: (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens,
+          requiresAccessories: (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories,
+          defaultDueDays: workflowTemplate?.defaultDueDays ?? 3,
+          escalationAfterDays: workflowTemplate?.escalationAfterDays ?? 2,
+          defaultDepartment: workflowTemplate?.defaultDepartment ?? null,
+          stagePolicies: (workflowTemplate?.stagePolicies ?? {}) as Prisma.InputJsonValue,
+        },
         number,
         lensOrderRequestKey: parsed.data.idempotencyKey,
         total,
@@ -1319,25 +1355,39 @@ export async function createOpticalOrderAction(input: {
         expectedAt: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
         notes: parsed.data.notes || null,
         items: {
-          create: lines.map(({ productId, variantId, description, quantity, unitPrice, unitCostSnapshot }) => ({
+          create: lines.map(({ productId, variantId, description, quantity, unitPrice, catalogUnitPrice, isManualPrice, unitCostSnapshot }) => ({
             productId,
             variantId,
             description,
             quantity,
             unitPrice,
+            catalogUnitPrice,
+            isManualPrice,
             unitCostSnapshot,
             costSnapshot: unitCostSnapshot.mul(quantity),
           })),
         },
-        events: { create: { actorId: user.id, status: "NEW", description: "Order created." } },
+        events: { create: { actorId: user.id, status: "NEW", description: warrantyIncluded ? `Order created with warranty${warrantyDetails ? `: ${warrantyDetails}` : ""}.` : "Order created." } },
       },
     });
-    const workflowStages = createOpticalWorkflowStages({
-      requiresFrame: (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame,
-      requiresInsurance: (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance,
-      requiresLens: (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens,
-      requiresAccessories: (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories,
-    });
+    const requiresFrame = (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame;
+    const requiresInsurance = (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance;
+    const requiresLens = (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens;
+    const requiresAccessories = (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories;
+    const workflowStages = resolvedWorkflowMode === "HUB_SPOKE"
+      ? createHubSpokeWorkflowStages({
+          isMainHubOrigin: isHubOrder,
+          requiresFrame,
+          requiresInsurance,
+          requiresLens,
+          requiresAccessories,
+        })
+      : createOpticalWorkflowStages({
+          requiresFrame,
+          requiresInsurance,
+          requiresLens,
+          requiresAccessories,
+        });
     const policyDepartmentIds = [...new Set(OPTICAL_WORKFLOW_STAGE_CODES.flatMap((code) => {
       const departmentId = getOpticalWorkflowStagePolicy(workflowTemplate?.stagePolicies, code).departmentId;
       return departmentId ? [departmentId] : [];
@@ -1438,7 +1488,26 @@ export async function createOpticalOrderAction(input: {
     });
     await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
     await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: customer.id, branchId: branch.id, actorId: user.id, type: "ORDER", title: `Optical order ${number} created`, description: `Order total ${total.toFixed(2)} MAD.` });
-    await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_order.created", entity: "OpticalOrder", entityId: created.id, branchId: branch.id } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "optical_order.created",
+        entity: "OpticalOrder",
+        entityId: created.id,
+        branchId: branch.id,
+        metadata: {
+          workflowMode: resolvedWorkflowMode,
+          isHubOrder,
+          warrantyIncluded,
+          manualPriceLines: lines.filter((line) => line.isManualPrice).map((line) => ({
+            description: line.description,
+            catalogUnitPrice: line.catalogUnitPrice?.toString() ?? null,
+            manualUnitPrice: line.unitPrice.toString(),
+          })),
+        },
+      },
+    });
     return created;
   }, { isolationLevel: "Serializable" }).catch(async (error: unknown) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Order stock changed concurrently. Refresh and retry." };
@@ -1467,6 +1536,7 @@ export async function createOpticalOrderAction(input: {
   if ("error" in order) return order;
   if ("success" in order) return order;
   revalidatePath("/orders");
+  revalidatePath("/my-workspace");
   revalidatePath("/customers");
   revalidatePath("/invoices");
   revalidatePath("/finance");
@@ -2057,8 +2127,14 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
   assignedDepartmentId?: string;
   assignedRoleId?: string;
   dueAt?: string;
+  handedToName?: string;
+  receivedByName?: string;
+  identityRef?: string;
+  signatureRef?: string;
+  supplierReference?: string;
+  dispatchReference?: string;
 }) {
-  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow"]);
+  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow", ...WORKFLOW_STEP_PERMISSIONS]);
   const parsed = z.object({
     stageId: z.uuid(),
     action: z.enum(["START", "COMPLETE", "REJECT", "REOPEN", "ASSIGN", "ROUTE_TO_GROUP", "CLAIM", "SKIP", "SET_DEADLINE"]),
@@ -2067,6 +2143,12 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
     assignedDepartmentId: z.union([z.uuid(), z.literal("")]).optional(),
     assignedRoleId: z.union([z.uuid(), z.literal("")]).optional(),
     dueAt: z.union([z.iso.date(), z.literal("")]).optional(),
+    handedToName: z.string().trim().max(120).optional(),
+    receivedByName: z.string().trim().max(120).optional(),
+    identityRef: z.string().trim().max(100).optional(),
+    signatureRef: z.string().trim().max(500).optional(),
+    supplierReference: z.string().trim().max(120).optional(),
+    dispatchReference: z.string().trim().max(120).optional(),
   }).safeParse(input);
   if (!parsed.success) return { error: "Review the workflow update." };
   if (parsed.data.action === "REJECT" && parsed.data.notes.length < 3) return { error: "Provide a clear rejection reason." };
@@ -2077,32 +2159,47 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
   const prisma = getPrisma();
   try {
     await prisma.$transaction(async (tx) => {
+      const actorEmpAnyBranch = await tx.employee.findFirst({
+        where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+        select: { id: true, branchId: true, departmentId: true, department: { select: { name: true } }, fullName: true, employeeNumber: true, branch: { select: { isMainHub: true } } },
+      });
+      const canCrossBranch = canUserWorkCrossBranchAtHub({
+        isMainHubEmployee: Boolean(actorEmpAnyBranch?.branch.isMainHub),
+        permissions: user.permissions,
+        roles: user.roles,
+      });
       const stage = await findAccessibleOpticalWorkflowStage(tx, {
         id: parsed.data.stageId,
         organizationId: user.organizationId,
-        scopeAllBranches: user.scopeAllBranches,
+        scopeAllBranches: user.scopeAllBranches || canCrossBranch,
         branchIds: user.branchIds,
       });
       if (!stage) throw new Error("Workflow stage not found in your branch scope.");
-      const actorEmployee = await tx.employee.findFirst({
-        where: { userId: user.id, status: "ACTIVE", branchId: stage.branchId },
-        select: { id: true, departmentId: true, department: { select: { name: true } }, fullName: true, employeeNumber: true },
-      });
+      const actorEmployee = actorEmpAnyBranch && actorEmpAnyBranch.branchId === stage.branchId
+        ? actorEmpAnyBranch
+        : actorEmpAnyBranch && canCrossBranch
+          ? actorEmpAnyBranch
+          : null;
       const isSupervisor = isOpticalWorkflowSupervisor(user);
       const isBranchManager = user.id === stage.order.branch.manager?.userId;
+      const hasStepPermission = canPerformWorkflowStageByPermission({
+        stageCode: stage.code,
+        permissions: user.permissions,
+        roles: user.roles,
+      });
       const actorRoleIds = (await tx.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } })).map(({ roleId }) => roleId);
       const canClaim = parsed.data.action === "CLAIM"
         && stage.status === "READY"
         && !stage.assignedEmployeeId
         && Boolean(actorEmployee)
-        && canClaimOpticalWorkflowStage({
+        && (hasStepPermission || canClaimOpticalWorkflowStage({
           employeeDepartmentId: actorEmployee?.departmentId ?? null,
           employeeDepartmentName: actorEmployee?.department?.name ?? null,
           employeeRoleIds: actorRoleIds,
           assignedDepartmentId: stage.assignedDepartmentId,
           assignedDepartmentName: stage.assignedDepartment,
           assignedRoleId: stage.assignedRoleId,
-        });
+        }));
       const canWorkAssignedStage = canActOnOpticalWorkflowStage({
         userId: user.id,
         employeeId: actorEmployee?.id ?? null,
@@ -2110,8 +2207,9 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         branchManagerUserId: stage.order.branch.manager?.userId ?? null,
         isSupervisor,
         workspaceOnly: user.workspaceOnly,
+        hasStepPermission,
       });
-      if ((!canWorkAssignedStage && !canClaim) || (user.workspaceOnly && !canClaim && actorEmployee?.id !== stage.assignedEmployeeId)) {
+      if (!canWorkAssignedStage && !canClaim) {
         throw new Error("This workflow step is not assigned to your employee profile.");
       }
       if (["ASSIGN", "ROUTE_TO_GROUP", "SET_DEADLINE", "REOPEN"].includes(parsed.data.action) && !user.workspaceOnly && !isSupervisor && !isBranchManager) {
@@ -2120,11 +2218,13 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
       if (user.workspaceOnly && ["ASSIGN", "ROUTE_TO_GROUP", "SET_DEADLINE", "REOPEN"].includes(parsed.data.action)) {
         throw new Error("Workspace-only accounts cannot reassign, reopen, or change workflow deadlines.");
       }
+      const isHubOrderWorkflow = isHubSpokeOrder(stage.order.workflowTemplateSnapshot);
       const activeTransfer = await tx.opticalOrderBranchTransfer.findFirst({
         where: { orderId: stage.orderId, status: { in: ["REQUESTED", "DISPATCHED", "RETURN_REQUIRED", "RETURN_DISPATCHED"] } },
         select: { id: true },
       });
-      if (activeTransfer && ["START", "COMPLETE", "REJECT", "CLAIM", "SKIP"].includes(parsed.data.action)) {
+      const transferManagedStage = isHubOrderWorkflow && ["OUTBOUND_DELIVERY", "MAIN_BRANCH_RECEPTION", "RETURN_DELIVERY", "BRANCH_RECEPTION"].includes(stage.code);
+      if (!transferManagedStage && activeTransfer && ["START", "COMPLETE", "REJECT", "CLAIM", "SKIP"].includes(parsed.data.action)) {
         throw new Error("Pause workflow changes until the active branch transfer is received or cancelled.");
       }
 
@@ -2283,8 +2383,42 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         if (stage.code === "CUSTOMER_NOTIFICATION" && parsed.data.notes.length < 3) {
           throw new Error("Record how and when the customer was notified.");
         }
-        if (stage.code === "DELIVERED") {
-          if (stage.order.status !== "CUSTOMER_NOTIFIED") {
+        if (stage.code === "LENS_VERIFICATION") {
+          const lensReqs = await tx.lensProcurementRequirement.findMany({
+            where: { opticalOrderId: stage.orderId, status: { not: "CANCELLED" } },
+            select: {
+              status: true,
+              quantity: true,
+              productId: true,
+              supplierId: true,
+              receivedAt: true,
+              verifiedSpecifications: true,
+              purchaseOrder: {
+                select: {
+                  organizationId: true,
+                  branchId: true,
+                  supplierId: true,
+                  status: true,
+                  items: { select: { productId: true, quantityReceived: true } },
+                },
+              },
+            },
+          });
+          if (lensReqs.length && !areLensProcurementRequirementsFulfilled(lensReqs, user.organizationId, stage.branchId)) {
+            throw new Error("Link and verify the actual supplier lens orders before completing lens procurement.");
+          }
+        }
+        if (stage.code === "FINAL_QC") {
+          const job = await tx.labJob.findFirst({
+            where: { orderId: stage.orderId },
+            select: { id: true, status: true, qualityCheck: true },
+          });
+          if (job?.qualityCheck && !hasPassedLaboratoryQualityCheck(storedLaboratoryQualityCheck(job.qualityCheck))) {
+            throw new Error("All recorded laboratory quality checks must pass before final order quality control.");
+          }
+        }
+        if (stage.code === "DELIVERED" || stage.code === "CUSTOMER_DELIVERY") {
+          if (stage.code === "DELIVERED" && stage.order.status !== "CUSTOMER_NOTIFIED") {
             throw new Error("Notify the customer and update the order before confirming delivery.");
           }
           if (!isOpticalOrderFullyPaid(stage.order.total, stage.order.paidAmount)) {
@@ -2294,7 +2428,9 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
             where: { orderId: stage.orderId, eventType: "CUSTOMER_HANDOVER", status: "CONFIRMED" },
             select: { id: true },
           });
-          if (!handover) throw new Error("Record and confirm the customer handover before completing delivery.");
+          if (!handover && !(stage.code === "CUSTOMER_DELIVERY" && parsed.data.receivedByName && parsed.data.receivedByName.length >= 2)) {
+            throw new Error("Record and confirm the customer handover before completing delivery.");
+          }
         }
         nextStatus = "COMPLETED";
       } else if (parsed.data.action === "REJECT") {
@@ -2398,9 +2534,160 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         select: { id: true },
       });
 
-      if (parsed.data.action === "COMPLETE" && stage.code === "FINAL_QUALITY_CONTROL" && stage.order.status === "QUALITY_CONTROL") {
+      // --- Integrated ERP ("one brain") transitions for hub-and-spoke stages ---
+      if (parsed.data.action === "COMPLETE" && stage.code === "DOCUMENT_PREPARATION" && isHubOrderWorkflow && !stage.order.isHubOrder) {
+        const hubBranch = await tx.branch.findFirst({
+          where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true, id: { not: stage.branchId } },
+          select: { id: true },
+        });
+        if (hubBranch) {
+          const existingTransfer = await tx.opticalOrderBranchTransfer.findFirst({
+            where: { orderId: stage.orderId, status: { in: ["REQUESTED", "DISPATCHED", "RETURN_REQUIRED"] } },
+            select: { id: true },
+          });
+          if (!existingTransfer) {
+            await tx.opticalOrderBranchTransfer.create({
+              data: {
+                organizationId: user.organizationId,
+                orderId: stage.orderId,
+                sourceBranchId: stage.branchId,
+                destinationBranchId: hubBranch.id,
+                requestedById: user.id,
+                status: "REQUESTED",
+                requestNote: parsed.data.notes || "Auto-queued for delivery to main branch.",
+              },
+            });
+          }
+        }
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "OUTBOUND_DELIVERY") {
+        const transfer = await tx.opticalOrderBranchTransfer.findFirst({
+          where: { orderId: stage.orderId, status: "REQUESTED" },
+          select: { id: true, destinationBranchId: true },
+        });
+        if (transfer) {
+          await tx.opticalOrderBranchTransfer.update({
+            where: { id: transfer.id },
+            data: {
+              status: "DISPATCHED",
+              dispatchedById: user.id,
+              dispatchedAt: new Date(),
+              dispatchReference: parsed.data.dispatchReference || `DSP-${stage.order.number}`,
+              dispatchNote: parsed.data.notes || "Picked up by courier for main branch.",
+            },
+          });
+        }
+        await tx.opticalCustodyEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: stage.branchId,
+            orderId: stage.orderId,
+            eventType: "LAB_SENT",
+            status: "CONFIRMED",
+            actorId: user.id,
+            handedToName: parsed.data.handedToName || user.fullName,
+            receivedByName: parsed.data.receivedByName || "Courier in transit",
+            identityRef: parsed.data.identityRef || null,
+            signatureRef: parsed.data.signatureRef || null,
+            note: parsed.data.notes || "Dispatched from branch to main hub.",
+          },
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "MAIN_BRANCH_RECEPTION") {
+        const transfer = await tx.opticalOrderBranchTransfer.findFirst({
+          where: { orderId: stage.orderId, status: "DISPATCHED" },
+          select: { id: true, destinationBranchId: true },
+        });
+        if (transfer) {
+          await tx.opticalOrderBranchTransfer.update({
+            where: { id: transfer.id },
+            data: {
+              status: "RECEIVED",
+              receivedById: user.id,
+              receivedAt: new Date(),
+              receivedByName: parsed.data.receivedByName || user.fullName,
+              receiverIdentityRef: parsed.data.identityRef || null,
+              receiverSignatureRef: parsed.data.signatureRef || null,
+              receiptNote: parsed.data.notes || "Received in good condition at main branch.",
+            },
+          });
+        }
+        await tx.opticalCustodyEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: transfer?.destinationBranchId ?? stage.branchId,
+            orderId: stage.orderId,
+            eventType: "BRANCH_RECEIVED",
+            status: "CONFIRMED",
+            actorId: user.id,
+            receivedByName: parsed.data.receivedByName || user.fullName,
+            identityRef: parsed.data.identityRef || null,
+            signatureRef: parsed.data.signatureRef || null,
+            note: parsed.data.notes || "Received at main branch.",
+          },
+        });
+        const hasLensStep = await tx.opticalOrderWorkflowStage.count({
+          where: { orderId: stage.orderId, code: { in: ["LENS_SPECS_FORWARD", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"] } },
+        });
+        const targetOrderStatus: OpticalOrderStatus = hasLensStep ? "WAITING_FOR_LENSES" : "CONFIRMED";
+        if (stage.order.status === "NEW" || stage.order.status === "CONFIRMED") {
+          await tx.opticalOrder.update({ where: { id: stage.orderId }, data: { status: targetOrderStatus } });
+          await tx.opticalOrderEvent.create({
+            data: { orderId: stage.orderId, actorId: user.id, status: targetOrderStatus, description: parsed.data.notes || "Order received at main branch." },
+          });
+        }
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "LENS_SUPPLIER_ORDER" && parsed.data.supplierReference) {
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "WAITING_FOR_LENSES", description: `Supplier ref: ${parsed.data.supplierReference}. ${parsed.data.notes}`.trim() },
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "LENS_VERIFICATION") {
+        await tx.opticalOrder.update({
+          where: { id: stage.orderId },
+          data: { status: "IN_LABORATORY", labQueuedAt: new Date() },
+        });
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "IN_LABORATORY", description: parsed.data.notes || "Lenses verified against original order and added to lab queue." },
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "LAB_CUTTING_FITTING") {
+        await tx.opticalOrder.update({
+          where: { id: stage.orderId },
+          data: { status: "IN_LABORATORY" },
+        });
+        const existingJob = await tx.labJob.findFirst({ where: { orderId: stage.orderId }, select: { id: true, status: true } });
+        if (!existingJob) {
+          const jobNumber = `LAB-${new Date().getFullYear()}-${randomBytes(3).toString("hex").toUpperCase()}`;
+          await tx.labJob.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: stage.branchId,
+              customerId: stage.order.customerId,
+              orderId: stage.orderId,
+              createdById: user.id,
+              number: jobNumber,
+              status: "IN_PRODUCTION",
+              cost: new Prisma.Decimal("0.00"),
+              events: { create: { actorId: user.id, status: "IN_PRODUCTION", note: parsed.data.notes || "Cutting and fitting completed; sent to final assembly." } },
+            },
+          });
+        } else if (!["READY", "CANCELLED"].includes(existingJob.status)) {
+          await tx.labJob.update({ where: { id: existingJob.id }, data: { status: "RECEIVED" } });
+          await tx.labJobEvent.create({
+            data: { jobId: existingJob.id, actorId: user.id, status: "RECEIVED", note: parsed.data.notes || "Retrieved from lab for final assembly." },
+          });
+        }
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "FINAL_ASSEMBLY") {
+        await tx.opticalOrder.update({ where: { id: stage.orderId }, data: { status: "QUALITY_CONTROL" } });
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "QUALITY_CONTROL", description: parsed.data.notes || "Final assembly, cleaning, case & accessories completed." },
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && (stage.code === "FINAL_QUALITY_CONTROL" || stage.code === "FINAL_QC") && ["QUALITY_CONTROL", "IN_LABORATORY", "CONFIRMED"].includes(stage.order.status)) {
         const orderChanged = await tx.opticalOrder.updateMany({
-          where: { id: stage.orderId, status: "QUALITY_CONTROL" },
+          where: { id: stage.orderId, status: { in: ["QUALITY_CONTROL", "IN_LABORATORY", "CONFIRMED"] } },
           data: { status: "READY" },
         });
         if (orderChanged.count !== 1) throw new Error("The optical order status changed during final quality review.");
@@ -2415,6 +2702,43 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           type: "ORDER",
           title: `Order ${stage.order.number} ready for customer`,
           description: parsed.data.notes,
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "RETURN_DELIVERY") {
+        await tx.opticalCustodyEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: stage.branchId,
+            orderId: stage.orderId,
+            eventType: "LAB_RECEIVED",
+            status: "CONFIRMED",
+            actorId: user.id,
+            handedToName: parsed.data.handedToName || user.fullName,
+            receivedByName: parsed.data.receivedByName || "Courier return transit",
+            identityRef: parsed.data.identityRef || null,
+            signatureRef: parsed.data.signatureRef || null,
+            note: parsed.data.notes || `Return dispatch ref: ${parsed.data.dispatchReference || stage.order.number}`,
+          },
+        });
+      }
+      if (parsed.data.action === "COMPLETE" && stage.code === "BRANCH_RECEPTION") {
+        await tx.opticalCustodyEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: stage.branchId,
+            orderId: stage.orderId,
+            eventType: "BRANCH_RECEIVED",
+            status: "CONFIRMED",
+            actorId: user.id,
+            receivedByName: parsed.data.receivedByName || user.fullName,
+            identityRef: parsed.data.identityRef || null,
+            signatureRef: parsed.data.signatureRef || null,
+            note: parsed.data.notes || "Finished eyewear received in good condition at origin branch.",
+          },
+        });
+        await tx.opticalOrder.update({ where: { id: stage.orderId }, data: { status: "CUSTOMER_NOTIFIED" } });
+        await tx.opticalOrderEvent.create({
+          data: { orderId: stage.orderId, actorId: user.id, status: "CUSTOMER_NOTIFIED", description: parsed.data.notes || "Confirmed at origin branch; ready for customer handover." },
         });
       }
       if (parsed.data.action === "COMPLETE" && stage.code === "CUSTOMER_NOTIFICATION" && stage.order.status === "READY") {
@@ -2436,14 +2760,37 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           description: parsed.data.notes,
         });
       }
-      if (parsed.data.action === "COMPLETE" && stage.code === "DELIVERED") {
+      if (parsed.data.action === "COMPLETE" && (stage.code === "DELIVERED" || stage.code === "CUSTOMER_DELIVERY")) {
+        if (stage.code === "CUSTOMER_DELIVERY" && parsed.data.receivedByName && parsed.data.receivedByName.length >= 2) {
+          const existingHandover = await tx.opticalCustodyEvent.findFirst({
+            where: { orderId: stage.orderId, eventType: "CUSTOMER_HANDOVER", status: "CONFIRMED" },
+            select: { id: true },
+          });
+          if (!existingHandover) {
+            await tx.opticalCustodyEvent.create({
+              data: {
+                organizationId: user.organizationId,
+                branchId: stage.branchId,
+                orderId: stage.orderId,
+                eventType: "CUSTOMER_HANDOVER",
+                status: "CONFIRMED",
+                actorId: user.id,
+                handedToName: parsed.data.handedToName || user.fullName,
+                receivedByName: parsed.data.receivedByName,
+                identityRef: parsed.data.identityRef || null,
+                signatureRef: parsed.data.signatureRef || null,
+                note: parsed.data.notes || (stage.order.warrantyIncluded ? "Handed over with warranty." : "Handed over to customer."),
+              },
+            });
+          }
+        }
         const orderChanged = await tx.opticalOrder.updateMany({
           where: { id: stage.orderId, status: { in: ["READY", "CUSTOMER_NOTIFIED"] } },
           data: { status: "DELIVERED", deliveredAt: new Date() },
         });
         if (orderChanged.count !== 1) throw new Error("The optical order status changed before delivery could be recorded.");
         await tx.opticalOrderEvent.create({
-          data: { orderId: stage.orderId, actorId: user.id, status: "DELIVERED", description: parsed.data.notes },
+          data: { orderId: stage.orderId, actorId: user.id, status: "DELIVERED", description: parsed.data.notes || "Order delivered to customer." },
         });
         await writeCustomerEvent(tx, {
           organizationId: user.organizationId,
@@ -2591,11 +2938,26 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
                   select: { userId: true },
                 })
               : [];
+            const requiredPermCode = STAGE_CODE_TO_PERMISSION[candidate.code];
+            const permUsers = requiredPermCode
+              ? await tx.user.findMany({
+                  where: {
+                    organizationId: user.organizationId,
+                    status: "ACTIVE",
+                    OR: [
+                      { roles: { some: { role: { permissions: { some: { permission: { code: requiredPermCode } } } } } } },
+                      { permissionOverrides: { some: { granted: true, permission: { code: requiredPermCode } } } },
+                    ],
+                  },
+                  select: { id: true },
+                })
+              : [];
             const assignedUserId = candidate.assignedEmployee?.userId;
             const recipients = [...new Set([
               assignedUserId,
               ...departmentUsers.map(({ userId }) => userId),
               ...roleUsers.map(({ userId }) => userId),
+              ...permUsers.map(({ id }) => id),
             ].filter((userId): userId is string => Boolean(userId) && userId !== user.id))];
             if (recipients.length) {
               await tx.userNotification.createMany({
@@ -2606,7 +2968,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
                   type: "optical_workflow.stage_ready",
                   title: "Optical workflow stage ready",
                   message: `${stage.order.number}: ${candidate.label}`,
-                  href: `/orders#optical-order-${stage.orderId}`,
+                  href: "/my-workspace",
                   sourceId: unlockedEvent.id,
                 })),
                 skipDuplicates: true,
@@ -2663,6 +3025,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
   }
   revalidatePath("/orders");
   revalidatePath("/laboratory");
+  revalidatePath("/my-workspace");
   return { success: "Workflow stage updated." };
 }
 
@@ -2674,7 +3037,7 @@ export async function reportOpticalOrderIssueAction(input: {
   description: string;
   linkedEventId: string;
 }) {
-  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow"]);
+  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow", ...WORKFLOW_STEP_PERMISSIONS]);
   const parsed = z.object({
     orderId: z.uuid(),
     stageId: z.union([z.uuid(), z.literal("")]),
@@ -2685,8 +3048,17 @@ export async function reportOpticalOrderIssueAction(input: {
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the issue details." };
   const prisma = getPrisma();
+  const actorEmp = await prisma.employee.findFirst({
+    where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+    select: { id: true, branch: { select: { isMainHub: true } } },
+  });
+  const canCrossBranch = canUserWorkCrossBranchAtHub({
+    isMainHubEmployee: Boolean(actorEmp?.branch.isMainHub),
+    permissions: user.permissions,
+    roles: user.roles,
+  });
   const order = await prisma.opticalOrder.findFirst({
-    where: { id: parsed.data.orderId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
+    where: { id: parsed.data.orderId, organizationId: user.organizationId, branch: user.scopeAllBranches || canCrossBranch ? {} : { id: { in: user.branchIds } } },
     select: {
       id: true,
       number: true,
@@ -2696,8 +3068,15 @@ export async function reportOpticalOrderIssueAction(input: {
     },
   });
   if (!order) return { error: "Order not found in your branch scope." };
-  if (user.workspaceOnly && (!parsed.data.stageId || !await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageId: parsed.data.stageId }))) {
-    return { error: "Report issues only against a workflow step assigned to your employee profile." };
+  if (user.workspaceOnly && parsed.data.stageId) {
+    const stageForCheck = await prisma.opticalOrderWorkflowStage.findFirst({
+      where: { id: parsed.data.stageId, orderId: order.id },
+      select: { code: true, assignedEmployeeId: true },
+    });
+    const allowedByStep = Boolean(stageForCheck && canPerformWorkflowStageByPermission({ stageCode: stageForCheck.code, permissions: user.permissions, roles: user.roles }));
+    if (!allowedByStep && !await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageId: parsed.data.stageId })) {
+      return { error: "Report issues only against a workflow step assigned to your employee profile." };
+    }
   }
   let selectedStage: {
     assignedEmployeeId: string | null;
@@ -3621,6 +4000,7 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
     throw error;
   }
   revalidatePath("/orders");
+  revalidatePath("/my-workspace");
   revalidatePath("/customers");
   revalidatePath("/inventory");
   revalidatePath("/invoices");
@@ -3630,7 +4010,7 @@ export async function transitionOpticalOrderAction(input: { orderId: string; sta
 }
 
 export async function recordOpticalOrderPaymentAction(input: { orderId: string; amount: string; method: string; reference: string; bankAccountId?: string }) {
-  const user = await requirePermission("create_sales");
+  const user = await requireAnyPermission(["create_sales", "collect_invoice_payments", "workflow_step_customer_delivery"]);
   const parsed = z.object({
     orderId: z.uuid(),
     amount: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
@@ -3802,7 +4182,7 @@ export async function recordOpticalCustodyEventAction(input: {
   receiverId: string;
   note: string;
 }) {
-  const user = await requirePermission("manage_optical_workflow");
+  const user = await requireAnyPermission(["manage_optical_workflow", "workflow_step_customer_delivery", "workflow_step_outbound_delivery", "workflow_step_return_delivery", "workflow_step_main_reception", "workflow_step_branch_reception"]);
   const parsed = z.object({
     orderId: z.uuid(),
     eventType: z.enum(["BRANCH_RECEIVED", "LAB_SENT", "LAB_RECEIVED", "CUSTOMER_HANDOVER"]),
@@ -3838,12 +4218,17 @@ export async function recordOpticalCustodyEventAction(input: {
         if (existingHandover) throw new Error("Customer handover has already been confirmed for this order.");
 
         deliveredStage = await tx.opticalOrderWorkflowStage.findFirst({
-          where: { orderId: order.id, code: "DELIVERED" },
+          where: { orderId: order.id, code: { in: ["DELIVERED", "CUSTOMER_DELIVERY"] } },
           select: { id: true, branchId: true, status: true, dependsOnCodes: true, startedAt: true, assignedEmployeeId: true },
         });
         if (!deliveredStage) throw new Error("The delivery workflow stage is missing; restore the order workflow before handover.");
         const employee = await tx.employee.findFirst({ where: { userId: user.id, status: "ACTIVE", branchId: order.branchId }, select: { id: true } });
         const isSupervisor = isOpticalWorkflowSupervisor(user);
+        const hasDeliveryStepPerm = canPerformWorkflowStageByPermission({
+          stageCode: "CUSTOMER_DELIVERY",
+          permissions: user.permissions,
+          roles: user.roles,
+        });
         if (!canActOnOpticalWorkflowStage({
           userId: user.id,
           employeeId: employee?.id ?? null,
@@ -3851,6 +4236,7 @@ export async function recordOpticalCustodyEventAction(input: {
           branchManagerUserId: order.branch.manager?.userId ?? null,
           isSupervisor,
           workspaceOnly: user.workspaceOnly,
+          hasStepPermission: hasDeliveryStepPerm,
         })) {
           throw new Error("The delivery step is not assigned to your employee profile.");
         }
@@ -4303,6 +4689,7 @@ export async function updateLabJobAction(input: {
   }
   revalidatePath("/laboratory");
   revalidatePath("/orders");
+  revalidatePath("/my-workspace");
   revalidatePath("/customers");
   revalidatePath("/invoices");
   revalidatePath("/finance");

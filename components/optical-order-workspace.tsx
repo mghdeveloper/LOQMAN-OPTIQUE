@@ -77,7 +77,7 @@ type WorkflowEvent = { id: string; action: string; actorName: string; role: stri
 type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null };
 type WorkflowStage = { id: string; code: string; label: string; status: string; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; events: WorkflowEvent[] };
 type WorkflowIssue = { id: string; issueNumber: string; category: string; severity: string; status: string; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; correctiveAction: string | null; resolutionNotes: string | null };
-type Line = { key: number; productId: string; variantId: string; description: string; quantity: number; unitPrice: string };
+type Line = { key: number; productId: string; variantId: string; description: string; quantity: number; unitPrice: string; manualPriceOverride?: boolean };
 
 function getDefaultWorkflowTemplate(templates: OpticalWorkflowTemplateOption[], branchId: string) {
   return templates.find((template) => template.isDefault && template.branchId === branchId)
@@ -763,11 +763,13 @@ export function FrameProcurementAction({
 }
 
 export function OrderForm({
-  branches, bankAccounts, baseCurrencyCode, customers, employees, products, prescriptions, workflowTemplates, busy, onCancel, onSave, currentEmployee,
+  branches, bankAccounts, baseCurrencyCode, customers, employees, products, prescriptions, workflowTemplates, busy, onCancel, onSave, currentEmployee, canOverridePrices = false, hasMainHub = false,
 }: {
   branches: Branch[]; bankAccounts: BankAccountOption[]; baseCurrencyCode: string; customers: Customer[]; employees: Employee[]; products: CatalogItem[]; prescriptions: PrescriptionOption[];
   workflowTemplates: OpticalWorkflowTemplateOption[];
   currentEmployee?: { id: string; label: string; branchId: string };
+  canOverridePrices?: boolean;
+  hasMainHub?: boolean;
   busy: boolean; onCancel: () => void;
   onSave: (payload: Parameters<typeof createOpticalOrderAction>[0]) => Promise<{ error?: string; success?: string }>;
 }) {
@@ -785,13 +787,18 @@ export function OrderForm({
   const [requiresInsurance, setRequiresInsurance] = useState(false);
   const [requiresLens, setRequiresLens] = useState(false);
   const [requiresAccessories, setRequiresAccessories] = useState(false);
+  const [warrantyIncluded, setWarrantyIncluded] = useState(false);
+  const [warrantyDetails, setWarrantyDetails] = useState("");
+  const [warrantyExpiresAt, setWarrantyExpiresAt] = useState("");
+  const [workflowMode, setWorkflowMode] = useState<"STANDARD" | "HUB_SPOKE">(hasMainHub ? "HUB_SPOKE" : "STANDARD");
   const selectedTemplate = workflowTemplates.find((template) => template.id === workflowTemplateId && (!template.branchId || template.branchId === branchId));
-  const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "" }]);
+  const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }]);
   const nextKey = lines.length + 1;
   const total = lines.reduce((sum, line) => {
     const product = products.find((entry) => entry.id === line.productId);
     const variant = product?.variants.find((entry) => entry.id === line.variantId);
-    const unitPrice = Number(variant?.price ?? product?.price ?? line.unitPrice) || 0;
+    const catalogPrice = variant?.price ?? product?.price;
+    const unitPrice = Number(line.productId && line.manualPriceOverride && line.unitPrice ? line.unitPrice : (catalogPrice ?? line.unitPrice)) || 0;
     const lineBase = unitPrice * line.quantity;
     return sum + Math.round(lineBase * 100) + Math.round(lineBase * Number(product?.taxRate ?? 0));
   }, 0) / 100;
@@ -802,7 +809,8 @@ export function OrderForm({
     const result = await onSave({
       idempotencyKey,
       customerId, branchId, assignedEmployeeId: currentEmployee?.id ?? String(form.get("employeeId") ?? ""), assignToCurrentEmployee: Boolean(currentEmployee), prescriptionId,
-      requiresFrame, requiresInsurance, requiresLens, requiresAccessories, workflowTemplateId,
+      requiresFrame, requiresInsurance, requiresLens, requiresAccessories, workflowTemplateId, workflowMode,
+      warrantyIncluded, warrantyDetails, warrantyExpiresAt,
       expectedAt: String(form.get("expectedAt") ?? ""), notes: String(form.get("notes") ?? ""),
       deposit: String(form.get("deposit") ?? "0"), depositMethod, depositBankAccountId,
       items: lines.map((line) => ({
@@ -810,7 +818,8 @@ export function OrderForm({
         variantId: line.variantId || undefined,
         description: line.description || products.find((product) => product.id === line.productId)?.name || "Optical item",
         quantity: line.quantity,
-        unitPrice: line.unitPrice || undefined,
+        unitPrice: (!line.productId || line.manualPriceOverride) ? (line.unitPrice || undefined) : undefined,
+        manualPriceOverride: Boolean(line.productId && line.manualPriceOverride),
       })),
     });
     if (!result.error) setIdempotencyKey(crypto.randomUUID());
@@ -844,24 +853,42 @@ export function OrderForm({
       <label className="span-two">Order notes<textarea name="notes" rows={2}/></label>
     </div>
     <fieldset className="optical-workflow-requirements">
-      <legend><LocalizedText>Workflow requirements</LocalizedText></legend>
+      <legend><LocalizedText>Workflow & warranty</LocalizedText></legend>
+      <label><LocalizedText>Workflow mode</LocalizedText>
+        <select value={workflowMode} onChange={(event) => setWorkflowMode(event.target.value as "STANDARD" | "HUB_SPOKE")}>
+          <option value="HUB_SPOKE"><LocalizedText>Multi-branch hub workflow (delivery, main lab, assembly & QC)</LocalizedText></option>
+          <option value="STANDARD"><LocalizedText>Standard branch workflow</LocalizedText></option>
+        </select>
+      </label>
       <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresFrame || requiresFrame)} disabled={selectedTemplate?.requiresFrame} onChange={(event) => setRequiresFrame(event.target.checked)}/><LocalizedText>Frame production / inspection (not stock-held frames)</LocalizedText></label>
       <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresInsurance || requiresInsurance)} disabled={selectedTemplate?.requiresInsurance} onChange={(event) => setRequiresInsurance(event.target.checked)}/><LocalizedText>Insurance processing</LocalizedText></label>
       <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresLens || requiresLens)} disabled={selectedTemplate?.requiresLens} onChange={(event) => setRequiresLens(event.target.checked)}/><LocalizedText>External lens procurement / inspection (must link a real purchase)</LocalizedText></label>
       <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresAccessories || requiresAccessories)} disabled={selectedTemplate?.requiresAccessories} onChange={(event) => setRequiresAccessories(event.target.checked)}/><LocalizedText>Accessories availability</LocalizedText></label>
+      <label><input type="checkbox" checked={warrantyIncluded} onChange={(event) => setWarrantyIncluded(event.target.checked)}/><LocalizedText>Warranty included (attach warranty card in next step)</LocalizedText></label>
+      {warrantyIncluded && <>
+        <label><LocalizedText>Warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder="e.g. 2-year frame & coating warranty"/></label>
+        <label><LocalizedText>Warranty expiry date</LocalizedText><input type="date" value={warrantyExpiresAt} onChange={(event) => setWarrantyExpiresAt(event.target.value)}/></label>
+      </>}
     </fieldset>
     <div className="order-lines-editor">{lines.map((line) => {
       const product = products.find((entry) => entry.id === line.productId);
+      const catalogUnitPrice = product?.variants.find((variant) => variant.id === line.variantId)?.price ?? product?.price ?? "";
+      const activeUnitPrice = product && !line.manualPriceOverride ? catalogUnitPrice : line.unitPrice;
       return <div className="order-line-editor" key={line.key}>
-        <SearchableSelect ariaLabel="Product or service" placeholder="Custom / service" value={line.productId} options={[{ value: "", label: "Custom / service" }, ...products.map((entry) => ({ value: entry.id, label: `${entry.sku} · ${entry.name}` }))]} onChange={(value) => { const selected = products.find((entry) => entry.id === value); updateLine(line.key, { productId: selected?.id ?? "", variantId: "", description: selected?.name ?? "" }); }}/>
-        {product && <SearchableSelect ariaLabel="Product variant" placeholder="Base product" value={line.variantId} options={[{ value: "", label: "Base product" }, ...product.variants.map((variant) => ({ value: variant.id, label: `${variant.sku} · ${[variant.color, variant.size].filter(Boolean).join(" ")}` }))]} onChange={(value) => updateLine(line.key, { variantId: value })}/>}
-        {!product && <input value={line.description} onChange={(event) => updateLine(line.key, { description: event.target.value })} placeholder="Service / custom item"/>}
+        <SearchableSelect ariaLabel="Product or service" placeholder="Custom / service" value={line.productId} options={[{ value: "", label: "Custom / manual frame or lens" }, ...products.map((entry) => ({ value: entry.id, label: `${entry.sku} · ${entry.name}` }))]} onChange={(value) => { const selected = products.find((entry) => entry.id === value); updateLine(line.key, { productId: selected?.id ?? "", variantId: "", description: selected?.name ?? "", unitPrice: selected?.price ?? "", manualPriceOverride: false }); }}/>
+        {product && <SearchableSelect ariaLabel="Product variant" placeholder="Base product" value={line.variantId} options={[{ value: "", label: "Base product" }, ...product.variants.map((variant) => ({ value: variant.id, label: `${variant.sku} · ${[variant.color, variant.size].filter(Boolean).join(" ")}` }))]} onChange={(value) => { const variant = product.variants.find((v) => v.id === value); updateLine(line.key, { variantId: value, ...(!line.manualPriceOverride ? { unitPrice: variant?.price ?? product.price } : {}) }); }}/>}
+        {!product && <input value={line.description} onChange={(event) => updateLine(line.key, { description: event.target.value })} placeholder="Manual frame / lens / service description"/>}
         <input aria-label="Quantity" type="number" min="1" max="100" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: Number(event.target.value) || 1 })}/>
-        {!product && <input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} placeholder="Unit price"/>}
-        <strong>{money((Number(product?.variants.find((variant) => variant.id === line.variantId)?.price ?? product?.price ?? line.unitPrice) || 0) * line.quantity)}</strong>
+        {!product && <input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} placeholder="Manual unit price"/>}
+        {product && canOverridePrices && <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+          <input type="checkbox" checked={Boolean(line.manualPriceOverride)} onChange={(event) => updateLine(line.key, { manualPriceOverride: event.target.checked, unitPrice: event.target.checked ? catalogUnitPrice : catalogUnitPrice })}/>
+          <span><LocalizedText>Manual</LocalizedText></span>
+        </label>}
+        {product && canOverridePrices && line.manualPriceOverride && <input aria-label="Override price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} placeholder={catalogUnitPrice}/>}
+        <strong>{money((Number(activeUnitPrice) || 0) * line.quantity)}</strong>
         <button type="button" className="icon-button" disabled={lines.length === 1} aria-label="Remove item" onClick={() => setLines((current) => current.filter((entry) => entry.key !== line.key))}>×</button>
       </div>;
-    })}<button type="button" className="text-button" onClick={() => setLines((current) => [...current, { key: nextKey, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "" }])}><Plus size={14}/>Add item or service</button></div>
+    })}<button type="button" className="text-button" onClick={() => setLines((current) => [...current, { key: nextKey, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }])}><Plus size={14}/>Add item or service</button></div>
     <div className="order-form-total"><span>Order value</span><strong>{money(total)}</strong></div>
     <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancel</button><button className="primary-button action-button" disabled={busy || !branchId || !customerId || total === 0}><Save size={15}/>{busy ? "Saving..." : "Create order"}</button></div>
   </form>;

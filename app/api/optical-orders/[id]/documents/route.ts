@@ -8,7 +8,7 @@ import {
   storeOpticalWorkflowDocument,
 } from "@/lib/optical-workflow-document-storage";
 import { getPrisma } from "@/lib/prisma";
-import { employeeAssignedWorkflowStageWhere } from "@/lib/optical-workflow-access";
+import { canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, hasAnyWorkflowStepPermission } from "@/lib/optical-workflow-permissions";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
@@ -19,7 +19,10 @@ const uploadSchema = z.object({
 });
 
 function canViewWorkflow(user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>) {
-  return user.roles.includes("Super Administrator") || user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
+  return user.roles.includes("Super Administrator")
+    || user.permissions.has("view_optical_workflow")
+    || user.permissions.has("manage_optical_workflow")
+    || hasAnyWorkflowStepPermission(user.permissions);
 }
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -67,25 +70,37 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "Authentication required." }, { status: 401 });
   const hasManagePermission = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
+  const hasStepPerm = hasAnyWorkflowStepPermission(user.permissions);
   const canManage = hasManagePermission && !user.workspaceOnly;
-  if (!hasManagePermission && !user.permissions.has("view_optical_workflow")) {
+  if (!hasManagePermission && !user.permissions.has("view_optical_workflow") && !hasStepPerm) {
     return Response.json({ error: "You do not have permission to upload optical order documents." }, { status: 403 });
   }
   const { id } = await params;
   const prisma = getPrisma();
+  const actorEmpForHub = await prisma.employee.findFirst({
+    where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+    select: { id: true, branchId: true, branch: { select: { isMainHub: true } } },
+  });
+  const canCrossBranch = canUserWorkCrossBranchAtHub({
+    isMainHubEmployee: Boolean(actorEmpForHub?.branch.isMainHub),
+    permissions: user.permissions,
+    roles: user.roles,
+  });
   const order = await prisma.opticalOrder.findFirst({
     where: {
       id,
       organizationId: user.organizationId,
-      branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
+      branch: user.scopeAllBranches || canCrossBranch ? {} : { id: { in: user.branchIds } },
     },
     select: { id: true, branchId: true, number: true },
   });
   if (!order) return Response.json({ error: "Optical order not found in your branch scope." }, { status: 404 });
-  const employee = await prisma.employee.findFirst({
-    where: { userId: user.id, branchId: order.branchId, status: "ACTIVE" },
-    select: { id: true },
-  });
+  const employee = actorEmpForHub && (actorEmpForHub.branchId === order.branchId || canCrossBranch)
+    ? actorEmpForHub
+    : await prisma.employee.findFirst({
+        where: { userId: user.id, branchId: order.branchId, status: "ACTIVE" },
+        select: { id: true },
+      });
   if (!canManage && !employee) return Response.json({ error: "An active employee link at this order's branch is required." }, { status: 403 });
 
   const maximumRequestBytes = OPTICAL_WORKFLOW_DOCUMENT_MAX_FILES * OPTICAL_WORKFLOW_DOCUMENT_MAX_FILE_SIZE + 64 * 1024;
@@ -124,14 +139,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         orderId: order.id,
         organizationId: user.organizationId,
         branchId: order.branchId,
-        ...(user.workspaceOnly || !canManage ? {
-          ...employeeAssignedWorkflowStageWhere({ orderId: order.id, employeeId: employee!.id, stageId: parsed.data.stageId }),
-          status: { in: ["READY", "IN_PROGRESS"] },
-        } : {}),
       },
-      select: { id: true },
+      select: { id: true, code: true, status: true, assignedEmployeeId: true },
     });
-    if (!stage) return Response.json({ error: "Choose an active workflow step assigned to your employee profile." }, { status: 400 });
+    const allowedByStepPerm = Boolean(stage && canPerformWorkflowStageByPermission({
+      stageCode: stage.code,
+      permissions: user.permissions,
+      roles: user.roles,
+    }));
+    const allowedByAssignment = Boolean(stage && employee && stage.assignedEmployeeId === employee.id);
+    if (!stage || (!canManage && !allowedByStepPerm && !allowedByAssignment)) {
+      return Response.json({ error: "Choose an active workflow step assigned to your employee profile." }, { status: 400 });
+    }
+    if (!canManage && !["READY", "IN_PROGRESS", "COMPLETED"].includes(stage.status)) {
+      return Response.json({ error: "Choose an active workflow step assigned to your employee profile." }, { status: 400 });
+    }
   }
   if (await prisma.opticalWorkflowDocument.count({ where: { orderId: order.id } }) + files.length > 250) {
     return Response.json({ error: "This order has reached its document version limit." }, { status: 400 });

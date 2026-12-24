@@ -60,7 +60,7 @@ export default async function BranchDetailsPage({ params }: { params: Promise<{ 
   return (
     <div className="workspace">
       <div className="breadcrumb"><Link href="/branches">Operations</Link><span>/</span><Link href="/branches">Branches</Link><span>/</span><strong>{branch.code}</strong></div>
-      <div className="branch-detail-heading"><div><div className="branch-title-line"><span className="heading-icon"><Warehouse size={20}/></span><div><h1>{branch.name}</h1><p>{branch.code} · {branch.city}, {branch.countryCode} · {branch.currencyCode}</p></div><span className={`status ${branch.status === "ACTIVE" ? "active" : "neutral"}`}>{branch.status}</span></div><div className="branch-subline">{branch.address ?? "Address not set"} · {branch.phone ?? "Phone not set"} · {branch.email ?? "Email not set"}</div></div><Link className="secondary-button action-button" href="/branches"><ArrowDownLeft size={14}/>Back to branches</Link></div>
+      <div className="branch-detail-heading"><div><div className="branch-title-line"><span className="heading-icon"><Warehouse size={20}/></span><div><h1>{branch.name}</h1><p>{branch.code} · {branch.city}, {branch.countryCode} · {branch.currencyCode}</p></div><span className={`status ${branch.status === "ACTIVE" ? "active" : "neutral"}`}>{branch.status}</span>{branch.isMainHub && <span className="status active">MAIN HUB</span>}</div><div className="branch-subline">{branch.address ?? "Address not set"} · {branch.phone ?? "Phone not set"} · {branch.email ?? "Email not set"}</div></div><Link className="secondary-button action-button" href="/branches"><ArrowDownLeft size={14}/>Back to branches</Link></div>
       <nav className="branch-section-nav">{[["Overview","#branch-overview"],["People","#branch-people"],["Inventory","#branch-inventory"],["Sales","#branch-sales"],["Operations","#branch-operations"]].map(([label,href])=><a href={href} key={href}>{label}</a>)}</nav>
       <section id="branch-overview" className="metric-grid branch-metric-grid">
         <div className="metric-card"><div className="metric-head">Sales this month<span className="metric-icon"><CircleDollarSign size={17}/></span></div><div className="metric-value">{money(salesTotal)}</div><div className="metric-foot">{sales.length} latest transactions shown below</div></div>
@@ -83,7 +83,7 @@ export default async function BranchDetailsPage({ params }: { params: Promise<{ 
         </div>
         <div>
           <BranchDetailTools
-            branch={{ id: branch.id, name: branch.name, city: branch.city, address: branch.address, phone: branch.phone, email: branch.email, status: branch.status === "ACTIVE" ? "ACTIVE" : "INACTIVE", managerId: branch.managerId, deputyManagerId: branch.deputyManagerId }}
+            branch={{ id: branch.id, name: branch.name, city: branch.city, address: branch.address, phone: branch.phone, email: branch.email, status: branch.status === "ACTIVE" ? "ACTIVE" : "INACTIVE", isMainHub: branch.isMainHub, managerId: branch.managerId, deputyManagerId: branch.deputyManagerId }}
             warehouses={warehouses.map(({ id, code, name, address, status, _count }) => ({ id, code, name, address, status, productBalances: _count.inventory }))}
             employees={employees.filter((employee) => employee.status === "ACTIVE").map((employee) => ({ id: employee.id, name: employee.user?.fullName ?? employee.employeeNumber }))}
             canManage={canManage}

@@ -249,6 +249,7 @@ model Branch {
   deputyManagerId            String?                     @db.Uuid
   status                     Status                      @default(ACTIVE)
   onboardingStatus           BranchOnboardingStatus      @default(DRAFT)
+  isMainHub                  Boolean                     @default(false)
   organization               Organization                @relation(fields: [organizationId], references: [id])
   entity                     LegalEntity                 @relation(fields: [entityId], references: [id])
   region                     Region?                     @relation(fields: [regionId], references: [id])
@@ -1482,6 +1483,11 @@ model OpticalOrder {
   workflowTemplateId          String?                        @db.Uuid
   workflowTemplateVersion     Int?
   workflowTemplateSnapshot    Json?
+  isHubOrder                  Boolean                        @default(false)
+  warrantyIncluded            Boolean                        @default(false)
+  warrantyDetails             String?
+  warrantyExpiresAt           DateTime?
+  labQueuedAt                 DateTime?
   total                       Decimal                        @db.Decimal(14, 2)
   deposit                     Decimal                        @default(0) @db.Decimal(14, 2)
   paidAmount                  Decimal                        @default(0) @db.Decimal(14, 2)
@@ -1528,6 +1534,8 @@ model OpticalOrderItem {
   description      String
   quantity         Int             @default(1)
   unitPrice        Decimal         @db.Decimal(14, 2)
+  catalogUnitPrice Decimal?        @db.Decimal(14, 2)
+  isManualPrice    Boolean         @default(false)
   unitCostSnapshot Decimal         @default(0) @db.Decimal(14, 2)
   costSnapshot     Decimal         @default(0) @db.Decimal(14, 2)
   order              OpticalOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
@@ -1572,6 +1580,7 @@ model OpticalWorkflowTemplate {
   description            String?
   isActive               Boolean       @default(true)
   isDefault              Boolean       @default(false)
+  workflowMode           String        @default("STANDARD")
   revision               Int           @default(1)
   requiresFrame          Boolean       @default(false)
   requiresInsurance      Boolean       @default(false)

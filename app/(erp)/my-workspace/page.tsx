@@ -4,9 +4,24 @@ import { requireAnyPermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 import { MyWorkspace } from "@/components/my-workspace";
 import { LocalizedText } from "@/components/language-provider";
+import {
+  canOverrideOrderPrice,
+  canPerformWorkflowStageByPermission,
+  canUserWorkCrossBranchAtHub,
+  getPermittedStageCodes,
+  hasAnyWorkflowStepPermission,
+  WORKFLOW_STEP_PERMISSIONS,
+} from "@/lib/optical-workflow-permissions";
 
 export default async function MyWorkspacePage() {
-  const user = await requireAnyPermission(["create_sales", "view_orders", "view_lab_jobs", "view_optical_workflow", "manage_optical_workflow"]);
+  const user = await requireAnyPermission([
+    "create_sales",
+    "view_orders",
+    "view_lab_jobs",
+    "view_optical_workflow",
+    "manage_optical_workflow",
+    ...WORKFLOW_STEP_PERMISSIONS,
+  ]);
   const prisma = getPrisma();
   const employee = await prisma.employee.findFirst({
     where: {
@@ -14,7 +29,7 @@ export default async function MyWorkspacePage() {
       branch: { organizationId: user.organizationId },
       ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
     },
-    include: { branch: { select: { name: true } }, department: { select: { name: true } }, user: { select: { fullName: true } } },
+    include: { branch: { select: { name: true, isMainHub: true } }, department: { select: { name: true } }, user: { select: { fullName: true } } },
   });
 
   if (!employee || employee.status !== "ACTIVE") {
@@ -28,14 +43,25 @@ export default async function MyWorkspacePage() {
     </main>;
   }
 
-  const canCreateOrders = user.permissions.has("create_sales");
-  const canViewPrescriptions = user.permissions.has("view_prescriptions");
-  const canViewWorkflow = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
+  const hasStepPerm = hasAnyWorkflowStepPermission(user.permissions);
+  const canCreateOrders = user.permissions.has("create_sales") || user.permissions.has("workflow_step_intake");
+  const canOverridePrices = canOverrideOrderPrice(user);
+  const canViewPrescriptions = user.permissions.has("view_prescriptions") || user.permissions.has("workflow_step_forward_lens_specs") || user.permissions.has("workflow_step_verify_lenses") || user.permissions.has("workflow_step_supplier_lens_order");
+  const canViewWorkflow = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow") || hasStepPerm;
   const canManageWorkflow = user.permissions.has("manage_optical_workflow");
-  const canViewPurchasing = user.permissions.has("view_purchasing");
+  const canViewPurchasing = user.permissions.has("view_purchasing") || user.permissions.has("workflow_step_supplier_lens_order");
   const canViewLensDetails = canViewPrescriptions && canViewPurchasing;
+  const canCrossBranch = canUserWorkCrossBranchAtHub({
+    isMainHubEmployee: Boolean(employee.branch.isMainHub),
+    permissions: user.permissions,
+    roles: user.roles,
+  });
+  const permittedStageCodes = getPermittedStageCodes(user.permissions, user.roles);
   const scopedBranchIds = user.workspaceOnly ? [employee.branchId] : user.branchIds;
-  const hasGlobalBranchScope = user.scopeAllBranches && !user.workspaceOnly;
+  const hasGlobalBranchScope = (user.scopeAllBranches || canCrossBranch) && !user.workspaceOnly;
+  const stageBranchScope: Prisma.OpticalOrderWorkflowStageWhereInput = user.scopeAllBranches || canCrossBranch
+    ? {}
+    : { branchId: employee.branchId };
   const accessibleBranches = hasGlobalBranchScope ? {} : { id: { in: scopedBranchIds } };
   const branchesWhere = { organizationId: user.organizationId, status: "ACTIVE" as const, ...accessibleBranches };
   const employeeRoleIds = (await prisma.userRole.findMany({ where: { userId: user.id }, select: { roleId: true } })).map(({ roleId }) => roleId);
@@ -48,7 +74,20 @@ export default async function MyWorkspacePage() {
     { assignedRoleId: null },
     ...(employeeRoleIds.length ? [{ assignedRoleId: { in: employeeRoleIds } }] : []),
   ];
-  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, assignedStages, incomingTransferRows] = await Promise.all([
+  const stageVisibilityFilters: Prisma.OpticalOrderWorkflowStageWhereInput[] = [
+    { assignedEmployeeId: employee.id, status: { notIn: ["COMPLETED", "SKIPPED"] } },
+    {
+      assignedEmployeeId: null,
+      status: "READY",
+      AND: [{ OR: departmentTargets }, { OR: roleTargets }],
+    },
+    ...(permittedStageCodes === "ALL"
+      ? [{ status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } }]
+      : permittedStageCodes.length
+        ? [{ code: { in: permittedStageCodes }, status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } }]
+        : []),
+  ];
+  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
       select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } },
@@ -134,25 +173,20 @@ export default async function MyWorkspacePage() {
       orderBy: { name: "asc" },
     }),
     prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+    prisma.branch.findFirst({ where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true }, select: { id: true, name: true } }),
     canViewWorkflow ? prisma.opticalOrderWorkflowStage.findMany({
       where: {
         organizationId: user.organizationId,
-        branchId: employee.branchId,
-        OR: [
-          { assignedEmployeeId: employee.id, status: { notIn: ["COMPLETED", "SKIPPED"] } },
-          {
-            assignedEmployeeId: null,
-            status: "READY",
-            AND: [{ OR: departmentTargets }, { OR: roleTargets }],
-          },
-        ],
+        ...stageBranchScope,
+        OR: stageVisibilityFilters,
         order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
       },
       include: {
         order: {
           include: {
             customer: { select: { fullName: true } },
-            branch: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, isMainHub: true } },
+            items: { select: { id: true, description: true, quantity: true, unitPrice: true, catalogUnitPrice: true, isManualPrice: true } },
             insuranceRequests: { orderBy: { requestedAt: "desc" }, take: 1 },
             opticalFrameProcurements: {
               include: {
@@ -332,6 +366,11 @@ export default async function MyWorkspacePage() {
     required: stage.required,
     assignedDepartment: stage.assignedDepartment,
     assignedToCurrentEmployee: stage.assignedEmployeeId === employee.id,
+    canActByPermission: canPerformWorkflowStageByPermission({
+      stageCode: stage.code,
+      permissions: user.permissions,
+      roles: user.roles,
+    }),
     isClaimable: stage.assignedEmployeeId === null && stage.status === "READY",
     dependsOnCodes: Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [],
     order: {
@@ -344,6 +383,21 @@ export default async function MyWorkspacePage() {
       customer: stage.order.customer.fullName,
       branch: stage.order.branch.name,
       branchId: stage.order.branch.id,
+      isHubOrder: stage.order.isHubOrder || stage.order.branch.isMainHub,
+      warrantyIncluded: stage.order.warrantyIncluded,
+      warrantyDetails: stage.order.warrantyDetails,
+      warrantyExpiresAt: stage.order.warrantyExpiresAt?.toISOString() ?? null,
+      labQueuedAt: stage.order.labQueuedAt?.toISOString() ?? null,
+      prescriptionSnapshot: stage.order.prescriptionSnapshot ? JSON.stringify(stage.order.prescriptionSnapshot) : null,
+      hasManualPrice: stage.order.items.some((item) => item.isManualPrice),
+      items: stage.order.items.map((item) => ({
+        id: item.id,
+        description: item.description,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice.toString(),
+        catalogUnitPrice: item.catalogUnitPrice?.toString() ?? null,
+        isManualPrice: item.isManualPrice,
+      })),
       branchTransfer: stage.order.branchTransfers[0] ? {
         id: stage.order.branchTransfers[0].id,
         status: stage.order.branchTransfers[0].status,
@@ -444,7 +498,7 @@ export default async function MyWorkspacePage() {
         uploadedBy: document.uploadedBy.fullName,
       })),
       assignedStages: stage.order.workflowStages
-        .filter((workflowStage) => workflowStage.assignedEmployeeId === employee.id)
+        .filter((workflowStage) => workflowStage.assignedEmployeeId === employee.id || canPerformWorkflowStageByPermission({ stageCode: workflowStage.code, permissions: user.permissions, roles: user.roles }))
         .map(({ id, label }) => ({ id, label })),
     },
   }));
@@ -517,7 +571,11 @@ export default async function MyWorkspacePage() {
     lensRequirements={lensRequirements}
     baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
     canCreateOrders={canCreateOrders}
+    canOverridePrices={canOverridePrices}
+    hasMainHub={Boolean(mainHubBranch)}
     canManageWorkflow={canManageWorkflow}
+    userPermissions={[...user.permissions]}
+    userRoles={user.roles}
     workspaceOnly={user.workspaceOnly}
     canViewPrescriptions={canViewPrescriptions}
     canManageInsuranceRequests={user.permissions.has("manage_insurance_requests")}

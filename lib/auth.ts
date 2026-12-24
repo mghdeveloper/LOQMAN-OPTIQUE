@@ -5,6 +5,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getPrisma } from "@/lib/prisma";
 import { resolveEffectivePermissions } from "@/lib/permission-overrides";
+import { ALL_WORKFLOW_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 
 export const SESSION_COOKIE = "loqman_session";
 const SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
@@ -71,6 +72,7 @@ export async function getCurrentUser() {
     "create_customers", "edit_customers", "view_products", "view_insurance_requests",
     "create_insurance_requests", "manage_insurance_requests", "view_purchasing",
     "create_purchase_orders", "approve_purchase_orders", "receive_goods",
+    ...ALL_WORKFLOW_PERMISSIONS,
   ]);
   const effectivePermissions = session.user.workspaceOnly
     ? new Set([...permissions].filter((permission) => workspaceOnlyPermissions.has(permission)))
