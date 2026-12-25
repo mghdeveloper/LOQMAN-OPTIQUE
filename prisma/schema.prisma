@@ -92,6 +92,37 @@ enum ProductMasterDataKind {
   PRICING_POLICY
 }
 
+enum LensPricingCategory {
+  BASE_TYPE
+  MATERIAL
+  INDEX
+  COATING
+  TINT
+  SPH_RANGE
+  CYL_RANGE
+  ADD_RANGE
+  CUSTOM_OPTION
+  FITTING_FEE
+}
+
+enum InventoryAdjustmentReason {
+  OPENING_STOCK
+  FROM_SUPPLIER
+  LINKED_PURCHASE_ORDER
+  COUNT_CORRECTION
+  DAMAGE
+  LOSS
+  RETURN_TO_STOCK
+  OTHER
+}
+
+enum PayrollRunStatus {
+  DRAFT
+  APPROVED
+  PAID
+  CANCELLED
+}
+
 enum ProductComponentRole {
   FRAME
   LENS
@@ -208,6 +239,9 @@ model Organization {
   performanceReviews          PerformanceReview[]
   setup                       OrganizationSetup?
   setupSteps                  SetupStep[]
+  lensPricingRules            LensPricingRule[]
+  payrollRuns                 PayrollRun[]
+  commissionAdjustments       CommissionAdjustment[]
 }
 
 model LegalEntity {
@@ -882,7 +916,7 @@ model Product {
   manufacturer                String?
   model                       String?
   images                      Json?
-  categoryId                  String                         @db.Uuid
+  categoryId                  String?                        @db.Uuid
   brandId                     String?                        @db.Uuid
   purchaseCost                Decimal                        @db.Decimal(14, 2)
   retailPrice                 Decimal                        @db.Decimal(14, 2)
@@ -891,7 +925,7 @@ model Product {
   taxRate                     Decimal                        @default(20) @db.Decimal(5, 2)
   opticalSpecs                Json?
   status                      Status                         @default(ACTIVE)
-  category                    ProductCategory                @relation(fields: [categoryId], references: [id])
+  category                    ProductCategory?               @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   brand                       Brand?                         @relation(fields: [brandId], references: [id])
   supplier                    Supplier?                      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   manufacturerOption          ProductMasterData?             @relation("ProductManufacturer", fields: [manufacturerMasterDataId], references: [id], onDelete: Restrict)
@@ -909,6 +943,7 @@ model Product {
   opticalOrderReservations    OpticalOrderStockReservation[]
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensProcurementRequirements LensProcurementRequirement[]
+  lensPricingRules            LensPricingRule[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
@@ -1053,7 +1088,11 @@ model InventoryMovement {
   next      Int
   type      InventoryMovementType
   reason    String?
+  reasonCode InventoryAdjustmentReason?
   reference String?
+  sourceSupplierId String?        @db.Uuid
+  sourcePurchaseOrderId String?   @db.Uuid
+  sourcePurchaseOrderItemId String? @db.Uuid
   unitCost  Decimal               @default(0) @db.Decimal(14, 2)
   totalCost Decimal               @default(0) @db.Decimal(14, 2)
   actorId   String?
@@ -1063,6 +1102,8 @@ model InventoryMovement {
   batch     InventoryBatch?       @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   @@index([balanceId, createdAt])
+  @@index([sourcePurchaseOrderId])
+  @@index([sourcePurchaseOrderItemId])
 }
 
 model Supplier {
@@ -1078,10 +1119,11 @@ model Supplier {
   address                     String?
   email                       String?
   phone                       String?
+  phoneDialCode               String                       @default("+212")
   website                     String?
   contactName                 String?
   currencyCode                String                       @default("MAD")
-  paymentTermsDays            Int                          @default(30)
+  paymentTermsDays            Int?
   leadTimeDays                Int?
   escalationAfterDays         Int                          @default(2)
   qualityRating               Int?
@@ -1097,6 +1139,9 @@ model Supplier {
   ledgerEntries               SupplierLedgerEntry[]
   lensProcurementRequirements LensProcurementRequirement[]
   opticalFrameProcurements   OpticalFrameProcurementRequest[]
+  lensPricingRules           LensPricingRule[]
+  pendingSaleItems           SaleItem[]                       @relation("PendingSaleItemSupplier")
+  pendingOrderItems          OpticalOrderItem[]               @relation("PendingOrderItemSupplier")
 
   @@index([organizationId, name])
 }
@@ -1278,16 +1323,24 @@ model SaleItem {
   taxAmount         Decimal              @db.Decimal(14, 2)
   originalUnitPrice Decimal              @default(0) @db.Decimal(14, 2)
   discountAmount    Decimal              @default(0) @db.Decimal(14, 2)
-  unitCostSnapshot  Decimal              @default(0) @db.Decimal(14, 2)
-  costSnapshot      Decimal              @default(0) @db.Decimal(14, 2)
+  unitCostSnapshot    Decimal              @default(0) @db.Decimal(14, 2)
+  costSnapshot        Decimal              @default(0) @db.Decimal(14, 2)
   descriptionSnapshot String?
-  skuSnapshot       String?
-  sale              Sale                 @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  product           Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
-  variant           ProductVariant?      @relation(fields: [variantId], references: [id], onDelete: Restrict)
-  returnItems       CustomerReturnItem[]
+  skuSnapshot         String?
+  pricingSnapshot     Json?
+  isCustomPending     Boolean              @default(false)
+  pendingSupplierId   String?              @db.Uuid
+  pendingCategory     String?
+  pendingResolvedAt   DateTime?
+  pendingResolvedById String?              @db.Uuid
+  sale                Sale                 @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product             Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant             ProductVariant?      @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  pendingSupplier     Supplier?            @relation("PendingSaleItemSupplier", fields: [pendingSupplierId], references: [id], onDelete: SetNull)
+  returnItems         CustomerReturnItem[]
 
   @@index([saleId])
+  @@index([isCustomPending])
 }
 
 model BankAccount {
@@ -1538,16 +1591,24 @@ model OpticalOrderItem {
   variantId        String?         @db.Uuid
   description      String
   quantity         Int             @default(1)
-  unitPrice        Decimal         @db.Decimal(14, 2)
-  catalogUnitPrice Decimal?        @db.Decimal(14, 2)
-  isManualPrice    Boolean         @default(false)
-  unitCostSnapshot Decimal         @default(0) @db.Decimal(14, 2)
-  costSnapshot     Decimal         @default(0) @db.Decimal(14, 2)
-  order              OpticalOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  product          Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
-  variant          ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  unitPrice           Decimal         @db.Decimal(14, 2)
+  catalogUnitPrice    Decimal?        @db.Decimal(14, 2)
+  isManualPrice       Boolean         @default(false)
+  unitCostSnapshot    Decimal         @default(0) @db.Decimal(14, 2)
+  costSnapshot        Decimal         @default(0) @db.Decimal(14, 2)
+  pricingSnapshot     Json?
+  isCustomPending     Boolean         @default(false)
+  pendingSupplierId   String?         @db.Uuid
+  pendingCategory     String?
+  pendingResolvedAt   DateTime?
+  pendingResolvedById String?         @db.Uuid
+  order               OpticalOrder    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  product             Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant             ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  pendingSupplier     Supplier?       @relation("PendingOrderItemSupplier", fields: [pendingSupplierId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([isCustomPending])
 }
 
 model OpticalOrderEvent {
@@ -2742,6 +2803,95 @@ model CommissionPayout {
 
   @@index([organizationId, branchId, status, createdAt])
   @@index([employeeId, createdAt])
+}
+
+model LensPricingRule {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  supplierId     String?             @db.Uuid
+  productId      String?             @db.Uuid
+  category       LensPricingCategory
+  code           String
+  label          String
+  minValue       Decimal?            @db.Decimal(8, 2)
+  maxValue       Decimal?            @db.Decimal(8, 2)
+  costAmount     Decimal             @db.Decimal(14, 2)
+  sellingAmount  Decimal             @db.Decimal(14, 2)
+  perEye         Boolean             @default(true)
+  isActive       Boolean             @default(true)
+  priority       Int                 @default(0)
+  createdById    String?             @db.Uuid
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  supplier       Supplier?           @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  product        Product?            @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, category, isActive])
+  @@index([organizationId, supplierId, category, isActive])
+  @@index([productId, category, isActive])
+}
+
+model PayrollRun {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  branchId       String?          @db.Uuid
+  label          String
+  periodStart    DateTime
+  periodEnd      DateTime
+  currencyCode   String           @default("MAD")
+  totalGross     Decimal          @default(0) @db.Decimal(14, 2)
+  totalNet       Decimal          @default(0) @db.Decimal(14, 2)
+  status         PayrollRunStatus @default(DRAFT)
+  notes          String?
+  createdById    String           @db.Uuid
+  approvedById   String?          @db.Uuid
+  approvedAt     DateTime?
+  paidById       String?          @db.Uuid
+  paidAt         DateTime?
+  financeEntryId String?          @db.Uuid
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  entries        PayrollEntry[]
+
+  @@index([organizationId, status, periodStart])
+}
+
+model PayrollEntry {
+  id                   String     @id @default(uuid()) @db.Uuid
+  payrollRunId         String     @db.Uuid
+  employeeId           String     @db.Uuid
+  employeeNameSnapshot String
+  baseSalary           Decimal    @default(0) @db.Decimal(14, 2)
+  bonusAmount          Decimal    @default(0) @db.Decimal(14, 2)
+  commissionAmount     Decimal    @default(0) @db.Decimal(14, 2)
+  deductionAmount      Decimal    @default(0) @db.Decimal(14, 2)
+  netPay               Decimal    @default(0) @db.Decimal(14, 2)
+  notes                String?
+  payrollRun           PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+
+  @@unique([payrollRunId, employeeId])
+  @@index([employeeId])
+}
+
+model CommissionAdjustment {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  branchId       String       @db.Uuid
+  employeeId     String       @db.Uuid
+  saleId         String?      @db.Uuid
+  returnId       String?      @db.Uuid
+  amount         Decimal      @db.Decimal(14, 2)
+  reason         String
+  createdById    String       @db.Uuid
+  settledRunId   String?      @db.Uuid
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([returnId, employeeId])
+  @@index([organizationId, employeeId, createdAt])
+  @@index([settledRunId])
 }
 
 model MarketingCampaign {
