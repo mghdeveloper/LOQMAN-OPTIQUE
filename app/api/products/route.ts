@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 
-export async function GET(request: Request) {
+export async function GET() {
   try {
     const user = await getCurrentUser();
     if (!user) {
@@ -18,23 +18,23 @@ export async function GET(request: Request) {
         name: true,
         retailPrice: true,
         productType: true,
-        imageUrls: true
+        images: true,
       },
       orderBy: { name: "asc" },
-      take: 100
+      take: 100,
     });
 
     return NextResponse.json(
-      products.map(p => ({
+      products.map((p) => ({
         id: p.id,
         sku: p.sku,
         name: p.name,
         retailPrice: p.retailPrice.toString(),
         productType: p.productType,
-        imageUrls: Array.isArray(p.imageUrls) ? p.imageUrls : []
-      }))
+        imageUrls: Array.isArray(p.images) ? p.images : [],
+      })),
     );
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message ?? "Internal server error" }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Internal server error" }, { status: 500 });
   }
 }

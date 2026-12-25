@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { compare } from "bcrypt-ts";
+import { compare } from "bcryptjs";
 import { getPrisma } from "@/lib/prisma";
 import { createSession } from "@/lib/auth";
 
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
       fullName: user.fullName,
       email: user.email
     });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message ?? "Internal server error" }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ success: false, error: error instanceof Error ? error.message : "Internal server error" }, { status: 500 });
   }
 }

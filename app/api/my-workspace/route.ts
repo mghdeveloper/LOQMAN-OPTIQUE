@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 
-export async function GET(request: Request) {
+export async function GET() {
   try {
     const user = await getCurrentUser();
     if (!user) {
@@ -12,34 +12,37 @@ export async function GET(request: Request) {
     const prisma = getPrisma();
     const employee = await prisma.employee.findFirst({
       where: { userId: user.id },
-      include: { branch: { select: { name: true } }, department: { select: { name: true } } }
+      include: { branch: { select: { name: true } }, department: { select: { name: true } }, user: { select: { fullName: true } } },
     });
 
     const orders = await prisma.opticalOrder.findMany({
-      where: { organizationId: user.organizationId },
+      where: {
+        organizationId: user.organizationId,
+        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      },
       include: {
         branch: { select: { name: true } },
         customer: { select: { fullName: true } },
         items: true,
         workflowStages: true,
-        issues: true,
-        labJob: true
+        operationalIssues: true,
+        labJobs: true,
       },
       orderBy: { createdAt: "desc" },
-      take: 20
+      take: 20,
     });
 
-    const notifications = await prisma.notification.findMany({
+    const notifications = await prisma.userNotification.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: "desc" },
-      take: 10
+      take: 10,
     });
 
     return NextResponse.json({
       employeeName: employee?.user?.fullName ?? user.fullName,
       employeePosition: employee?.position ?? "Employee",
       branchName: employee?.branch?.name ?? "Main Branch",
-      orders: orders.map(ord => ({
+      orders: orders.map((ord) => ({
         id: ord.id,
         number: ord.number,
         status: ord.status,
@@ -49,21 +52,21 @@ export async function GET(request: Request) {
         customer: ord.customer.fullName,
         branch: ord.branch.name,
         branchId: ord.branchId,
-        completedSteps: ord.workflowStages.filter(s => s.status === "COMPLETED").length,
+        completedSteps: ord.workflowStages.filter((s) => s.status === "COMPLETED").length,
         totalSteps: ord.workflowStages.length || 7,
         balance: ord.total.minus(ord.paidAmount).toString(),
-        items: ord.items.map(i => ({ id: i.id, description: i.description, quantity: i.quantity, unitPrice: i.unitPrice.toString() })),
-        workflowStages: ord.workflowStages.map(s => ({ id: s.id, code: s.code, label: s.label, status: s.status, sequence: s.sequence }))
+        items: ord.items.map((i) => ({ id: i.id, description: i.description, quantity: i.quantity, unitPrice: i.unitPrice.toString() })),
+        workflowStages: ord.workflowStages.map((s) => ({ id: s.id, code: s.code, label: s.label, status: s.status, sequence: s.sequence })),
       })),
-      notifications: notifications.map(n => ({
+      notifications: notifications.map((n) => ({
         id: n.id,
         title: n.title,
         message: n.message,
         createdAt: n.createdAt.toISOString(),
-        read: n.read
-      }))
+        read: Boolean(n.readAt),
+      })),
     });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message ?? "Internal server error" }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Internal server error" }, { status: 500 });
   }
 }
