@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { hash } from "bcryptjs";
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import { hashToken, requirePermission } from "@/lib/auth";
 import { resolveEffectivePermissions } from "@/lib/permission-overrides";
@@ -371,5 +372,5 @@ export async function resetPasswordAction(_previous: { error?: string; success?:
   revalidatePath("/account-requests");
   revalidatePath("/users");
   revalidatePath("/dashboard");
-  return { success: "Password reset successfully. You can now sign in." };
+  redirect("/login");
 }
