@@ -1,5 +1,5 @@
 -- DropIndex
-DROP INDEX "UserNotification_organizationId_userId_readAt_createdAt_idx";
+DROP INDEX IF EXISTS "UserNotification_organizationId_userId_readAt_createdAt_idx";
 
 -- AlterTable
 ALTER TABLE "AuditLog" ADD COLUMN     "actionSource" TEXT,
