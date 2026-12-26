@@ -3,11 +3,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { LocalizedText } from "@/components/language-provider";
+import type { Prisma } from "@prisma/client";
 import {
   createOpticalWorkflowTemplateAction,
   updateOpticalWorkflowTemplateAction,
 } from "@/app/optical-sales-actions";
-import { OPTICAL_WORKFLOW_STAGE_CODES, type OpticalWorkflowStagePolicy } from "@/lib/optical-workflow";
+import { ALL_WORKFLOW_STAGE_CODES, getOpticalWorkflowStagePolicy, WORKFLOW_STAGE_LABELS, type OpticalWorkflowStagePolicy } from "@/lib/optical-workflow";
 
 export type OpticalWorkflowTemplateOption = {
   id: string;
@@ -31,19 +32,6 @@ export type OpticalWorkflowTemplateOption = {
 type BranchOption = { id: string; label: string };
 type GroupOption = { id: string; label: string };
 
-const stageLabels: Record<(typeof OPTICAL_WORKFLOW_STAGE_CODES)[number], string> = {
-  DOCUMENT_PREPARATION: "Document preparation",
-  FRAME_REQUEST: "Frame production and inspection",
-  INSURANCE_PROCESSING: "Insurance processing",
-  LENS_PROCUREMENT: "Lens procurement and inspection",
-  ACCESSORIES: "Optional accessories used",
-  ASSEMBLY: "Assembly and fitting",
-  FINAL_QUALITY_CONTROL: "Final quality control",
-  READY_FOR_CUSTOMER: "Ready for customer",
-  CUSTOMER_NOTIFICATION: "Customer notification",
-  DELIVERED: "Customer handover",
-};
-
 function readSettings(form: FormData, branchId: string) {
   return {
     branchId,
@@ -53,7 +41,7 @@ function readSettings(form: FormData, branchId: string) {
 
 function readEditableSettings(form: FormData) {
   const stagePolicies: Record<string, OpticalWorkflowStagePolicy> = {};
-  for (const code of OPTICAL_WORKFLOW_STAGE_CODES) {
+  for (const code of ALL_WORKFLOW_STAGE_CODES) {
     const policy: OpticalWorkflowStagePolicy = {};
     const dueDays = String(form.get(`policy_${code}_dueDays`) ?? "");
     const escalationAfterDays = String(form.get(`policy_${code}_escalationAfterDays`) ?? "");
@@ -62,6 +50,8 @@ function readEditableSettings(form: FormData) {
     const roleId = String(form.get(`policy_${code}_roleId`) ?? "");
     const notifyDepartment = form.getAll(`policy_${code}_notifyDepartment`).includes("true");
     const notifyBranchManager = form.getAll(`policy_${code}_notifyBranchManager`).includes("true");
+    const instructions = String(form.get(`policy_${code}_instructions`) ?? "").trim();
+    const checklist = String(form.get(`policy_${code}_checklist`) ?? "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
     if (dueDays) policy.dueDays = Number(dueDays);
     if (escalationAfterDays) policy.escalationAfterDays = Number(escalationAfterDays);
     if (idleAfterHours) policy.idleAfterHours = Number(idleAfterHours);
@@ -69,6 +59,8 @@ function readEditableSettings(form: FormData) {
     if (roleId) policy.roleId = roleId;
     if (form.has(`policy_${code}_notifyDepartment`)) policy.notifyDepartment = notifyDepartment;
     if (form.has(`policy_${code}_notifyBranchManager`)) policy.notifyBranchManager = notifyBranchManager;
+    if (form.has(`policy_${code}_instructions`)) policy.instructions = instructions;
+    if (form.has(`policy_${code}_checklist`)) policy.checklist = checklist;
     if (Object.keys(policy).length) stagePolicies[code] = policy;
   }
   return {
@@ -99,10 +91,16 @@ function StagePolicyFields({
   return <details className="workflow-stage-policy-settings">
     <summary><LocalizedText>Per-stage timing and team routing</LocalizedText></summary>
     <div className="workflow-stage-policy-list">
-      {OPTICAL_WORKFLOW_STAGE_CODES.map((code) => {
-        const policy = policies[code] ?? {};
+      {ALL_WORKFLOW_STAGE_CODES.map((code) => {
+        const policy = getOpticalWorkflowStagePolicy(policies as Prisma.JsonValue, code);
         return <fieldset key={code}>
-          <legend><LocalizedText>{stageLabels[code]}</LocalizedText></legend>
+          <legend><LocalizedText>{WORKFLOW_STAGE_LABELS[code] ?? code}</LocalizedText></legend>
+          <label><LocalizedText>Stage instructions</LocalizedText>
+            <textarea name={`policy_${code}_instructions`} rows={2} maxLength={800} defaultValue={policy.instructions ?? ""}/>
+          </label>
+          <label><LocalizedText>Required completion checklist (one item per line)</LocalizedText>
+            <textarea name={`policy_${code}_checklist`} rows={3} maxLength={4000} defaultValue={policy.checklist?.join("\n") ?? ""}/>
+          </label>
           <label><LocalizedText>Stage duration override in days (blank uses default)</LocalizedText>
             <input name={`policy_${code}_dueDays`} type="number" min={0} max={365} defaultValue={policy.dueDays ?? ""}/>
           </label>

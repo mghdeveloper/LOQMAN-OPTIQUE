@@ -17,6 +17,8 @@ export type OpticalWorkflowStagePolicy = {
   roleId?: string;
   notifyDepartment?: boolean;
   notifyBranchManager?: boolean;
+  instructions?: string;
+  checklist?: string[];
 };
 
 export const OPTICAL_WORKFLOW_STAGE_CODES = [
@@ -84,6 +86,31 @@ export const WORKFLOW_STAGE_LABELS: Record<string, string> = {
   DELIVERED: "Delivered to customer",
 };
 
+export const WORKFLOW_STAGE_PLAYBOOKS: Record<string, { instructions: string; checklist: string[] }> = {
+  ORDER_REGISTRATION: { instructions: "Verify the customer, branch, prescription and requested work before routing the order.", checklist: [] },
+  DOCUMENT_PREPARATION: { instructions: "Prepare a complete, legible order file before sending the work forward.", checklist: ["Prescription and customer details match.", "Required insurance and warranty paperwork is present.", "Order notes explain any special customer request."] },
+  FRAME_REQUEST: { instructions: "Secure the correct frame and record the sourcing and inspection result.", checklist: ["Frame model, color and size match the order.", "Frame is reserved from stock or linked to an approved purchase.", "Received frame has no visible damage and is fit for assembly."] },
+  OUTBOUND_DELIVERY: { instructions: "Package the order safely and record the handoff to the main branch.", checklist: ["Order number and package contents are checked.", "Destination is the configured main branch.", "Courier or dispatch reference is recorded."] },
+  MAIN_BRANCH_RECEPTION: { instructions: "The assigned receiver confirms that the package arrived and records its condition.", checklist: ["Order number and package label match.", "Package contents and required items are present.", "Package condition is checked and any damage is reported."] },
+  LENS_SPECS_FORWARD: { instructions: "Forward the verified prescription and lens characteristics to the coordinator.", checklist: ["Right and left eye values match the saved prescription.", "Lens material, index, coatings and options are confirmed.", "Coordinator handoff is recorded."] },
+  LENS_SUPPLIER_ORDER: { instructions: "Place a traceable order with the correct supplier and keep its reference and expected date.", checklist: ["Supplier and lens specifications match the order.", "Real supplier purchase order is linked.", "Supplier reference and expected delivery are recorded."] },
+  LENS_VERIFICATION: { instructions: "Inspect received lenses against the prescription before releasing them to the lab.", checklist: ["Both eyes and the received quantity are verified.", "Lens powers and selected characteristics match the prescription.", "Damage or mismatch is recorded as an issue before lab release."] },
+  LENS_PROCUREMENT: { instructions: "Link and verify the supplier purchase before lens work can proceed.", checklist: ["Supplier and product match the requested lens.", "Purchase order is linked and received quantity is sufficient.", "Lens specifications are verified against the prescription."] },
+  LAB_CUTTING_FITTING: { instructions: "Complete the lab work using the recorded prescription and frame measurements.", checklist: ["Prescription values are checked before cutting.", "Right and left lens orientation is verified.", "Fit and lens markings are inspected after fitting."] },
+  ASSEMBLY: { instructions: "Assemble and fit the eyewear, then record the completed lab result.", checklist: ["Frame and lenses match the order.", "Fit, alignment and finishing are checked.", "Lab quality checks are complete and passed."] },
+  FINAL_ASSEMBLY: { instructions: "Prepare the finished order for final inspection and customer delivery.", checklist: ["Both lenses are secure and correctly oriented.", "Frame is clean, adjusted and free of visible damage.", "Case and included accessories are present."] },
+  FINAL_QUALITY_CONTROL: { instructions: "Perform an independent final check before marking the order ready.", checklist: ["Prescription and right/left lens values match.", "Optical quality and frame condition pass inspection.", "Warranty and ordered accessories are included."] },
+  FINAL_QC: { instructions: "Perform an independent final check before sending the order back to its branch.", checklist: ["Prescription and right/left lens values match.", "Optical quality and frame condition pass inspection.", "Package is complete and ready for secure return delivery."] },
+  RETURN_DELIVERY: { instructions: "Return the completed order to the originating branch with a traceable handoff.", checklist: ["Order number and package contents are checked.", "Receiving branch is confirmed.", "Courier or return dispatch reference is recorded."] },
+  BRANCH_RECEPTION: { instructions: "The assigned branch receiver confirms arrival and checks the returned package.", checklist: ["Order number and package label match.", "Contents and customer documents are present.", "Package condition is checked and any damage is reported."] },
+  INSURANCE_PROCESSING: { instructions: "Complete the linked insurer request and retain the claim reference and decision.", checklist: ["Insurer and claim details are verified.", "Required insurer paperwork is attached.", "Authorization or rejection outcome is recorded."] },
+  ACCESSORIES: { instructions: "Confirm the requested accessories are available and packed with the order.", checklist: ["Each ordered accessory is present.", "Accessory condition is checked.", "Missing items are reported before assembly completes."] },
+  READY_FOR_CUSTOMER: { instructions: "Confirm the order is complete, quality checked and ready for handover.", checklist: ["Required workflow stages are complete.", "Final quality checks passed.", "Balance and handover requirements are visible to the delivery team."] },
+  CUSTOMER_NOTIFICATION: { instructions: "Contact the customer and record when and how they were notified.", checklist: ["Customer was contacted using an approved channel.", "Pickup or delivery instructions were communicated.", "Notification time and outcome are recorded."] },
+  CUSTOMER_DELIVERY: { instructions: "Complete a verified customer handover and close the order only after payment is recorded.", checklist: ["Recipient identity is confirmed.", "Full payment is recorded or an authorized exception is documented.", "Signed custody receipt is recorded."] },
+  DELIVERED: { instructions: "Confirm the notified customer received the order and the handover record is complete.", checklist: ["Customer or authorized recipient identity is confirmed.", "Full payment is recorded.", "Signed handover is attached to the order."] },
+};
+
 /**
  * Builds the real-life enterprise hub-and-spoke workflow matching the 7-branch model:
  * - Main branch orders automatically skip OUTBOUND_DELIVERY, RETURN_DELIVERY, and BRANCH_RECEPTION.
@@ -142,16 +169,18 @@ export function createHubSpokeWorkflowStages(options: {
     beforeMainReception = ["OUTBOUND_DELIVERY"];
   }
 
-  stages.push({
-    code: "MAIN_BRANCH_RECEPTION",
-    label: WORKFLOW_STAGE_LABELS.MAIN_BRANCH_RECEPTION,
-    sequence: 40,
-    required: true,
-    dependsOnCodes: beforeMainReception,
-    status: "BLOCKED",
-  });
+  if (!options.isMainHubOrigin) {
+    stages.push({
+      code: "MAIN_BRANCH_RECEPTION",
+      label: WORKFLOW_STAGE_LABELS.MAIN_BRANCH_RECEPTION,
+      sequence: 40,
+      required: true,
+      dependsOnCodes: beforeMainReception,
+      status: "BLOCKED",
+    });
+  }
 
-  let beforeLab = ["MAIN_BRANCH_RECEPTION"];
+  let beforeLab = options.isMainHubOrigin ? [...afterDocs] : ["MAIN_BRANCH_RECEPTION"];
   if (options.requiresLens) {
     stages.push(
       {
@@ -159,7 +188,7 @@ export function createHubSpokeWorkflowStages(options: {
         label: WORKFLOW_STAGE_LABELS.LENS_SPECS_FORWARD,
         sequence: 50,
         required: true,
-        dependsOnCodes: ["MAIN_BRANCH_RECEPTION"],
+        dependsOnCodes: options.isMainHubOrigin ? [...afterDocs] : ["MAIN_BRANCH_RECEPTION"],
         status: "BLOCKED",
       },
       {
@@ -271,6 +300,13 @@ export function getOpticalWorkflowStagePolicy(
   if (typeof policy.roleId === "string" && policy.roleId) result.roleId = policy.roleId;
   if (typeof policy.notifyDepartment === "boolean") result.notifyDepartment = policy.notifyDepartment;
   if (typeof policy.notifyBranchManager === "boolean") result.notifyBranchManager = policy.notifyBranchManager;
+  const playbook = WORKFLOW_STAGE_PLAYBOOKS[code];
+  result.instructions = typeof policy.instructions === "string"
+    ? policy.instructions.trim().slice(0, 800)
+    : playbook?.instructions;
+  result.checklist = Array.isArray(policy.checklist)
+    ? policy.checklist.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 24).map((item) => item.trim().slice(0, 160))
+    : playbook?.checklist ?? [];
   return result;
 }
 

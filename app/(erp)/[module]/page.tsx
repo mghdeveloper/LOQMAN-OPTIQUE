@@ -1318,16 +1318,16 @@ export default async function ModulePage({ params, searchParams }: {
     ] };
     const canViewMedical = user.roles.includes("Super Administrator") || user.permissions.has("view_prescriptions");
     const canCreateOpticalOrders = user.roles.includes("Super Administrator") || user.permissions.has("create_sales");
-    const canViewWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow");
+    const canViewWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow") || [...user.permissions].some((permission) => permission.startsWith("workflow_step_"));
     const canManageWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
     const canViewPurchasing = user.roles.includes("Super Administrator") || user.permissions.has("view_purchasing") || user.permissions.has("create_purchase_orders");
-    const [branches, transferBranchOptions, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents] = await Promise.all([
-      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
+    const [branches, transferBranchOptions, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents, mainHubBranch] = await Promise.all([
+      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
       canManageWorkflow
         ? prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" } })
         : Promise.resolve([]),
       prisma.customer.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...customerScope }, select: { id: true, fullName: true }, orderBy: { fullName: "asc" }, take: 500 }),
-      prisma.employee.findMany({ where: { status: "ACTIVE", branch: { organizationId: user.organizationId, ...branchFilter } }, include: { user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" }, take: 300 }),
+      prisma.employee.findMany({ where: { status: "ACTIVE", branch: { organizationId: user.organizationId, OR: [branchFilter, { isMainHub: true }] } }, include: { user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" }, take: 500 }),
       prisma.product.findMany({
         where: { organizationId: user.organizationId, status: "ACTIVE" },
         select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true }, orderBy: { sku: "asc" } } },
@@ -1340,6 +1340,7 @@ export default async function ModulePage({ params, searchParams }: {
             OR: [
               { branchId: { in: user.branchIds } },
               { branchTransfers: { some: { destinationBranchId: { in: user.branchIds }, status: { in: ["DISPATCHED", "RETURN_REQUIRED"] } } } },
+              { workflowStages: { some: { assignedEmployee: { userId: user.id }, status: { in: ["READY", "IN_PROGRESS"] } } } },
             ],
           }),
         },
@@ -1409,6 +1410,10 @@ export default async function ModulePage({ params, searchParams }: {
         where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
         orderBy: { occurredAt: "desc" },
         take: 200,
+      }),
+      prisma.branch.findFirst({
+        where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true },
+        select: { id: true, employees: { where: { status: "ACTIVE" }, select: { id: true, branchId: true, employeeNumber: true, fullName: true, user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" } } },
       }),
     ]);
     const [workflowStages, workflowIssues] = canViewWorkflow && orders.length
@@ -1485,7 +1490,6 @@ export default async function ModulePage({ params, searchParams }: {
               organizationId: user.organizationId,
               branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
               status: { in: ["READY", "IN_PROGRESS"] },
-              dueAt: { not: null },
               order: { status: { notIn: ["CANCELLED", "DELIVERED"] } },
             },
             select: {
@@ -1498,7 +1502,7 @@ export default async function ModulePage({ params, searchParams }: {
               assignedEmployee: { select: { employeeNumber: true, user: { select: { fullName: true } } } },
               order: { select: { number: true, customer: { select: { fullName: true } }, branch: { select: { name: true } } } },
             },
-            orderBy: { dueAt: "asc" },
+            orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { updatedAt: "asc" }],
             take: 1000,
           })
         : [];
@@ -1563,7 +1567,7 @@ export default async function ModulePage({ params, searchParams }: {
       workflowDepartments={workflowDepartments.map((department) => ({ id: department.id, label: department.name }))}
       workflowRoles={workflowRoles.map((role) => ({ id: role.id, label: role.name }))}
       workflowTasksAsOf={new Date().toISOString()}
-      workflowTasks={workflowTaskRows.flatMap((task) => task.dueAt ? [{
+      workflowTasks={workflowTaskRows.map((task) => ({
         id: task.id,
         orderId: task.orderId,
         orderNumber: task.order.number,
@@ -1571,18 +1575,21 @@ export default async function ModulePage({ params, searchParams }: {
         branch: task.order.branch.name,
         stageLabel: task.label,
         status: task.status,
-        dueAt: task.dueAt.toISOString(),
+        dueAt: task.dueAt?.toISOString() ?? null,
         assignee: task.assignedEmployee?.user?.fullName ?? task.assignedEmployee?.employeeNumber ?? null,
         department: task.assignedDepartment,
-      }] : [])}
+      }))}
       branches={branches.map((branch) => ({
         id: branch.id,
         label: branch.name,
+        isMainHub: branch.isMainHub,
         paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
           ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
           : [],
       }))}
       transferBranches={transferBranchOptions.map((branch) => ({ id: branch.id, label: branch.name }))}
+      mainHubBranchId={mainHubBranch?.id ?? null}
+      mainHubEmployees={mainHubBranch?.employees.map((employee) => ({ id: employee.id, label: employee.user?.fullName ?? employee.fullName ?? employee.employeeNumber, branchId: employee.branchId })) ?? []}
       customers={customers.map((customer) => ({ id: customer.id, label: customer.fullName }))}
       employees={employees.map((employee) => ({ id: employee.id, label: employee.user?.fullName ?? employee.employeeNumber, branchId: employee.branchId }))}
       products={products.map((product) => ({
@@ -1687,6 +1694,9 @@ export default async function ModulePage({ params, searchParams }: {
             assignedRoleName: stage.assignedRole?.name ?? null,
             assignedDepartmentId: stage.assignedDepartmentId,
             dueAt: stage.dueAt?.toISOString() ?? null,
+            instructions: stage.instructionsSnapshot ?? "",
+            checklist: Array.isArray(stage.checklistSnapshot) ? stage.checklistSnapshot.filter((item): item is string => typeof item === "string") : [],
+            checklistResults: stage.checklistResults && typeof stage.checklistResults === "object" && !Array.isArray(stage.checklistResults) ? stage.checklistResults as Record<string, boolean> : {},
             events: stage.events.map((event) => ({
               id: event.id,
               action: event.action,

@@ -73,6 +73,9 @@ type WorkspaceTask = {
   dueAt: string | null;
   startedAt: string | null;
   required: boolean;
+  instructions: string;
+  checklist: string[];
+  checklistResults: Record<string, boolean>;
   assignedDepartment: string | null;
   dependsOnCodes: string[];
   order: {
@@ -144,6 +147,8 @@ export function MyWorkspace({
   canCreatePrescriptions = false,
   canOverridePrices = false,
   hasMainHub = false,
+  mainHubBranchId,
+  mainHubEmployees = [],
   canManageWorkflow,
   userPermissions = [],
   userRoles = [],
@@ -183,6 +188,8 @@ export function MyWorkspace({
   canCreatePrescriptions?: boolean;
   canOverridePrices?: boolean;
   hasMainHub?: boolean;
+  mainHubBranchId?: string | null;
+  mainHubEmployees?: WorkspaceEmployee[];
   canManageWorkflow: boolean;
   userPermissions?: string[];
   userRoles?: string[];
@@ -491,6 +498,8 @@ export function MyWorkspace({
       <div className="panel-head"><h2 className="panel-title"><LocalizedText>Create customer optical order</LocalizedText></h2><button className="text-button" type="button" onClick={() => setCreating(false)}><LocalizedText>Close</LocalizedText></button></div>
       <OrderForm
         branches={branches}
+        mainHubBranchId={mainHubBranchId ?? null}
+        mainHubEmployees={mainHubEmployees}
         bankAccounts={bankAccounts}
         baseCurrencyCode={baseCurrencyCode}
         customers={localCustomers}
@@ -649,6 +658,7 @@ export function MyWorkspace({
                   {task.assignedDepartment && <> · <LocalizedText>{task.assignedDepartment}</LocalizedText></>}
                   {task.dependsOnCodes.length > 0 && <> · <LocalizedText>Requires</LocalizedText>: {task.dependsOnCodes.map((code) => <span key={code}><LocalizedText>{code.replaceAll("_", " ")}</LocalizedText> </span>)}</>}
                 </p>
+                {task.instructions && <p className="my-workspace-warning"><strong><LocalizedText>Stage instructions</LocalizedText>:</strong> {task.instructions}</p>}
                 {task.status === "BLOCKED" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Waiting for earlier required stages to finish.</LocalizedText></p>}
                 {task.status === "REJECTED" && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>This stage was rejected. Ask the workflow manager to reopen it after correction.</LocalizedText></p>}
                 {task.code === "DOCUMENT_PREPARATION" && <p className="my-workspace-warning"><LocalizedText>Optional: attach frame/prescription card and optical prescription photos if available.</LocalizedText>{order.warrantyIncluded && <> · <strong><LocalizedText>Optional: attach warranty card document</LocalizedText></strong></>}</p>}
@@ -748,7 +758,18 @@ export function MyWorkspace({
                   <label className="span-two"><LocalizedText>Handover & warranty note (optional)</LocalizedText><input name="note" maxLength={500}/></label>
                   <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm customer received order</LocalizedText></button>
                 </form>}
-                {canAct && task.code !== "DELIVERED" && task.code !== "CUSTOMER_DELIVERY" && <div className="my-workspace-stage-actions">
+                {canAct && task.code === "MAIN_BRANCH_RECEPTION" && task.status === "READY" && <form className="my-workspace-complete-step" onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = new FormData(event.currentTarget);
+                  const checklistResults = Object.fromEntries(task.checklist.map((item) => [item, form.get(`check-${item}`) === "on"]));
+                  void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "RECEIVE", checklistResults, notes: String(form.get("notes") ?? "") }), `#optical-order-${order.id}`);
+                }}>
+                  <p><LocalizedText>The assigned employee confirms this delivery once. No Start step is needed.</LocalizedText></p>
+                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+                  <label><LocalizedText>Receipt notes or package condition</LocalizedText><textarea name="notes" rows={2} maxLength={1000}/></label>
+                  <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm receipt</LocalizedText></button>
+                </form>}
+                {canAct && task.code !== "DELIVERED" && task.code !== "CUSTOMER_DELIVERY" && task.code !== "MAIN_BRANCH_RECEPTION" && <div className="my-workspace-stage-actions">
                   {task.status === "READY" && <button className="secondary-button" type="button" disabled={busy} onClick={() => void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "START", notes: "" }), `#optical-order-${order.id}`)}><LocalizedText>Start step</LocalizedText></button>}
                   {isInProgress && <form className="my-workspace-complete-step" onSubmit={(event) => {
                     event.preventDefault();
@@ -756,6 +777,7 @@ export function MyWorkspace({
                     void run(() => updateOpticalOrderWorkflowStageAction({
                       stageId: task.id,
                       action: "COMPLETE",
+                      checklistResults: Object.fromEntries(task.checklist.map((item) => [item, form.get(`check-${item}`) === "on"])),
                       notes: String(form.get("notes") ?? ""),
                       handedToName: String(form.get("handedToName") ?? "") || undefined,
                       receivedByName: String(form.get("receivedByName") ?? "") || undefined,
@@ -763,6 +785,7 @@ export function MyWorkspace({
                       supplierReference: String(form.get("supplierReference") ?? "") || undefined,
                     }), `#optical-order-${order.id}`);
                   }}>
+                    {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
                     {["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) && <>
                       <label><LocalizedText>Courier / handed to</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2}/></label>
                       <label><LocalizedText>Package / dispatch reference</LocalizedText><input name="dispatchReference" placeholder={`DSP-${order.number}`}/></label>

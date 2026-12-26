@@ -10,7 +10,7 @@ export type OpticalWorkflowTask = {
   branch: string;
   stageLabel: string;
   status: string;
-  dueAt: string;
+  dueAt: string | null;
   assignee: string | null;
   department: string | null;
 };
@@ -18,14 +18,15 @@ export type OpticalWorkflowTask = {
 export function OpticalWorkflowTaskQueue({ tasks, now }: { tasks: OpticalWorkflowTask[]; now: string }) {
   const { locale } = useI18n();
   const nowTime = new Date(now).getTime();
-  const overdueCount = tasks.filter((task) => new Date(task.dueAt).getTime() < nowTime).length;
+  const overdueCount = tasks.filter((task) => task.dueAt && new Date(task.dueAt).getTime() < nowTime).length;
+  const unassignedCount = tasks.filter((task) => !task.assignee && !task.department).length;
 
   return <details className="optical-workflow-task-queue">
-    <summary><LocalizedText>Workflow task queue</LocalizedText> · {tasks.length} · <LocalizedText>Overdue</LocalizedText> {overdueCount}</summary>
-    {!tasks.length ? <p><LocalizedText>No due workflow tasks in your branch scope.</LocalizedText></p> : <div className="optical-workflow-task-list">
+    <summary><LocalizedText>Workflow task queue</LocalizedText> · {tasks.length} · <LocalizedText>Overdue</LocalizedText> {overdueCount} · <LocalizedText>Unassigned</LocalizedText> {unassignedCount}</summary>
+    {!tasks.length ? <p><LocalizedText>No active workflow tasks in your branch scope.</LocalizedText></p> : <div className="optical-workflow-task-list">
       {tasks.map((task) => {
-        const dueDate = new Date(task.dueAt);
-        const overdue = dueDate.getTime() < nowTime;
+        const dueDate = task.dueAt ? new Date(task.dueAt) : null;
+        const overdue = Boolean(dueDate && dueDate.getTime() < nowTime);
         return <article className={overdue ? "workflow-task-overdue" : ""} key={task.id}>
           <div>
             <a href={`/orders#optical-order-${task.orderId}`}><strong>{task.orderNumber}</strong></a>
@@ -37,9 +38,7 @@ export function OpticalWorkflowTaskQueue({ tasks, now }: { tasks: OpticalWorkflo
           </div>
           <div>
             <span>{task.assignee ?? task.department ?? <LocalizedText>Unassigned</LocalizedText>}</span>
-            <span className="workflow-task-due">
-              <LocalizedText>{overdue ? "Overdue since" : "Due"}</LocalizedText> {dueDate.toLocaleDateString(locale === "ar" ? "ar-MA" : locale === "fr" ? "fr-FR" : "en-US")}
-            </span>
+            <span className="workflow-task-due">{dueDate ? <><LocalizedText>{overdue ? "Overdue since" : "Due"}</LocalizedText> {dueDate.toLocaleDateString(locale === "ar" ? "ar-MA" : locale === "fr" ? "fr-FR" : "en-US")}</> : <LocalizedText>No deadline</LocalizedText>}</span>
           </div>
         </article>;
       })}

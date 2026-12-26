@@ -95,7 +95,7 @@ export default async function MyWorkspacePage() {
   const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
-      select: { id: true, name: true, operationalConfig: { select: { paymentMethods: true } } },
+      select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
       orderBy: { name: "asc" },
     }) : Promise.resolve([]),
     canManageWorkflow
@@ -178,7 +178,7 @@ export default async function MyWorkspacePage() {
       orderBy: { name: "asc" },
     }),
     prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
-    prisma.branch.findFirst({ where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true }, select: { id: true, name: true } }),
+    prisma.branch.findFirst({ where: { organizationId: user.organizationId, status: "ACTIVE", isMainHub: true }, select: { id: true, name: true, employees: { where: { status: "ACTIVE" }, select: { id: true, branchId: true, employeeNumber: true, fullName: true, user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" } } } }),
     canViewWorkflow && stageVisibilityFilters.length ? prisma.opticalOrderWorkflowStage.findMany({
       where: {
         organizationId: user.organizationId,
@@ -376,6 +376,9 @@ export default async function MyWorkspacePage() {
     startedAt: stage.startedAt?.toISOString() ?? null,
     dueAt: stage.dueAt?.toISOString() ?? null,
     required: stage.required,
+    instructions: stage.instructionsSnapshot ?? "",
+    checklist: Array.isArray(stage.checklistSnapshot) ? stage.checklistSnapshot.filter((item): item is string => typeof item === "string") : [],
+    checklistResults: stage.checklistResults && typeof stage.checklistResults === "object" && !Array.isArray(stage.checklistResults) ? stage.checklistResults as Record<string, boolean> : {},
     assignedDepartment: stage.assignedDepartment,
     assignedToCurrentEmployee: stage.assignedEmployeeId === employee.id,
     canActByPermission,
@@ -549,6 +552,7 @@ export default async function MyWorkspacePage() {
     branches={branches.map((branch) => ({
       id: branch.id,
       label: branch.name,
+      isMainHub: branch.isMainHub,
       paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
         ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
         : [],
@@ -584,6 +588,8 @@ export default async function MyWorkspacePage() {
     canCreatePrescriptions={canCreatePrescriptions}
     canOverridePrices={canOverridePrices}
     hasMainHub={Boolean(mainHubBranch)}
+    mainHubBranchId={mainHubBranch?.id ?? null}
+    mainHubEmployees={mainHubBranch?.employees.map((record) => ({ id: record.id, label: record.user?.fullName ?? record.fullName ?? record.employeeNumber, branchId: record.branchId })) ?? []}
     canManageWorkflow={canManageWorkflow}
     userPermissions={[...user.permissions]}
     userRoles={user.roles}

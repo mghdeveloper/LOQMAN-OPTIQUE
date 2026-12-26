@@ -1685,6 +1685,9 @@ model OpticalOrderWorkflowStage {
   assignedDepartmentId String?                    @db.Uuid
   assignedRoleId      String?                     @db.Uuid
   dueAt              DateTime?
+  instructionsSnapshot String?
+  checklistSnapshot  Json                        @default("[]")
+  checklistResults   Json?
   startedAt          DateTime?
   completedAt        DateTime?
   priority           Int                         @default(0)

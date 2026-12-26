@@ -80,6 +80,7 @@ export function findAccessibleOpticalWorkflowStage(
       assignedRoleId: true,
       dependsOnCodes: true,
       dueAt: true,
+      checklistSnapshot: true,
       order: {
         select: {
           number: true,
@@ -96,6 +97,7 @@ export function findAccessibleOpticalWorkflowStage(
           branch: { select: { manager: { select: { userId: true } }, isMainHub: true } },
         },
       },
+      branch: { select: { isMainHub: true, manager: { select: { userId: true } } } },
       assignedEmployee: { select: { userId: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } } },
       assignedRole: { select: { id: true, name: true } },
       assignedDepartmentRecord: { select: { id: true, name: true } },
