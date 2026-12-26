@@ -227,7 +227,7 @@ export default async function ModulePage({ params, searchParams }: {
         : Promise.resolve([]),
     ]);
     if (!organization) throw new Error("Organization not found while loading product pricing.");
-    rows = data.map((record) => [record.sku, record.name, record.category.name, record.brand?.name ?? "—", new Intl.NumberFormat("en", { style: "currency", currency: record.currencyCode }).format(Number(record.retailPrice)), record.status]);
+    rows = data.map((record) => [record.sku, record.name, record.category?.name ?? "Uncategorized", record.brand?.name ?? "—", new Intl.NumberFormat("en", { style: "currency", currency: record.currencyCode }).format(Number(record.retailPrice)), record.status]);
     if (canManageProducts) {
       productMasterManager = <ProductMasterManager records={[
         ...categories.map((record) => ({ ...record, target: "category" as const, kind: null, description: null })),
@@ -278,8 +278,8 @@ export default async function ModulePage({ params, searchParams }: {
         name: record.name,
         nameAr: record.nameAr,
         nameFr: record.nameFr,
-        category: record.category.name,
-        categoryId: record.categoryId,
+        category: record.category?.name ?? "Uncategorized",
+        categoryId: record.categoryId ?? "",
         brand: record.brand?.name ?? "Unbranded",
         brandId: record.brandId,
         manufacturerId: record.manufacturerMasterDataId,

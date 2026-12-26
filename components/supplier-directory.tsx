@@ -17,7 +17,7 @@ type SupplierCard = {
   email: string | null;
   website: string | null;
   currencyCode: string;
-  paymentTermsDays: number;
+  paymentTermsDays: number | null;
   leadTimeDays: number | null;
   balance: string;
   status: string;
@@ -102,7 +102,7 @@ export function SupplierDirectory({ suppliers, invoices, branches, bankAccounts,
         <h3>{supplier.name}</h3><div className="supplier-legal">{supplier.legalName ?? supplier.countryCode}{supplier.city ? ` · ${supplier.city}` : ""}</div>
         <div className="supplier-contact"><UserRound size={14}/><strong>{supplier.contactName ?? "Primary contact not set"}</strong><span>{supplier.phone ?? supplier.email ?? "No contact details"}</span></div>
         <div className="supplier-stats"><div><span>RECORDED BALANCE</span><strong>{money(supplier.balance, supplier.currencyCode)}</strong></div><div><span>ORDER VOLUME · MAD</span><strong>{money(supplier.purchaseTotal, "MAD")}</strong></div><div><span>OPEN ORDERS</span><strong>{supplier.openOrders}</strong></div></div>
-        <div className="supplier-meta"><span>{supplier.paymentTermsDays}-day terms</span><span>{supplier.leadTimeDays === null ? "Lead time not set" : `${supplier.leadTimeDays}-day lead time`}</span><span>{supplier.orderCount} total orders</span></div>
+        <div className="supplier-meta"><span>{supplier.paymentTermsDays === null ? "Payment terms not set" : `${supplier.paymentTermsDays}-day terms`}</span><span>{supplier.leadTimeDays === null ? "Lead time not set" : `${supplier.leadTimeDays}-day lead time`}</span><span>{supplier.orderCount} total orders</span></div>
         {!!invoices.filter((invoice) => invoice.supplierId === supplier.id).length && <div className="supplier-invoice-list"><strong>Recorded invoices</strong>{invoices.filter((invoice) => invoice.supplierId === supplier.id).slice(0, 4).map((invoice) => <div key={invoice.id}><span>{invoice.number}{invoice.dueAt ? ` · due ${new Date(invoice.dueAt).toLocaleDateString()}` : ""}</span><span>{money(invoice.paidAmount, supplier.currencyCode)} / {money(invoice.total, supplier.currencyCode)} paid</span><b>{invoice.status.replaceAll("_", " ")}</b></div>)}</div>}
         <div className="supplier-bottom">{supplier.email && <a href={`mailto:${supplier.email}`}>{supplier.email}</a>}{supplier.website && <a href={supplier.website} target="_blank" rel="noreferrer">Website <ArrowUpRight size={12}/></a>}{average && <span className="supplier-rating">Score {average}/5</span>}{supplier.lastPurchase && <small>Last order {new Date(supplier.lastPurchase).toLocaleDateString()}</small>}</div>
         <div className="purchase-actions">
