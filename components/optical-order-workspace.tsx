@@ -61,6 +61,7 @@ type Order = {
   insuranceRequest: InsuranceRequest | null;
   frameProcurement: FrameProcurement | null;
   prescriptionId: string | null;
+  lensOrderDetails: unknown;
   notes: string | null;
   items: { id: string; description: string; quantity: number; unitPrice: string }[];
   events: { id: string; status: string; description: string | null; createdAt: string }[];
@@ -253,6 +254,7 @@ export function OpticalOrderWorkspace({
       {orders.filter((order) => view === "orders" || Boolean(order.labJob)).map((order) => <article className="optical-order-card" id={`optical-order-${order.id}`} key={order.id}>
         <div className="optical-order-head"><div className="order-number-icon"><ClipboardList size={18}/></div><div className="order-title"><span className="eyebrow">{order.number} · {order.branch}</span><h2>{order.customer}</h2><p>{new Date(order.createdAt).toLocaleDateString()} · expected {order.expectedAt ? new Date(order.expectedAt).toLocaleDateString() : "not set"}</p></div><span className={`status-pill status-${order.status.toLowerCase()}`}>{order.status.replaceAll("_", " ")}</span></div>
         <div className="order-item-list">{order.items.map((item) => <div key={item.id}><span>{item.description} × {item.quantity}</span><strong>{money(Number(item.unitPrice) * item.quantity)}</strong></div>)}</div>
+        <LensOrderSummary details={order.lensOrderDetails} currencyCode={baseCurrencyCode} />
         <div className="order-total-row"><span>Total · paid · balance</span><strong>{money(order.total)} · {money(order.paidAmount)} · {money(Math.max(0, Number(order.total) - Number(order.paidAmount)))}</strong></div>
         {order.invoiceId && <p className="order-note"><Link href={`/invoices/${order.invoiceId}`}>Invoice {order.invoiceNumber}</Link></p>}
         {canManageWorkflow && <CustodyEventForm orderId={order.id} busy={busy} onSave={(payload) => void run(recordOpticalCustodyEventAction, payload)}/>}
@@ -313,6 +315,27 @@ export function OpticalOrderWorkspace({
     </div>
     {!orders.some((order) => view === "orders" || Boolean(order.labJob)) && <div className="empty-inline">{view === "laboratory" ? "No laboratory jobs are linked to active optical orders." : "No optical orders have been created yet."}</div>}
   </div>;
+}
+
+function LensOrderSummary({ details, currencyCode }: { details: unknown; currencyCode: string }) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return null;
+  const data = details as Record<string, unknown>;
+  if (data.source !== "CUSTOM_MADE") return null;
+  const family = data.family && typeof data.family === "object" ? data.family as Record<string, unknown> : {};
+  const right = data.right && typeof data.right === "object" ? data.right as Record<string, unknown> : {};
+  const left = data.left && typeof data.left === "object" ? data.left as Record<string, unknown> : {};
+  const pricing = data.pricing && typeof data.pricing === "object" ? data.pricing as Record<string, unknown> : null;
+  const choices = data.characteristics && typeof data.characteristics === "object" ? data.characteristics as Record<string, unknown> : {};
+  const rxLabel = (eye: Record<string, unknown>) => `SPH ${String(eye.sph ?? "—")} · CYL ${String(eye.cyl ?? "—")} · AXIS ${String(eye.axis ?? "—")} · ADD ${String(eye.add ?? "—")}`;
+  return <details className="order-history lens-order-summary"><summary>Made on demand lens · prescription, characteristics & price</summary>
+    <p><strong>{String(family.name ?? "Custom lens")}</strong>{family.manufacturer ? ` · ${String(family.manufacturer)}` : ""}</p>
+    <p>OD: {rxLabel(right)}<br/>OS: {rxLabel(left)}</p>
+    {data.minimumDiameter !== undefined && <p>Minimum diameter: {String(data.minimumDiameter)} mm</p>}
+    {typeof data.frameMeasurements === "string" && data.frameMeasurements && <p>Frame measurements: {data.frameMeasurements}</p>}
+    {typeof data.fittingMeasurements === "string" && data.fittingMeasurements && <p>Fitting measurements: {data.fittingMeasurements}</p>}
+    {Object.entries(choices).filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length > 0)).length > 0 && <p>{Object.entries(choices).filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length > 0)).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : String(value)}`).join(" · ")}</p>}
+    {pricing && <p><strong>Calculated lens price: {new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).format(Number(pricing.totalInclTax ?? pricing.netSellingExclTax ?? 0))}</strong></p>}
+  </details>;
 }
 
 type CustodyPayload = Parameters<typeof recordOpticalCustodyEventAction>[0];

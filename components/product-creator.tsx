@@ -176,6 +176,7 @@ export function ProductCreator({ categories, brands, options, suppliers, product
   const { t } = useI18n();
   const [open, setOpen] = useState(Boolean(initialProduct));
   const [type, setType] = useState<ProductType>(initialProduct?.productType ?? "OPTICAL_FRAME");
+  const [lensSource, setLensSource] = useState(initialProduct?.lensSourcingType ?? "");
   const [attributes, setAttributes] = useState<AttributeInput>(() => {
     const activeKeys = new Set(getProductFields(initialProduct?.productType ?? "OPTICAL_FRAME").map(({ key }) => key));
     return Object.fromEntries(Object.entries(initialProduct?.attributes ?? {}).filter(([key]) => activeKeys.has(key)));
@@ -336,7 +337,7 @@ export function ProductCreator({ categories, brands, options, suppliers, product
     const rawAttributes = Object.fromEntries([...formData.entries()]
       .filter(([key]) => key.startsWith("attribute-"))
       .map(([key, value]) => [key.slice("attribute-".length), String(value)]));
-    const submittedAttributes = { ...attributes, ...rawAttributes };
+    const submittedAttributes = type === "OPHTHALMIC_LENS" && lensSource === "CUSTOM_MADE" ? {} : { ...attributes, ...rawAttributes };
     const rawLensSource = String(formData.get("lensSourcingType") ?? "");
     const lensSourcingType = (["", "FINISHED_STOCK", "SEMI_FINISHED", "CUSTOM_MADE"] as const).find((value) => value === rawLensSource) ?? "";
     let uploadedImageUrls: string[] = [];
@@ -365,10 +366,10 @@ export function ProductCreator({ categories, brands, options, suppliers, product
         model: String(formData.get("model") ?? ""),
         description: String(formData.get("description") ?? ""),
         status: String(formData.get("status") ?? "ACTIVE") as "ACTIVE" | "INACTIVE",
-        purchaseCost: String(formData.get("purchaseCost") ?? "0"),
-        retailPrice: String(formData.get("retailPrice") ?? "0"),
-        wholesalePrice: String(formData.get("wholesalePrice") ?? ""),
-        minimumPrice: String(formData.get("minimumPrice") ?? ""),
+        purchaseCost: lensSource === "CUSTOM_MADE" && type === "OPHTHALMIC_LENS" ? "0" : String(formData.get("purchaseCost") ?? "0"),
+        retailPrice: lensSource === "CUSTOM_MADE" && type === "OPHTHALMIC_LENS" ? "0" : String(formData.get("retailPrice") ?? "0"),
+        wholesalePrice: lensSource === "CUSTOM_MADE" && type === "OPHTHALMIC_LENS" ? "" : String(formData.get("wholesalePrice") ?? ""),
+        minimumPrice: lensSource === "CUSTOM_MADE" && type === "OPHTHALMIC_LENS" ? "" : String(formData.get("minimumPrice") ?? ""),
         taxRate: String(formData.get("taxRate") ?? "20"),
         imageUrls: submittedImageUrls,
         attributes: submittedAttributes,
@@ -426,9 +427,10 @@ export function ProductCreator({ categories, brands, options, suppliers, product
           {type === "OPHTHALMIC_LENS" && <section className="product-form-section">
             <div className="product-section-title"><span>3</span><div><h3>Lens fulfillment source</h3><p>Choose only a supply path supported by the configured supplier and stock.</p></div></div>
             <div className="record-creator-fields product-form-grid">
-              <div className="field"><label htmlFor="lens-sourcing-type">Sourcing model *</label><SearchableSelect ariaLabel="Sourcing model" name="lensSourcingType" required defaultValue={initialProduct?.lensSourcingType ?? ""} placeholder="Select sourcing model" options={[{ value: "FINISHED_STOCK", label: "Finished stock lenses" }, { value: "SEMI_FINISHED", label: "Semi-finished blanks (laboratory processing)" }, { value: "CUSTOM_MADE", label: "Custom made by supplier / laboratory" }]}/></div>
-              <div className="field"><label htmlFor="lens-processing-fee">Customer processing charge ({baseCurrencyCode})</label><input id="lens-processing-fee" name="lensProcessingFee" type="number" step="0.01" min="0" defaultValue={initialProduct?.lensProcessingFee ?? ""}/></div>
-              <div className="field"><label htmlFor="lens-processing-cost">Expected internal processing cost ({baseCurrencyCode})</label><input id="lens-processing-cost" name="lensProcessingCost" type="number" step="0.01" min="0" defaultValue={initialProduct?.lensProcessingCost ?? ""}/></div>
+              <div className="field"><label htmlFor="lens-sourcing-type">{t("Sourcing model")} *</label><SearchableSelect ariaLabel={t("Sourcing model")} name="lensSourcingType" required value={lensSource} onChange={(value) => { setLensSource(value); if (value === "CUSTOM_MADE") setAttributes({}); }} placeholder={t("Select sourcing model")} options={[{ value: "FINISHED_STOCK", label: t("Finished stock lenses") }, { value: "SEMI_FINISHED", label: t("Semi-finished blanks (laboratory processing)") }, { value: "CUSTOM_MADE", label: t("Custom made by supplier / laboratory") }]}/></div>
+              {lensSource !== "CUSTOM_MADE" && <><div className="field"><label htmlFor="lens-processing-fee">Customer processing charge ({baseCurrencyCode})</label><input id="lens-processing-fee" name="lensProcessingFee" type="number" step="0.01" min="0" defaultValue={initialProduct?.lensProcessingFee ?? ""}/></div>
+              <div className="field"><label htmlFor="lens-processing-cost">Expected internal processing cost ({baseCurrencyCode})</label><input id="lens-processing-cost" name="lensProcessingCost" type="number" step="0.01" min="0" defaultValue={initialProduct?.lensProcessingCost ?? ""}/></div></>}
+              {lensSource === "CUSTOM_MADE" && <p className="form-hint">{t("Made on demand lenses do not have fixed specifications or a fixed price. The POS uses the prescription and lens characteristics with the active pricing rules.")}</p>}
             </div>
           </section>}
           <section className="product-form-section">
@@ -467,7 +469,7 @@ export function ProductCreator({ categories, brands, options, suppliers, product
               <div className="product-section-title"><span>6</span><div><h3>Complete product configuration</h3><p>Combined pricing and warranty for this frame-and-lens configuration.</p></div></div>
               <div className="record-creator-fields product-form-grid">{specificationFields.filter((field) => !field.key.startsWith("completeFrame") && !field.key.startsWith("completeLens")).map((field) => <ProductField key={field.key} field={field} value={attributes[field.key] ?? ""} choices={masterChoices} onChange={(key, value) => setAttributes((current) => ({ ...current, [key]: value }))} onAddNew={(kind, name) => setMasterModal({ target: "option", kind, name, apply: (choice) => setAttributes((current) => ({ ...current, [field.key]: choice.id })) })}/>)}</div>
             </section>
-          </> : <section className="product-form-section">
+          </> : type === "OPHTHALMIC_LENS" && lensSource === "CUSTOM_MADE" ? <p className="form-hint">{t("Made on demand lens characteristics are captured for each order in POS.")}</p> : <section className="product-form-section">
             <div className="product-section-title"><span>3</span><div><h3>Product specifications</h3><p>Only fields for the selected type are shown.</p></div></div>
             <div className="record-creator-fields product-form-grid">
               {specificationFields.map((field) => <ProductField key={field.key} field={field} value={attributes[field.key] ?? ""} choices={masterChoices} onChange={(key, value) => setAttributes((current) => ({ ...current, [key]: value }))} onAddNew={(kind, name) => setMasterModal({ target: "option", kind, name, apply: (choice) => setAttributes((current) => ({ ...current, [field.key]: choice.id })) })}/>)}
@@ -477,10 +479,12 @@ export function ProductCreator({ categories, brands, options, suppliers, product
             <div className="product-section-title"><span>{type === "COMPLETE_PRESCRIPTION_GLASSES" ? "7" : "4"}</span><div><h3>Supplier and pricing</h3><p>Reference cost does not overwrite historical inventory acquisition cost.</p></div></div>
             <div className="record-creator-fields product-form-grid">
               <div className="field"><label htmlFor="product-currency">Currency</label><input id="product-currency" value={baseCurrencyCode} readOnly aria-readonly="true"/></div>
-              <div className="field"><label htmlFor="product-purchase-cost">Reference purchase cost ({baseCurrencyCode})</label><input id="product-purchase-cost" name="purchaseCost" type="number" step="0.01" min="0" defaultValue={initialProduct?.purchaseCost ?? "0"}/></div>
-              <div className="field"><label htmlFor="product-retail-price">Retail selling price ({baseCurrencyCode}) *</label><input id="product-retail-price" name="retailPrice" type="number" step="0.01" min="0.01" required defaultValue={initialProduct?.retailPrice}/></div>
-              <div className="field"><label htmlFor="product-wholesale-price">Wholesale selling price ({baseCurrencyCode})</label><input id="product-wholesale-price" name="wholesalePrice" type="number" step="0.01" min="0" defaultValue={initialProduct?.wholesalePrice ?? ""}/></div>
-              <div className="field"><label htmlFor="product-minimum-price">Minimum permitted price ({baseCurrencyCode})</label><input id="product-minimum-price" name="minimumPrice" type="number" step="0.01" min="0" defaultValue={initialProduct?.minimumPrice ?? ""}/></div>
+              {type === "OPHTHALMIC_LENS" && lensSource === "CUSTOM_MADE" ? <p className="form-hint">{t("No fixed retail price or reference cost is stored for made on demand lenses. Configure the pricing variables in the lens pricing matrix.")}</p> : <>
+                <div className="field"><label htmlFor="product-purchase-cost">Reference purchase cost ({baseCurrencyCode})</label><input id="product-purchase-cost" name="purchaseCost" type="number" step="0.01" min="0" defaultValue={initialProduct?.purchaseCost ?? "0"}/></div>
+                <div className="field"><label htmlFor="product-retail-price">Retail selling price ({baseCurrencyCode}) *</label><input id="product-retail-price" name="retailPrice" type="number" step="0.01" min="0.01" required defaultValue={initialProduct?.retailPrice}/></div>
+                <div className="field"><label htmlFor="product-wholesale-price">Wholesale selling price ({baseCurrencyCode})</label><input id="product-wholesale-price" name="wholesalePrice" type="number" step="0.01" min="0" defaultValue={initialProduct?.wholesalePrice ?? ""}/></div>
+                <div className="field"><label htmlFor="product-minimum-price">Minimum permitted price ({baseCurrencyCode})</label><input id="product-minimum-price" name="minimumPrice" type="number" step="0.01" min="0" defaultValue={initialProduct?.minimumPrice ?? ""}/></div>
+              </>}
               <div className="field"><label htmlFor="product-tax-rate">Tax rate (%)</label><input id="product-tax-rate" name="taxRate" type="number" step="0.01" min="0" max="100" defaultValue={initialProduct?.taxRate ?? "20"}/></div>
               {pricingFields.map((field) => <ProductField key={field.key} field={field} value={attributes[field.key] ?? ""} choices={masterChoices} onChange={(key, value) => setAttributes((current) => ({ ...current, [key]: value }))} onAddNew={(kind, name) => setMasterModal({ target: "option", kind, name, apply: (choice) => setAttributes((current) => ({ ...current, [field.key]: choice.id })) })}/>)}
             </div>

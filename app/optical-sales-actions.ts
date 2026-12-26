@@ -18,6 +18,7 @@ import { canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTrans
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
 import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, STAGE_CODE_TO_PERMISSION, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
+import { calculateLensOrderPrice } from "@/lib/lens-pricing";
 
 const scopedBranch = (user: Awaited<ReturnType<typeof requirePermission>>, branchId: string) => ({
   id: branchId,
@@ -412,6 +413,7 @@ export async function createPrescriptionLensOrderAction(input: {
   customerId: string;
   prescriptionId: string;
   lensFamilyId: string;
+  pricingCharacteristics: { baseTypeCode: string; materialCode: string; indexCode: string; tintCode: string; coatingCodes: string[]; customOptionCodes: string[]; fittingFeeCode: string };
   frameProductId: string;
   frameVariantId: string;
   frameMeasurements: string;
@@ -432,6 +434,7 @@ export async function createPrescriptionLensOrderAction(input: {
     customerId: z.uuid(),
     prescriptionId: z.uuid(),
     lensFamilyId: z.uuid(),
+    pricingCharacteristics: z.object({ baseTypeCode: z.string().trim().max(60), materialCode: z.string().trim().max(60), indexCode: z.string().trim().max(60), tintCode: z.string().trim().max(60), coatingCodes: z.array(z.string().trim().max(60)).max(20), customOptionCodes: z.array(z.string().trim().max(60)).max(20), fittingFeeCode: z.string().trim().max(60) }),
     frameProductId: z.union([z.uuid(), z.literal("")]),
     frameVariantId: z.union([z.uuid(), z.literal("")]),
     frameMeasurements: z.string().trim().max(800),
@@ -493,6 +496,47 @@ export async function createPrescriptionLensOrderAction(input: {
         select: { id: true, retailPrice: true, purchaseCost: true, taxRate: true, supplierId: true, lensProcessingFee: true, lensProcessingCost: true },
       });
       if (!familyRecord) throw new Error("Selected lens family is no longer available.");
+      let madeToOrderPricing: ReturnType<typeof calculateLensOrderPrice> = { ok: false, error: "Not a made on demand lens.", missingCategory: "BASE_TYPE" };
+      let madeToOrderCharacteristicLabels: Record<string, string | string[] | null> = {};
+      if (lensMatch.match.fulfillment === "CUSTOM_MADE") {
+        const pricingRules = await tx.lensPricingRule.findMany({ where: { organizationId: user.organizationId, isActive: true } });
+        const ruleLabel = (category: string, code: string) => {
+          const candidates = pricingRules.filter((rule) => rule.category === category && rule.code === code
+            && (!rule.productId || rule.productId === lensMatch.family.id)
+            && (!rule.supplierId || rule.supplierId === lensMatch.family.supplierId))
+            .sort((a, b) => Number(Boolean(b.productId)) - Number(Boolean(a.productId))
+              || Number(Boolean(b.supplierId)) - Number(Boolean(a.supplierId))
+              || b.priority - a.priority);
+          return candidates[0]?.label ?? code;
+        };
+        madeToOrderPricing = calculateLensOrderPrice({
+          rules: pricingRules.map((rule) => ({ ...rule })),
+          right: { sph: right.sph, cyl: right.cyl, axis: right.axis, add: right.add },
+          left: { sph: left.sph, cyl: left.cyl, axis: left.axis, add: left.add },
+          selection: {
+            baseTypeCode: parsed.data.pricingCharacteristics.baseTypeCode,
+            materialCode: parsed.data.pricingCharacteristics.materialCode || null,
+            indexCode: parsed.data.pricingCharacteristics.indexCode || null,
+            tintCode: parsed.data.pricingCharacteristics.tintCode || null,
+            coatingCodes: parsed.data.pricingCharacteristics.coatingCodes,
+            customOptionCodes: parsed.data.pricingCharacteristics.customOptionCodes,
+            fittingFeeCode: parsed.data.pricingCharacteristics.fittingFeeCode || null,
+            supplierId: lensMatch.family.supplierId,
+            productId: lensMatch.family.id,
+            taxRate: familyRecord.taxRate,
+          },
+        });
+        if (!madeToOrderPricing.ok) throw new Error(madeToOrderPricing.error);
+        madeToOrderCharacteristicLabels = {
+          baseType: ruleLabel("BASE_TYPE", parsed.data.pricingCharacteristics.baseTypeCode),
+          material: parsed.data.pricingCharacteristics.materialCode ? ruleLabel("MATERIAL", parsed.data.pricingCharacteristics.materialCode) : null,
+          index: parsed.data.pricingCharacteristics.indexCode ? ruleLabel("INDEX", parsed.data.pricingCharacteristics.indexCode) : null,
+          tint: parsed.data.pricingCharacteristics.tintCode ? ruleLabel("TINT", parsed.data.pricingCharacteristics.tintCode) : null,
+          coatings: parsed.data.pricingCharacteristics.coatingCodes.map((code) => ruleLabel("COATING", code)),
+          additionalOptions: parsed.data.pricingCharacteristics.customOptionCodes.map((code) => ruleLabel("CUSTOM_OPTION", code)),
+          fittingFee: parsed.data.pricingCharacteristics.fittingFeeCode ? ruleLabel("FITTING_FEE", parsed.data.pricingCharacteristics.fittingFeeCode) : null,
+        };
+      }
       const frame = parsed.data.frameProductId
         ? await tx.product.findFirst({
           where: { id: parsed.data.frameProductId, organizationId: user.organizationId, status: "ACTIVE", productType: { in: ["OPTICAL_FRAME", "SUNGLASSES"] }, inventoryTracked: true },
@@ -504,7 +548,32 @@ export async function createPrescriptionLensOrderAction(input: {
       if (parsed.data.frameVariantId && !frameVariant) throw new Error("The selected frame variant does not belong to that frame.");
       if (frame && frame.variants.length && !frameVariant) throw new Error("Choose a specific frame variant before reserving frame stock.");
 
-      const lensLines = lensMatch.match.options.length
+      const lensLines = lensMatch.match.fulfillment === "CUSTOM_MADE" && madeToOrderPricing.ok
+        ? [...([
+            { eye: "RIGHT" as const, price: madeToOrderPricing.breakdown.right.selling, cost: madeToOrderPricing.breakdown.right.cost },
+            { eye: "LEFT" as const, price: madeToOrderPricing.breakdown.left.selling, cost: madeToOrderPricing.breakdown.left.cost },
+          ]).map(({ eye, price, cost }) => ({
+            productId: familyRecord.id,
+            variantId: null,
+            description: `${lensMatch.family.name} · ${eye === "RIGHT" ? "right eye (OD)" : "left eye (OS)"} · made on demand`,
+            sku: null,
+            quantity: 1,
+            unitPrice: new Prisma.Decimal(price),
+            unitCost: new Prisma.Decimal(cost),
+            taxRate: familyRecord.taxRate,
+            eye,
+          })), ...(madeToOrderPricing.breakdown.sharedLines.length ? [{
+            productId: familyRecord.id,
+            variantId: null,
+            description: `${lensMatch.family.name} · shared pair characteristics and options · made on demand`,
+            sku: null,
+            quantity: 1,
+            unitPrice: new Prisma.Decimal(madeToOrderPricing.breakdown.sharedLines.reduce((sum, line) => sum.plus(line.selling), new Prisma.Decimal(0))),
+            unitCost: new Prisma.Decimal(madeToOrderPricing.breakdown.sharedLines.reduce((sum, line) => sum.plus(line.cost), new Prisma.Decimal(0))),
+            taxRate: familyRecord.taxRate,
+            eye: "PAIR" as const,
+          }] : [])]
+        : lensMatch.match.options.length
         ? lensMatch.match.options.map((option) => ({
           productId: familyRecord.id,
           variantId: option.variantId,
@@ -527,10 +596,10 @@ export async function createPrescriptionLensOrderAction(input: {
           taxRate: familyRecord.taxRate,
           eye,
         }));
-      const processingFee = lensMatch.match.fulfillment === "FINISHED_STOCK"
+      const processingFee = lensMatch.match.fulfillment === "FINISHED_STOCK" || lensMatch.match.fulfillment === "CUSTOM_MADE"
         ? new Prisma.Decimal(0)
         : new Prisma.Decimal(lensMatch.family.processingFee ?? "0");
-      const processingCost = lensMatch.match.fulfillment === "FINISHED_STOCK"
+      const processingCost = lensMatch.match.fulfillment === "FINISHED_STOCK" || lensMatch.match.fulfillment === "CUSTOM_MADE"
         ? new Prisma.Decimal(0)
         : new Prisma.Decimal(lensMatch.family.processingCost ?? "0");
       const items = [
@@ -602,12 +671,31 @@ export async function createPrescriptionLensOrderAction(input: {
         source: lensMatch.match.fulfillment,
         right,
         left,
-        family: { id: lensMatch.family.id, sku: lensMatch.family.sku, name: lensMatch.family.name, manufacturer: lensMatch.family.manufacturer, specifications: lensMatch.family.specifications },
+        family: { id: lensMatch.family.id, sku: lensMatch.family.sku, name: lensMatch.family.name, manufacturer: lensMatch.family.manufacturer, specifications: lensMatch.match.fulfillment === "CUSTOM_MADE" ? [] : lensMatch.family.specifications },
         options: lensMatch.match.options,
         frame: frame ? { id: frame.id, sku: frame.sku, name: frame.name, variantId: frameVariant?.id ?? null } : null,
         frameMeasurements: parsed.data.frameMeasurements,
         fittingMeasurements: parsed.data.fittingMeasurements,
         minimumDiameter: parsed.data.minimumDiameter,
+        ...(madeToOrderPricing.ok ? {
+          characteristics: madeToOrderCharacteristicLabels,
+          characteristicCodes: {
+            baseTypeCode: parsed.data.pricingCharacteristics.baseTypeCode,
+            materialCode: parsed.data.pricingCharacteristics.materialCode || null,
+            indexCode: parsed.data.pricingCharacteristics.indexCode || null,
+            tintCode: parsed.data.pricingCharacteristics.tintCode || null,
+            coatingCodes: parsed.data.pricingCharacteristics.coatingCodes,
+            customOptionCodes: parsed.data.pricingCharacteristics.customOptionCodes,
+            fittingFeeCode: parsed.data.pricingCharacteristics.fittingFeeCode || null,
+          },
+          pricing: {
+            rightSelling: madeToOrderPricing.breakdown.right.selling,
+            leftSelling: madeToOrderPricing.breakdown.left.selling,
+            netSellingExclTax: madeToOrderPricing.breakdown.netSellingExclTax,
+            taxAmount: madeToOrderPricing.breakdown.taxAmount,
+            totalInclTax: madeToOrderPricing.breakdown.totalInclTax,
+          },
+        } : {}),
         professionalReview: { confirmed: true, reviewedById: user.id, reviewedAt: new Date().toISOString() },
         processingFee: processingFee.toString(),
         processingCost: processingCost.toString(),
@@ -789,7 +877,10 @@ export async function createPrescriptionLensOrderAction(input: {
             supplierId: lensMatch.family.supplierId!,
             eye,
             quantity: 1,
-            expectedCost: familyRecord.purchaseCost,
+            expectedCost: (lensLines.find((line) => line.eye === eye)?.unitCost ?? familyRecord.purchaseCost)
+              .plus(madeToOrderPricing.ok
+                ? new Prisma.Decimal(madeToOrderPricing.breakdown.sharedLines.reduce((sum, line) => sum.plus(line.cost), new Prisma.Decimal(0))).div(2)
+                : 0),
             expectedLeadTimeDays: configuredLeadDays,
             expectedAt,
             createdById: user.id,

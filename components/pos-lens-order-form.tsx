@@ -10,23 +10,26 @@ import {
   createPrescriptionLensOrderAction,
 } from "@/app/optical-sales-actions";
 import type { LensMatchResult } from "@/lib/lens-fulfillment";
+import { priceLensOrderAction } from "@/app/lens-pricing-actions";
 
 type Customer = { id: string; fullName: string; customerNumber: string; phone: string };
 type Branch = { id: string; name: string; paymentMethods: string[] };
 type Prescription = { id: string; customerId: string; label: string };
 type LensFamily = {
-  id: string; sku: string; name: string; manufacturer: string | null; lensSourcingType: string | null;
+  id: string; sku: string; name: string; manufacturer: string | null; supplierId: string | null; lensSourcingType: string | null;
   retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[];
 };
 type Frame = { id: string; sku: string; name: string; retailPrice: string; variants: { id: string; sku: string; retailPrice: string | null }[] };
 type Match = { availability: LensMatchResult; family: { name: string; manufacturer: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] } };
 type BankAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
+type PricingRuleOption = { category: string; code: string; label: string; supplierId: string | null; productId: string | null; priority: number };
 
 export function PosLensOrderForm({
   branches,
   customers,
   prescriptions: initialPrescriptions,
   lensFamilies,
+  pricingRules,
   frames,
   bankAccounts,
   canEditPrescriptions,
@@ -37,6 +40,7 @@ export function PosLensOrderForm({
   customers: Customer[];
   prescriptions: Prescription[];
   lensFamilies: LensFamily[];
+  pricingRules: PricingRuleOption[];
   frames: Frame[];
   bankAccounts: BankAccount[];
   canEditPrescriptions: boolean;
@@ -58,6 +62,8 @@ export function PosLensOrderForm({
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const [professionalReviewConfirmed, setProfessionalReviewConfirmed] = useState(false);
+  const [pricingChoices, setPricingChoices] = useState({ baseTypeCode: "", materialCode: "", indexCode: "", tintCode: "", coatingCodes: [] as string[], customOptionCodes: [] as string[], fittingFeeCode: "" });
+  const [pricedLens, setPricedLens] = useState<{ total: string; breakdown: string } | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
   const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
@@ -65,15 +71,23 @@ export function PosLensOrderForm({
   const customerPrescriptions = prescriptions.filter((prescription) => prescription.customerId === customerId);
   const selectedFrame = frames.find((frame) => frame.id === frameProductId);
   const selectedFamily = lensFamilies.find((family) => family.id === lensFamilyId);
+  const availableRules = pricingRules.filter((rule) => (!rule.productId || rule.productId === lensFamilyId) && (!rule.supplierId || rule.supplierId === selectedFamily?.supplierId));
+  const pricingOptions = (category: string) => {
+    const scoped = availableRules.filter((rule) => rule.category === category).sort((a, b) => {
+      const rank = (rule: PricingRuleOption) => rule.productId ? 3 : rule.supplierId ? 2 : 1;
+      return rank(b) - rank(a) || b.priority - a.priority;
+    });
+    return [...new Map(scoped.map((rule) => [rule.code, rule])).values()];
+  };
   const formatMoney = (value: string) => new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).format(Number(value));
   const currentBranch = branches.find((branch) => branch.id === branchId);
   const depositMethods = currentBranch?.paymentMethods.length ? currentBranch.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
   const depositBankAccounts = bankAccounts.filter((account) => account.currencyCode === currencyCode && (account.branchId === null || account.branchId === branchId));
-  const lensTotal = match ? match.availability.options.length
+  const lensTotal = selectedFamily?.lensSourcingType === "CUSTOM_MADE" ? Number(pricedLens?.total ?? 0) : match ? match.availability.options.length
     ? match.availability.options.reduce((total, option) => total + Number(option.unitPrice || match.family.retailPrice) * option.quantity, 0)
     : Number(match.family.retailPrice) * 2
     : 0;
-  const processingFee = match?.availability.fulfillment === "FINISHED_STOCK" ? 0 : Number(match?.family.processingFee ?? "0");
+  const processingFee = match?.availability.fulfillment === "FINISHED_STOCK" || match?.availability.fulfillment === "CUSTOM_MADE" ? 0 : Number(match?.family.processingFee ?? "0");
   const frameTotal = selectedFrame ? Number(selectedFrame.variants.find((variant) => variant.id === frameVariantId)?.retailPrice ?? selectedFrame.retailPrice) : 0;
 
   async function checkAvailability() {
@@ -122,6 +136,7 @@ export function PosLensOrderForm({
         const newPrescription = { id: result.prescriptionId, customerId, label: `Entered today · ${date}` };
         setPrescriptions((current) => [...current, newPrescription]);
         setPrescriptionId(newPrescription.id);
+        setPricedLens(null);
         setManualPrescription(false);
         setMatch(null);
         setProfessionalReviewConfirmed(false);
@@ -132,6 +147,32 @@ export function PosLensOrderForm({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function calculateCustomPrice() {
+    setBusy(true);
+    setMessage("");
+    setPricedLens(null);
+    try {
+      const result = await priceLensOrderAction({
+        prescriptionId,
+        productId: lensFamilyId,
+        baseTypeCode: pricingChoices.baseTypeCode,
+        materialCode: pricingChoices.materialCode,
+        indexCode: pricingChoices.indexCode,
+        tintCode: pricingChoices.tintCode,
+        coatingCodes: pricingChoices.coatingCodes,
+        customOptionCodes: pricingChoices.customOptionCodes,
+        fittingFeeCode: pricingChoices.fittingFeeCode,
+      });
+      if (result.error || !result.breakdown) {
+        setFailed(true);
+        setMessage(result.error ?? "Could not calculate the made on demand lens price.");
+        return;
+      }
+      setPricedLens({ total: result.breakdown.totalInclTax, breakdown: "OD and OS prescription plus selected lens characteristics" });
+      setFailed(false);
+    } finally { setBusy(false); }
   }
 
   async function submitOrder(event: React.FormEvent<HTMLFormElement>) {
@@ -146,6 +187,7 @@ export function PosLensOrderForm({
         customerId,
         prescriptionId,
         lensFamilyId,
+        pricingCharacteristics: pricingChoices,
         frameProductId,
         frameVariantId,
         frameMeasurements: String(form.get("frameMeasurements") ?? ""),
@@ -174,12 +216,12 @@ export function PosLensOrderForm({
 
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <section className="modal-card pos-lens-order-modal" role="dialog" aria-modal="true" aria-labelledby="pos-lens-order-title">
-      <div className="modal-head"><div><span className="eyebrow">POINT OF SALE · OPTICAL ORDER</span><h2 id="pos-lens-order-title">Prescription lens order</h2><p>Select a reusable family; the customer prescription remains a separate versioned record.</p></div><button className="icon-button" type="button" aria-label="Close optical order" disabled={busy} onClick={onClose}><X size={16}/></button></div>
+      <div className="modal-head"><div><span className="eyebrow">POINT OF SALE · OPTICAL ORDER</span><h2 id="pos-lens-order-title">Prescription lens order</h2><p>Select a lens family. Made on demand pricing uses the prescription and characteristics selected for this order.</p></div><button className="icon-button" type="button" aria-label="Close optical order" disabled={busy} onClick={onClose}><X size={16}/></button></div>
       <form className="pos-lens-order-form" onSubmit={submitOrder}>
         <div className="pos-lens-order-fields">
-          <label>Branch<SearchableSelect ariaLabel="Branch" required value={branchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { const nextBranch = branches.find((branch) => branch.id === value); setBranchId(value); setMatch(null); setProfessionalReviewConfirmed(false); setDepositMethod(nextBranch?.paymentMethods[0] ?? "CASH"); setDepositBankAccountId(""); }}/></label>
-          <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search name, phone or customer number" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: `${customer.fullName} · ${customer.customerNumber}`, keywords: customer.phone }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
-          <label>Prescription<SearchableSelect ariaLabel="Prescription" required value={prescriptionId} placeholder="Select current prescription" options={customerPrescriptions.map((prescription) => ({ value: prescription.id, label: prescription.label }))} onChange={(value) => { setPrescriptionId(value); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
+          <label>Branch<SearchableSelect ariaLabel="Branch" required value={branchId} options={branches.map((branch) => ({ value: branch.id, label: branch.name }))} onChange={(value) => { const nextBranch = branches.find((branch) => branch.id === value); setBranchId(value); setMatch(null); setPricedLens(null); setProfessionalReviewConfirmed(false); setDepositMethod(nextBranch?.paymentMethods[0] ?? "CASH"); setDepositBankAccountId(""); }}/></label>
+          <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search name, phone or customer number" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: `${customer.fullName} · ${customer.customerNumber}`, keywords: customer.phone }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); setMatch(null); setPricedLens(null); setProfessionalReviewConfirmed(false); }}/></label>
+          <label>Prescription<SearchableSelect ariaLabel="Prescription" required value={prescriptionId} placeholder="Select current prescription" options={customerPrescriptions.map((prescription) => ({ value: prescription.id, label: prescription.label }))} onChange={(value) => { setPrescriptionId(value); setMatch(null); setPricedLens(null); setProfessionalReviewConfirmed(false); }}/></label>
           {canEditPrescriptions && <button type="button" className="text-button pos-lens-add-prescription" onClick={() => { setManualPrescription(!manualPrescription); setMatch(null); }}>{manualPrescription ? "Use a saved prescription" : "Enter a new prescription"}</button>}
           {manualPrescription && canEditPrescriptions && <div className="pos-rx-entry">
             <label>Prescription date<input type="date" value={manualValues.date} onChange={(event) => setManualValues((current) => ({ ...current, date: event.target.value }))} required/></label>
@@ -190,8 +232,21 @@ export function PosLensOrderForm({
             </div>
             <button type="button" className="secondary-button action-button" disabled={busy || !customerId || !branchId} onClick={savePrescription}><ClipboardList size={14}/>{busy ? "Saving..." : "Save prescription"}</button>
           </div>}
-          <label>Lens family<SearchableSelect ariaLabel="Lens family" required placeholder="Select optical lens family" value={lensFamilyId} options={lensFamilies.map((family) => ({ value: family.id, label: `${family.name} · ${family.manufacturer ?? "Manufacturer not set"}`, keywords: family.sku }))} onChange={(value) => { setLensFamilyId(value); setMatch(null); setProfessionalReviewConfirmed(false); }}/></label>
-          {selectedFamily && <div className="pos-lens-family-details"><strong>{selectedFamily.sku} · {selectedFamily.lensSourcingType?.replaceAll("_", " ")}</strong><span>Base lens price {formatMoney(selectedFamily.retailPrice)}</span>{selectedFamily.specifications.map((spec) => <span key={spec.key}>{spec.key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}: {spec.value}</span>)}</div>}
+          <label>Lens family<SearchableSelect ariaLabel="Lens family" required placeholder="Select optical lens family" value={lensFamilyId} options={lensFamilies.map((family) => ({ value: family.id, label: `${family.name} · ${family.manufacturer ?? "Manufacturer not set"}`, keywords: family.sku }))} onChange={(value) => { setLensFamilyId(value); setMatch(null); setPricedLens(null); setPricingChoices({ baseTypeCode: "", materialCode: "", indexCode: "", tintCode: "", coatingCodes: [], customOptionCodes: [], fittingFeeCode: "" }); setProfessionalReviewConfirmed(false); }}/></label>
+          {selectedFamily && <div className="pos-lens-family-details"><strong>{selectedFamily.sku} · {selectedFamily.lensSourcingType?.replaceAll("_", " ")}</strong>{selectedFamily.lensSourcingType !== "CUSTOM_MADE" && <><span>Base lens price {formatMoney(selectedFamily.retailPrice)}</span>{selectedFamily.specifications.map((spec) => <span key={spec.key}>{spec.key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}: {spec.value}</span>)}</>}</div>}
+          {selectedFamily?.lensSourcingType === "CUSTOM_MADE" && <div className="pos-lens-family-details span-two">
+            <strong>Made on demand lens characteristics</strong>
+            {(["BASE_TYPE", "MATERIAL", "INDEX", "TINT"] as const).map((category) => {
+              const key = category === "BASE_TYPE" ? "baseTypeCode" : category === "MATERIAL" ? "materialCode" : category === "INDEX" ? "indexCode" : "tintCode";
+              const options = pricingOptions(category);
+              return options.length ? <label key={category}>{category.replaceAll("_", " ")}<SearchableSelect ariaLabel={category} value={pricingChoices[key]} placeholder={`Select ${category.toLowerCase().replaceAll("_", " ")}`} options={[{ value: "", label: "Not selected" }, ...options.map((rule) => ({ value: rule.code, label: rule.label }))]} onChange={(value) => { setPricingChoices((current) => ({ ...current, [key]: value })); setPricedLens(null); }}/></label> : null;
+            })}
+            {pricingOptions("COATING").length > 0 && <label>Coatings<select multiple value={pricingChoices.coatingCodes} onChange={(event) => { setPricingChoices((current) => ({ ...current, coatingCodes: [...event.target.selectedOptions].map((option) => option.value) })); setPricedLens(null); }}>{pricingOptions("COATING").map((rule) => <option key={rule.code} value={rule.code}>{rule.label}</option>)}</select><small>Select any coatings requested.</small></label>}
+            {pricingOptions("CUSTOM_OPTION").length > 0 && <label>Additional options<select multiple value={pricingChoices.customOptionCodes} onChange={(event) => { setPricingChoices((current) => ({ ...current, customOptionCodes: [...event.target.selectedOptions].map((option) => option.value) })); setPricedLens(null); }}>{pricingOptions("CUSTOM_OPTION").map((rule) => <option key={rule.code} value={rule.code}>{rule.label}</option>)}</select></label>}
+            {pricingOptions("FITTING_FEE").length > 0 && <label>Fitting fee<SearchableSelect ariaLabel="Fitting fee" value={pricingChoices.fittingFeeCode} options={[{ value: "", label: "No fitting fee" }, ...pricingOptions("FITTING_FEE").map((rule) => ({ value: rule.code, label: rule.label }))]} onChange={(value) => { setPricingChoices((current) => ({ ...current, fittingFeeCode: value })); setPricedLens(null); }}/></label>}
+            <button type="button" className="secondary-button action-button" disabled={busy || !prescriptionId || !pricingChoices.baseTypeCode} onClick={calculateCustomPrice}>Calculate lens price from prescription</button>
+            {pricedLens && <p><strong>{formatMoney(pricedLens.total)}</strong> · {pricedLens.breakdown}</p>}
+          </div>}
           <label>Minimum lens diameter (mm)<input type="number" min="1" step="0.1" value={minimumDiameter} onChange={(event) => { setMinimumDiameter(event.target.value); setMatch(null); setProfessionalReviewConfirmed(false); }} required/><small>Enter the measured requirement. Unspecified stock diameter is not treated as a match.</small></label>
           <label>Frame<SearchableSelect ariaLabel="Frame" placeholder="Customer-provided frame / no frame" value={frameProductId} options={[{ value: "", label: "Customer-provided frame / no frame" }, ...frames.map((frame) => ({ value: frame.id, label: `${frame.sku} · ${frame.name}` }))]} onChange={(value) => { setFrameProductId(value); setFrameVariantId(""); }}/></label>
           {selectedFrame?.variants.length ? <label>Frame variant<SearchableSelect ariaLabel="Frame variant" required placeholder="Select frame variant" value={frameVariantId} options={selectedFrame.variants.map((variant) => ({ value: variant.id, label: variant.sku }))} onChange={setFrameVariantId}/></label> : null}
@@ -212,7 +267,7 @@ export function PosLensOrderForm({
           <div className="pos-lens-review"><label><input type="checkbox" checked={professionalReviewConfirmed} onChange={(event) => setProfessionalReviewConfirmed(event.target.checked)}/><CheckCircle2 size={15}/>A qualified optical professional has verified this prescription and the selected lens family.</label></div>
         </section>}
         {message && <p className={failed ? "form-error" : "form-success"} role={failed ? "alert" : "status"}>{message}</p>}
-        <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary-button action-button" disabled={busy || !match?.availability.fulfillment || !professionalReviewConfirmed || manualPrescription}>{busy ? "Creating order..." : "Confirm order and reserve stock"}</button></div>
+        <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary-button action-button" disabled={busy || !match?.availability.fulfillment || !professionalReviewConfirmed || manualPrescription || (selectedFamily?.lensSourcingType === "CUSTOM_MADE" && !pricedLens)}>{busy ? "Creating order..." : "Confirm order and reserve stock"}</button></div>
       </form>
     </section>
   </div>;

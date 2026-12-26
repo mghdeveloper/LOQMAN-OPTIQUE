@@ -12,6 +12,7 @@ import { StockTransferWorkspace } from "@/components/stock-transfer-workspace";
 import { PurchaseOrderWorkspace } from "@/components/purchase-order-workspace";
 import { LensProcurementWorkspace } from "@/components/lens-procurement-workspace";
 import { ProductCatalog } from "@/components/product-catalog";
+import { LensPricingManager } from "@/components/lens-pricing-manager";
 import { SupplierDirectory } from "@/components/supplier-directory";
 import { InventoryLifecycleWorkspace } from "@/components/inventory-lifecycle-workspace";
 import { CustomerWorkspace } from "@/components/customer-workspace";
@@ -104,6 +105,7 @@ export default async function ModulePage({ params, searchParams }: {
   let branchDirectory: React.ReactNode = null;
   let operationsContent: React.ReactNode = null;
   let productCatalog: React.ReactNode = null;
+  let productPricingManager: React.ReactNode = null;
   let productCreator: React.ReactNode = null;
   let productMasterManager: React.ReactNode = null;
   let supplierDirectory: React.ReactNode = null;
@@ -191,7 +193,9 @@ export default async function ModulePage({ params, searchParams }: {
     }))}/>;
   } else if (module === "products") {
     columns = ["SKU", "Product", "Category", "Brand", "Retail price", "Status"];
-    const [data, categories, brands, options, suppliers, organization] = await Promise.all([
+    const canManageProducts = user.roles.includes("Super Administrator") || user.permissions.has("manage_products");
+    const canManagePrices = user.roles.includes("Super Administrator") || user.permissions.has("manage_prices");
+    const [data, categories, brands, options, suppliers, organization, lensPricingRules] = await Promise.all([
       prisma.product.findMany({
       where: { organizationId: user.organizationId },
       include: {
@@ -214,11 +218,16 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.productMasterData.findMany({ where: { organizationId: user.organizationId }, select: { id: true, kind: true, name: true, nameAr: true, nameFr: true, description: true, isActive: true }, orderBy: [{ kind: "asc" }, { name: "asc" }], take: 2000 }),
       prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
       prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
+      canManageProducts && canManagePrices
+        ? prisma.lensPricingRule.findMany({
+          where: { organizationId: user.organizationId },
+          include: { supplier: { select: { name: true } }, product: { select: { id: true, sku: true, name: true, productType: true, status: true } } },
+          orderBy: [{ category: "asc" }, { priority: "desc" }, { minValue: "asc" }, { label: "asc" }],
+        })
+        : Promise.resolve([]),
     ]);
     if (!organization) throw new Error("Organization not found while loading product pricing.");
     rows = data.map((record) => [record.sku, record.name, record.category.name, record.brand?.name ?? "—", new Intl.NumberFormat("en", { style: "currency", currency: record.currencyCode }).format(Number(record.retailPrice)), record.status]);
-    const canManageProducts = user.roles.includes("Super Administrator") || user.permissions.has("manage_products");
-    const canManagePrices = user.roles.includes("Super Administrator") || user.permissions.has("manage_prices");
     if (canManageProducts) {
       productMasterManager = <ProductMasterManager records={[
         ...categories.map((record) => ({ ...record, target: "category" as const, kind: null, description: null })),
@@ -228,6 +237,29 @@ export default async function ModulePage({ params, searchParams }: {
     }
     if (canManageProducts && canManagePrices) {
       productCreator = <ProductCreator categories={categories} brands={brands} options={options} suppliers={suppliers} products={data.map((record) => ({ id: record.id, name: record.name, sku: record.sku, productType: record.productType }))} baseCurrencyCode={organization.baseCurrencyCode}/>;
+      productPricingManager = <LensPricingManager
+        rules={lensPricingRules.map((rule) => ({
+          id: rule.id,
+          supplierId: rule.supplierId,
+          supplierName: rule.supplier?.name ?? null,
+          productId: rule.productId,
+          productLabel: rule.product ? `${rule.product.sku} · ${rule.product.name}` : null,
+          category: rule.category,
+          code: rule.code,
+          label: rule.label,
+          minValue: rule.minValue?.toString() ?? "",
+          maxValue: rule.maxValue?.toString() ?? "",
+          costAmount: rule.costAmount.toString(),
+          sellingAmount: rule.sellingAmount.toString(),
+          perEye: rule.perEye,
+          isActive: rule.isActive,
+          priority: rule.priority,
+        }))}
+        suppliers={suppliers}
+        lensProducts={data.filter((product) => product.productType === "OPHTHALMIC_LENS" && product.status === "ACTIVE").map((product) => ({ id: product.id, label: `${product.sku} · ${product.name}` }))}
+        baseCurrencyCode={organization.baseCurrencyCode}
+        canManage={canManagePrices}
+      />;
     }
     productCatalog = <ProductCatalog
       canManage={canManageProducts}
@@ -1162,7 +1194,7 @@ export default async function ModulePage({ params, searchParams }: {
         { opticalOrders: { some: { branchId: { in: branchIds } } } },
       ] };
       const today = new Date(new Date().toISOString().slice(0, 10));
-      const [products, customers, lensFamilies, prescriptions] = await Promise.all([
+      const [products, customers, lensFamilies, prescriptions, lensPricingRules] = await Promise.all([
         prisma.product.findMany({
           where: { organizationId: user.organizationId, status: "ACTIVE", productType: { notIn: ["COMPLETE_PRESCRIPTION_GLASSES", "OPHTHALMIC_LENS"] }, OR: [{ inventoryTracked: true }, { productType: "OPTICAL_SERVICE" }] },
           select: {
@@ -1188,7 +1220,7 @@ export default async function ModulePage({ params, searchParams }: {
         canViewPrescriptions ? prisma.product.findMany({
           where: { organizationId: user.organizationId, status: "ACTIVE", productType: "OPHTHALMIC_LENS", lensSourcingType: { not: null } },
           select: {
-            id: true, sku: true, name: true, manufacturer: true, lensSourcingType: true, retailPrice: true, lensProcessingFee: true,
+            id: true, sku: true, name: true, manufacturer: true, supplierId: true, lensSourcingType: true, retailPrice: true, lensProcessingFee: true,
             manufacturerOption: { select: { name: true } },
             attributes: { select: { key: true, textValue: true, numberValue: true, booleanValue: true, masterData: { select: { name: true } } } },
           },
@@ -1203,6 +1235,11 @@ export default async function ModulePage({ params, searchParams }: {
           },
           select: { id: true, customerId: true, date: true },
           orderBy: { date: "desc" }, take: 1000,
+        }) : Promise.resolve([]),
+        canViewPrescriptions ? prisma.lensPricingRule.findMany({
+          where: { organizationId: user.organizationId, isActive: true },
+          select: { category: true, code: true, label: true, supplierId: true, productId: true, priority: true },
+          orderBy: [{ category: "asc" }, { priority: "desc" }, { label: "asc" }],
         }) : Promise.resolve([]),
       ]);
       const byBranch = (balances: { branchId: string; onHand: number; reserved: number; batches: { expiryDate: Date | null; quantityRemaining: number }[] }[]) => {
@@ -1244,12 +1281,13 @@ export default async function ModulePage({ params, searchParams }: {
           inventoryTracked: product.inventoryTracked,
           inventory: byBranch(variant.inventory),
         })),
-      ])} customers={customers}
+      ])} customers={customers} lensPricingRules={lensPricingRules.map((rule) => ({ category: rule.category, code: rule.code, label: rule.label, supplierId: rule.supplierId, productId: rule.productId, priority: rule.priority }))}
         lensFamilies={lensFamilies.map((family) => ({
           id: family.id,
           sku: family.sku,
           name: family.name,
           manufacturer: family.manufacturerOption?.name ?? family.manufacturer,
+          supplierId: family.supplierId,
           lensSourcingType: family.lensSourcingType,
           retailPrice: family.retailPrice.toString(),
           processingFee: family.lensProcessingFee?.toString() ?? null,
@@ -1603,6 +1641,7 @@ export default async function ModulePage({ params, searchParams }: {
           customer: order.customer.fullName,
           customerId: order.customerId,
           prescriptionId: order.prescriptionId,
+          lensOrderDetails: canViewMedical ? order.lensOrderDetails : null,
           notes: order.notes,
           insuranceRequest: order.insuranceRequests[0] ? {
             id: order.insuranceRequests[0].id,
@@ -2815,6 +2854,7 @@ export default async function ModulePage({ params, searchParams }: {
         {posContent}
         {branchDirectory}
         {operationsContent}
+        {productPricingManager}
         {productCatalog}
         {supplierDirectory}
         {customerContent}

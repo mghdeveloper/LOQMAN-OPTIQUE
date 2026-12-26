@@ -139,7 +139,7 @@ export const PRODUCT_MASTER_KINDS: ProductMasterDataKind[] = [
   "PRODUCT_SIZE", "COUNTRY", "WARRANTY", "SERVICE_CATEGORY", "CURRENCY", "TAX_CONFIGURATION", "PRICING_POLICY",
 ];
 
-export function validateProductAttributes(type: ProductType, attributes: Record<string, string>) {
+export function validateProductAttributes(type: ProductType, attributes: Record<string, string>, skipRequiredKeys: readonly string[] = []) {
   if (type === "UNCLASSIFIED") return { error: "Select a product type before saving this product." } as const;
   const knownFields = new Map<string, ProductField>();
   for (const productType of PRODUCT_TYPES) {
@@ -153,8 +153,9 @@ export function validateProductAttributes(type: ProductType, attributes: Record<
     return { error: "The product contains an unsupported attribute." } as const;
   }
 
+  const skippedRequiredKeys = new Set(skipRequiredKeys);
   for (const field of getProductFields(type)) {
-    if (field.required && !attributes[field.key]?.trim()) return { error: `${field.label} is required for this product type.` } as const;
+    if (field.required && !skippedRequiredKeys.has(field.key) && !attributes[field.key]?.trim()) return { error: `${field.label} is required for this product type.` } as const;
   }
 
   const optionIds = new Map<string, ProductMasterDataKind>();

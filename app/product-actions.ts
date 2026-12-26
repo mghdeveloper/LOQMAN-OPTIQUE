@@ -39,7 +39,7 @@ const productInputSchema = z.object({
   description: z.string().trim().max(1000).optional(),
   status: z.enum(["ACTIVE", "INACTIVE"]),
   purchaseCost: z.coerce.number().finite().min(0).max(999999999),
-  retailPrice: z.coerce.number().finite().positive().max(999999999),
+  retailPrice: z.coerce.number().finite().min(0).max(999999999),
   wholesalePrice: z.union([z.coerce.number().finite().min(0).max(999999999), z.literal("")]).optional(),
   minimumPrice: z.union([z.coerce.number().finite().min(0).max(999999999), z.literal("")]).optional(),
   taxRate: z.coerce.number().finite().min(0).max(100),
@@ -64,6 +64,9 @@ export async function saveProductAction(input: SaveProductInput) {
   const parsed = productInputSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the product details." };
   const data = parsed.data;
+  if (!(data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE") && data.retailPrice <= 0) {
+    return { error: "Enter a retail price greater than zero for fixed price products." };
+  }
   if (data.productType === "OPHTHALMIC_LENS" && !data.lensSourcingType) return { error: "Select a lens fulfillment source for this family." };
   const user = await requirePermission("manage_products");
   await requirePermission("manage_prices");
@@ -77,7 +80,11 @@ export async function saveProductAction(input: SaveProductInput) {
   const organization = await prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } });
   if (!organization) return { error: "Organization not found." };
 
-  const attributeValidation = validateProductAttributes(data.productType, data.attributes);
+  const attributeValidation = validateProductAttributes(
+    data.productType,
+    data.attributes,
+    data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE" ? ["lensType"] : [],
+  );
   if ("error" in attributeValidation) return { error: attributeValidation.error };
   const { optionIds, numberValues, booleanValues } = attributeValidation;
 
@@ -155,7 +162,9 @@ export async function saveProductAction(input: SaveProductInput) {
   }
   const purchaseCost = data.productType === "OPTICAL_SERVICE"
     ? new Prisma.Decimal(data.purchaseCost || 0)
-    : new Prisma.Decimal(data.purchaseCost);
+    : data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE"
+      ? new Prisma.Decimal(0)
+      : new Prisma.Decimal(data.purchaseCost);
 
   try {
     const productId = await prisma.$transaction(async (tx) => {
@@ -184,9 +193,9 @@ export async function saveProductAction(input: SaveProductInput) {
         categoryId: data.categoryId,
         brandId: data.brandId || null,
         purchaseCost,
-        retailPrice: new Prisma.Decimal(data.retailPrice),
-        wholesalePrice: data.wholesalePrice === "" || data.wholesalePrice === undefined ? null : new Prisma.Decimal(data.wholesalePrice),
-        minimumPrice: data.minimumPrice === "" || data.minimumPrice === undefined ? null : new Prisma.Decimal(data.minimumPrice),
+        retailPrice: data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE" ? new Prisma.Decimal(0) : new Prisma.Decimal(data.retailPrice),
+        wholesalePrice: data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE" || data.wholesalePrice === "" || data.wholesalePrice === undefined ? null : new Prisma.Decimal(data.wholesalePrice),
+        minimumPrice: data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE" || data.minimumPrice === "" || data.minimumPrice === undefined ? null : new Prisma.Decimal(data.minimumPrice),
         taxRate: new Prisma.Decimal(data.taxRate),
         status: data.status,
       };

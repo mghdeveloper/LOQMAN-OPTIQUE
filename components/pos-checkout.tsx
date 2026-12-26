@@ -20,9 +20,10 @@ type ProductOption = {
 type CustomerOption = { id: string; fullName: string; customerNumber: string; phone: string };
 type CartLine = { productId: string; variantId?: string; quantity: number };
 type Receipt = { saleId: string; number: string; date: string; branch: string; customer: string; items: { name: string; sku: string; quantity: number; subtotal: string; tax: string }[]; subtotal: string; tax: string; total: string; paid: string; balance: string };
-type OpticalLensFamilyOption = { id: string; sku: string; name: string; manufacturer: string | null; lensSourcingType: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] };
+type OpticalLensFamilyOption = { id: string; sku: string; name: string; manufacturer: string | null; supplierId: string | null; lensSourcingType: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] };
 type OpticalFrameOption = { id: string; sku: string; name: string; retailPrice: string; variants: { id: string; sku: string; retailPrice: string | null }[] };
 type PrescriptionOption = { id: string; customerId: string; label: string };
+type LensPricingOption = { category: string; code: string; label: string; supplierId: string | null; productId: string | null; priority: number };
 
 const lineKey = (item: { productId: string; variantId?: string }) => `${item.productId}:${item.variantId ?? "base"}`;
 const defaultPaymentMethods = ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
@@ -43,7 +44,7 @@ function amountLabel(cents: bigint, currencyCode: string) {
   return new Intl.NumberFormat("en", { style: "currency", currency: currencyCode, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(cents) / 100);
 }
 
-export function PosCheckout({ branches, products, customers, currencyCode, lensFamilies, prescriptions, frames, bankAccounts, canCreateOpticalOrder, canEditPrescriptions }: {
+export function PosCheckout({ branches, products, customers, currencyCode, lensFamilies, prescriptions, frames, bankAccounts, lensPricingRules, canCreateOpticalOrder, canEditPrescriptions }: {
   branches: BranchOption[];
   products: ProductOption[];
   customers: CustomerOption[];
@@ -52,6 +53,7 @@ export function PosCheckout({ branches, products, customers, currencyCode, lensF
   prescriptions: PrescriptionOption[];
   frames: OpticalFrameOption[];
   bankAccounts: PosBankAccount[];
+  lensPricingRules: LensPricingOption[];
   canCreateOpticalOrder: boolean;
   canEditPrescriptions: boolean;
 }) {
@@ -305,6 +307,7 @@ export function PosCheckout({ branches, products, customers, currencyCode, lensF
         lensFamilies={lensFamilies}
         frames={frames}
         bankAccounts={bankAccounts}
+        pricingRules={lensPricingRules}
         canEditPrescriptions={canEditPrescriptions}
         currencyCode={currencyCode}
         onClose={() => setOpticalOrderOpen(false)}
