@@ -216,7 +216,6 @@ test("PostgreSQL protects finance branch scope, payment idempotency, imports and
       try {
         await prisma.$transaction(async (tx) => {
           await tx.userNotification.deleteMany({ where: { organizationId: ids.organization } });
-          await tx.auditLog.deleteMany({ where: { organizationId: ids.organization } });
           await tx.bankTransaction.deleteMany({ where: { bankAccountId: ids.bankAccount } });
           await tx.cashMovement.deleteMany({ where: { sessionId: ids.cashSession } });
           await tx.supplierPayment.deleteMany({ where: { supplierId: ids.supplier } });

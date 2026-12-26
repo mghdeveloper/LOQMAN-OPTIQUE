@@ -19,7 +19,6 @@ async function cleanupTestOrganization(tx: Prisma.TransactionClient, organizatio
   await tx.fiscalPeriod.deleteMany({ where: { organizationId } });
   await tx.account.deleteMany({ where: { organizationId } });
   await tx.customerTimelineEvent.deleteMany({ where: { organizationId } });
-  await tx.auditLog.deleteMany({ where: { organizationId } });
   await tx.customer.deleteMany({ where: { organizationId } });
   await tx.user.deleteMany({ where: { organizationId } });
   await tx.bankAccount.deleteMany({ where: { organizationId } });

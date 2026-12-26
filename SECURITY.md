@@ -12,6 +12,7 @@
 - Dashboard metrics are queried from PostgreSQL and do not use production sample records.
 - Prescription data is excluded from global search and has an access-log model.
 - Monetary database fields use decimals. POS totals and inventory writes are computed/validated on the server.
+- Important business mutations record audit events. The Stage 8 PostgreSQL migration also adds a trigger that rejects ordinary UPDATE/DELETE against `AuditLog`; database owners with DDL or trigger privileges can still alter this control, so database administrators and backups remain part of the trust boundary.
 - Keep `.env` private; only `.env.example` is tracked. Configure production secrets in a secret manager.
 
-This V1 does not yet include MFA, login throttling, external file storage, email delivery, or a full audit-log immutability mechanism. Test-sale readiness currently requires an authorized administrator's audited confirmation after the manual POS test; the setup flow does not synthesize a financial sale. Do not represent these as implemented.
+This V1 does not yet include MFA, login throttling, configured external file storage, or email delivery. Browser notification alerts require Chrome permission and the ERP page to remain open; server push is not configured. Test-sale readiness currently requires an authorized administrator's audited confirmation after the manual POS test; the setup flow does not synthesize a financial sale. The local database migration status does not establish production status. Follow [the backup and recovery runbook](./docs/production-backup-recovery.md) before any production migration.

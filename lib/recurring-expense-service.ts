@@ -2,6 +2,7 @@ import { FinanceEntryStatus, FinanceEntryType, Prisma } from "@prisma/client";
 import { getFinanceApprovalDecision } from "@/lib/finance-approval";
 import { getNextRecurringDate } from "@/lib/finance-recurring";
 import { getPrisma } from "@/lib/prisma";
+import { createPreferredInAppNotifications } from "@/lib/notification-policy";
 
 export async function generateDueRecurringExpenseDrafts(input: {
   organizationId: string;
@@ -67,25 +68,15 @@ export async function generateDueRecurringExpenseDrafts(input: {
         const occurrence = await tx.recurringExpenseOccurrence.create({
           data: { scheduleId: current.id, financeEntryId: entry.id, occurrenceDate: current.nextDueAt },
         });
-        await tx.userNotification.upsert({
-          where: {
-            userId_type_sourceId: {
-              userId: current.createdById,
-              type: "RECURRING_EXPENSE_DRAFT",
-              sourceId: `${current.id}:${current.nextDueAt.toISOString().slice(0, 10)}`,
-            },
-          },
-          create: {
-            organizationId: input.organizationId,
-            userId: current.createdById,
-            branchId: current.branchId,
-            type: "RECURRING_EXPENSE_DRAFT",
-            title: `Recurring expense draft created: ${current.title}`,
-            message: "A draft finance entry was generated automatically. Review it in Finance; it has not been marked paid.",
-            href: "/finance",
-            sourceId: `${current.id}:${current.nextDueAt.toISOString().slice(0, 10)}`,
-          },
-          update: {},
+        await createPreferredInAppNotifications(tx, {
+          organizationId: input.organizationId,
+          userIds: [current.createdById],
+          branchId: current.branchId,
+          type: "RECURRING_EXPENSE_DRAFT",
+          title: `Recurring expense draft created: ${current.title}`,
+          message: "A draft finance entry was generated automatically. Review it in Finance; it has not been marked paid.",
+          href: "/finance",
+          sourceId: `${current.id}:${current.nextDueAt.toISOString().slice(0, 10)}`,
         });
         if (decision.requiresApproval) {
           await tx.workflowRequest.create({

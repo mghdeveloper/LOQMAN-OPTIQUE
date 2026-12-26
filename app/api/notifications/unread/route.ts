@@ -16,18 +16,21 @@ export async function GET() {
     organizationId: user.organizationId,
     userId: user.id,
     readAt: null,
+    dismissedAt: null,
     ...(user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }),
   };
-  const [unreadCount, latest] = await Promise.all([
+  const [unreadCount, latest, browserPreference] = await Promise.all([
     getPrisma().userNotification.count({ where }),
     getPrisma().userNotification.findFirst({
       where,
       select: { id: true, title: true, message: true, href: true, createdAt: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     }),
+    getPrisma().notificationPreference.findUnique({ where: { userId_eventType_channel: { userId: user.id, eventType: "*", channel: "BROWSER" } }, select: { enabled: true } }),
   ]);
   return Response.json({
     unreadCount,
+    browserNotificationsEnabled: browserPreference?.enabled ?? false,
     latest: latest ? { ...latest, createdAt: latest.createdAt.toISOString() } : null,
   }, { headers: { "Cache-Control": "private, no-store" } });
 }

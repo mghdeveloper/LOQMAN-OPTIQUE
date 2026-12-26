@@ -1,6 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { getPrisma } from "@/lib/prisma";
 import { getOpticalWorkflowStagePolicy } from "@/lib/optical-workflow";
+import { recalculateOpticalWorkflowReadiness } from "@/lib/optical-workflow-engine";
+import { calculateSlaElapsedSeconds, escalationLevelForElapsedMinutes } from "@/lib/optical-sla";
+import { applyInAppNotificationPreferences } from "@/lib/notification-policy";
 
 function hasValidCronAuthorization(request: Request, secret: string) {
   const provided = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
@@ -109,8 +112,9 @@ export async function POST(request: Request) {
     const message = overdue
       ? `${stage.order.number}: ${stage.label} is ${overdueDays} day(s) overdue.`
       : `${stage.order.number}: ${stage.label} is due within 24 hours.`;
+    const enabledRecipients = await applyInAppNotificationPreferences(prisma, stage.organizationId, notificationType, [...recipients]);
     const result = await prisma.userNotification.createMany({
-      data: [...recipients].map((userId) => ({
+      data: enabledRecipients.map((userId) => ({
         organizationId: stage.organizationId,
         userId,
         branchId: stage.branchId,
@@ -133,13 +137,15 @@ export async function POST(request: Request) {
     select: {
       id: true,
       organizationId: true,
+      createdById: true,
       eye: true,
       status: true,
       expectedAt: true,
       createdAt: true,
-      supplier: { select: { leadTimeDays: true, escalationAfterDays: true } },
+      supplier: { select: { id: true, name: true, leadTimeDays: true, escalationAfterDays: true } },
       opticalOrder: {
         select: {
+          id: true,
           organizationId: true,
           number: true,
           branchId: true,
@@ -201,6 +207,33 @@ export async function POST(request: Request) {
   for (const requirement of lensRequirements) {
     const expectedAt = requirement.expectedAt ?? new Date(requirement.createdAt.getTime() + (requirement.supplier.leadTimeDays ?? 7) * 86400000);
     const overdue = expectedAt.getTime() <= now.getTime();
+    if (expectedAt.getTime() <= dueThrough.getTime()) {
+      const procurementStage = requirement.opticalOrder.workflowStages.find((stage) => stage.organizationId === requirement.organizationId && stage.branchId === requirement.opticalOrder.branchId);
+      const assignedEmployeeId = procurementStage?.assignedEmployee?.userId
+        ? (await prisma.employee.findFirst({ where: { userId: procurementStage.assignedEmployee.userId, branchId: requirement.opticalOrder.branchId, status: "ACTIVE" }, select: { id: true } }))?.id ?? null
+        : null;
+      const existingTask = await prisma.opticalTask.findFirst({ where: { organizationId: requirement.organizationId, branchId: requirement.opticalOrder.branchId, type: "SUPPLIER_FOLLOW_UP", triggerRecordId: requirement.id, status: { notIn: ["COMPLETED", "CANCELLED", "REJECTED"] } }, select: { id: true } });
+      if (!existingTask) {
+        const taskDescription = `${requirement.eye} lens delivery for ${requirement.opticalOrder.number} is due ${expectedAt.toISOString().slice(0, 10)}. Confirm status, revised promise date, and any partial or incorrect material.`;
+        const task = await prisma.opticalTask.create({ data: {
+          organizationId: requirement.organizationId,
+          branchId: requirement.opticalOrder.branchId,
+          creatorId: requirement.createdById,
+          assigneeId: assignedEmployeeId,
+          orderId: requirement.opticalOrder.id,
+          title: `Supplier follow-up: ${requirement.supplier.name}`,
+          description: taskDescription,
+          type: "SUPPLIER_FOLLOW_UP",
+          priority: expectedAt.getTime() <= now.getTime() ? "URGENT" : "HIGH",
+          dueAt: expectedAt,
+          triggerReason: expectedAt.getTime() <= now.getTime() ? "Supplier delivery is overdue." : "Supplier delivery deadline is within 24 hours.",
+          triggerRecordId: requirement.id,
+          context: { supplierId: requirement.supplier.id, supplierName: requirement.supplier.name, lensRequirementId: requirement.id, expectedAt: expectedAt.toISOString(), status: requirement.status, eye: requirement.eye },
+        }, select: { id: true, status: true } });
+        await prisma.opticalTaskEvent.create({ data: { organizationId: requirement.organizationId, branchId: requirement.opticalOrder.branchId, taskId: task.id, action: "TASK_GENERATED_SUPPLIER_DEADLINE", toStatus: task.status, note: taskDescription, metadata: { lensRequirementId: requirement.id, supplierId: requirement.supplier.id } } });
+        await prisma.auditLog.create({ data: { organizationId: requirement.organizationId, actorId: requirement.createdById, action: "optical_task.generated_supplier_follow_up", entity: "OpticalTask", entityId: task.id, branchId: requirement.opticalOrder.branchId, metadata: { lensRequirementId: requirement.id, supplierId: requirement.supplier.id } } });
+      }
+    }
     if (!overdue) continue;
     const overdueDays = Math.max(0, Math.floor((now.getTime() - expectedAt.getTime()) / 86400000));
     const policy = getOpticalWorkflowStagePolicy(requirement.opticalOrder.workflowTemplateSnapshot, "LENS_PROCUREMENT");
@@ -227,8 +260,9 @@ export async function POST(request: Request) {
       recipients.add(requirement.opticalOrder.branch.manager.userId);
     }
     if (!recipients.size) continue;
+    const enabledRecipients = await applyInAppNotificationPreferences(prisma, requirement.organizationId, "optical_supplier.lens_overdue", [...recipients]);
     const result = await prisma.userNotification.createMany({
-      data: [...recipients].map((userId) => ({
+      data: enabledRecipients.map((userId) => ({
         organizationId: requirement.organizationId,
         userId,
         branchId: requirement.opticalOrder.branchId,
@@ -333,8 +367,9 @@ export async function POST(request: Request) {
       && stage.branch.manager.user.status === "ACTIVE") recipients.add(stage.branch.manager.userId);
     if (!recipients.size) continue;
     const idleHours = Math.floor((now.getTime() - lastActivity) / 3600000);
+    const enabledRecipients = await applyInAppNotificationPreferences(prisma, stage.organizationId, "optical_workflow.lab_idle", [...recipients]);
     const result = await prisma.userNotification.createMany({
-      data: [...recipients].map((userId) => ({
+      data: enabledRecipients.map((userId) => ({
         organizationId: stage.organizationId,
         userId,
         branchId: stage.branchId,
@@ -349,5 +384,66 @@ export async function POST(request: Request) {
     if (result.count) idleLabStagesAlerted += 1;
     notificationsCreated += result.count;
   }
-  return Response.json({ stagesChecked: stages.length, supplierRequirementsChecked: lensRequirements.length, idleLabStagesChecked: idleStages.length, idleLabStagesAlerted, notificationsCreated, checkedAt: now.toISOString() });
+  const expiredExceptions = await prisma.opticalTask.findMany({ where: { type: "FORMAL_EXCEPTION", approvalRequired: true, approvedAt: { not: null }, expiresAt: { lte: now }, orderId: { not: null }, status: { notIn: ["CANCELLED", "REJECTED"] } }, select: { id: true, orderId: true }, take: 2000 });
+  const expiredOrderIds = [...new Set(expiredExceptions.flatMap((task) => task.orderId ? [task.orderId] : []))];
+  for (const orderId of expiredOrderIds) await prisma.$transaction((tx) => recalculateOpticalWorkflowReadiness(tx, orderId));
+  const slaPolicies = await prisma.opticalSlaPolicy.findMany({ where: { isActive: true }, select: { id: true, organizationId: true, branchId: true, taskType: true, targetMinutes: true, pauseSessionTypes: true, escalationMinutes: true, escalationRoleCodes: true } });
+  const slaTasks = slaPolicies.length ? await prisma.opticalTask.findMany({
+    where: { organizationId: { in: [...new Set(slaPolicies.map((policy) => policy.organizationId))] }, type: { in: [...new Set(slaPolicies.map((policy) => policy.taskType))] }, status: { notIn: ["COMPLETED", "CANCELLED", "REJECTED"] } },
+    include: {
+      branch: { select: { organizationId: true, manager: { select: { userId: true, user: { select: { status: true, organizationId: true } } } } } },
+      assignee: { select: { userId: true, user: { select: { status: true, organizationId: true } } } },
+      creator: { select: { status: true, organizationId: true } },
+      workSessions: { select: { sessionType: true, startedAt: true, endedAt: true } },
+      order: { select: { id: true, number: true, isSuspended: true } },
+    },
+    orderBy: { createdAt: "asc" }, take: 5000,
+  }) : [];
+  let slaTasksChecked = 0;
+  let slaEscalations = 0;
+  for (const task of slaTasks) {
+    const policy = slaPolicies.find((candidate) => candidate.organizationId === task.organizationId && candidate.taskType === task.type && candidate.branchId === task.branchId)
+      ?? slaPolicies.find((candidate) => candidate.organizationId === task.organizationId && candidate.taskType === task.type && candidate.branchId === null);
+    if (!policy || task.order?.isSuspended) continue;
+    slaTasksChecked += 1;
+    const pauseTypes = Array.isArray(policy.pauseSessionTypes) ? policy.pauseSessionTypes.filter((value): value is string => typeof value === "string") : [];
+    const thresholds = Array.isArray(policy.escalationMinutes) ? policy.escalationMinutes.filter((value): value is number => typeof value === "number" && Number.isFinite(value)) : [0];
+    const elapsed = calculateSlaElapsedSeconds(task.createdAt, now, pauseTypes, task.workSessions);
+    const priorityFactor = task.priority === "URGENT" ? 0.5 : task.priority === "HIGH" ? 0.75 : 1;
+    const targetMinutes = Math.max(1, Math.ceil(policy.targetMinutes * priorityFactor));
+    const nextLevel = escalationLevelForElapsedMinutes(Math.floor(elapsed / 60), targetMinutes, thresholds);
+    if (nextLevel <= task.slaEscalationLevel) continue;
+    const recipients = new Set<string>();
+    if (task.assignee?.userId && task.assignee.user?.organizationId === task.organizationId && task.assignee.user.status === "ACTIVE") recipients.add(task.assignee.userId);
+    if (task.creator.organizationId === task.organizationId && task.creator.status === "ACTIVE") recipients.add(task.creatorId);
+    if (nextLevel >= 2 && task.branch.manager?.userId && task.branch.manager.user?.organizationId === task.organizationId && task.branch.manager.user.status === "ACTIVE") recipients.add(task.branch.manager.userId);
+    const roleNames = Array.isArray(policy.escalationRoleCodes) ? policy.escalationRoleCodes.filter((value): value is string => typeof value === "string") : [];
+    if (nextLevel >= 3 && roleNames.length) {
+      const roleRecipients = await prisma.userRole.findMany({ where: { role: { organizationId: task.organizationId, name: { in: roleNames } }, user: { organizationId: task.organizationId, status: "ACTIVE" } }, select: { userId: true } });
+      for (const recipient of roleRecipients) recipients.add(recipient.userId);
+    }
+    if (nextLevel >= 4) {
+      const [workflowRoles, directManagers] = await Promise.all([
+        prisma.role.findMany({ where: { organizationId: task.organizationId, permissions: { some: { permission: { code: "manage_optical_workflow" } } } }, select: { id: true } }),
+        prisma.userPermission.findMany({ where: { granted: true, permission: { code: "manage_optical_workflow" }, user: { organizationId: task.organizationId, status: "ACTIVE" } }, select: { userId: true } }),
+      ]);
+      if (workflowRoles.length) {
+        const roleManagers = await prisma.userRole.findMany({ where: { roleId: { in: workflowRoles.map((role) => role.id) }, user: { organizationId: task.organizationId, status: "ACTIVE" } }, select: { userId: true } });
+        for (const recipient of roleManagers) recipients.add(recipient.userId);
+      }
+      for (const recipient of directManagers) recipients.add(recipient.userId);
+    }
+    const eventSource = `${task.id}:${nextLevel}`;
+    const escalated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.opticalTask.updateMany({ where: { id: task.id, slaEscalationLevel: task.slaEscalationLevel, status: task.status }, data: { slaEscalationLevel: nextLevel } });
+      if (!changed.count) return false;
+      const event = await tx.opticalTaskEvent.create({ data: { organizationId: task.organizationId, branchId: task.branchId, taskId: task.id, action: "TASK_SLA_ESCALATED", fromStatus: task.status, toStatus: task.status, note: `SLA level ${nextLevel}: ${Math.floor(elapsed / 60)} active minutes elapsed; external waiting was paused according to policy.`, metadata: { policyId: policy.id, level: nextLevel, targetMinutes, elapsedActiveSeconds: elapsed, escalationMinutes: thresholds } }, select: { id: true } });
+      await tx.auditLog.create({ data: { organizationId: task.organizationId, action: "optical_task.sla_escalated", entity: "OpticalTask", entityId: task.id, branchId: task.branchId, orderId: task.orderId, taskId: task.id, actionSource: "CRON", reason: `SLA escalation level ${nextLevel}`, metadata: { policyId: policy.id, activeElapsedSeconds: elapsed, recipients: [...recipients] } } });
+      const enabledRecipients = await applyInAppNotificationPreferences(tx, task.organizationId, "optical_task.sla_escalated", [...recipients]);
+      const notificationResult = enabledRecipients.length ? await tx.userNotification.createMany({ data: enabledRecipients.map((userId) => ({ organizationId: task.organizationId, branchId: task.branchId, userId, type: "optical_task.sla_escalated", title: `Task SLA escalation level ${nextLevel}`, message: `${task.order?.number ?? "Operational task"}: ${task.title} reached ${Math.floor(elapsed / 60)} active minutes against a ${targetMinutes}-minute target.`, href: task.order ? `/orders#optical-order-${task.order.id}` : "/my-workspace", sourceId: `${eventSource}:${event.id}` })), skipDuplicates: true }) : { count: 0 };
+      return { changed: true, notifications: notificationResult.count };
+    }, { isolationLevel: "Serializable" });
+    if (escalated && escalated.changed) { slaEscalations += 1; notificationsCreated += escalated.notifications; }
+  }
+  return Response.json({ stagesChecked: stages.length, supplierRequirementsChecked: lensRequirements.length, idleLabStagesChecked: idleStages.length, idleLabStagesAlerted, slaTasksChecked, slaEscalations, expiredExceptionsRechecked: expiredOrderIds.length, notificationsCreated, checkedAt: now.toISOString() });
 }

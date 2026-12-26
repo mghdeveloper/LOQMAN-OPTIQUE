@@ -21,8 +21,14 @@ import {
   updateInsuranceClaimRequestAction,
   updateLabJobAction,
   updateOpticalOrderWorkflowStageAction,
+  migrateActiveOpticalOrderWorkflowAction,
   reportOpticalOrderIssueAction,
   updateOpticalOrderIssueAction,
+  linkOpticalIssueEvidenceAction,
+  verifyOpticalOrderIssueAction,
+  closeVerifiedOpticalOrderIssueAction,
+  createOpticalIssueCorrectiveActionAction,
+  submitOpticalIssueCorrectiveActionAction,
   createLabWorkstationAction,
   startLabTimerAction,
   stopLabTimerAction,
@@ -78,8 +84,8 @@ type Order = {
 };
 type WorkflowEvent = { id: string; action: string; actorName: string; role: string | null; previousStatus: string | null; newStatus: string | null; notes: string | null; createdAt: string; relatedEventId: string | null; previousDueAt: string | null; newDueAt: string | null; previousAssignee: string | null; newAssignee: string | null };
 type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null };
-type WorkflowStage = { id: string; code: string; label: string; status: string; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; instructions: string; checklist: string[]; checklistResults: Record<string, boolean>; events: WorkflowEvent[] };
-type WorkflowIssue = { id: string; issueNumber: string; category: string; severity: string; status: string; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; correctiveAction: string | null; resolutionNotes: string | null };
+type WorkflowStage = { id: string; code: string; label: string; status: string; effectiveState?: string; readinessReasons?: string[]; dependencyRules?: { id: string; explanation: string; state?: string; mandatory: boolean; overridePermissions: string[] }[]; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; instructions: string; checklist: string[]; checklistResults: Record<string, boolean>; events: WorkflowEvent[] };
+type WorkflowIssue = { id: string; issueNumber: string; category: string; subcategory: string | null; severity: string; status: string; blockScope: string; affectedResources: unknown; affectedTaskCodes: unknown; supplierReference: string | null; customerReference: string | null; shipmentReference: string | null; recurrenceOfId: string | null; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; rootCauseCategory: string | null; investigationFindings: string | null; correctionPerformed: string | null; correctiveAction: string | null; preventiveAction: string | null; resolutionNotes: string | null; verificationMethod: string | null; verificationResult: string | null; evidence: { id: string; documentId: string; documentName: string; evidenceType: string; description: string | null; uploadedBy: string; createdAt: string }[]; correctiveActions: { id: string; type: string; title: string; description: string; status: string; assigneeName: string | null; dueAt: string | null; completionNotes: string | null }[] };
 type Line = { key: number; productId: string; variantId: string; description: string; quantity: number; unitPrice: string; manualPriceOverride?: boolean };
 
 function getDefaultWorkflowTemplate(templates: OpticalWorkflowTemplateOption[], branchId: string) {
@@ -287,6 +293,7 @@ export function OpticalOrderWorkspace({
           departments={workflowDepartments}
           roles={workflowRoles}
           canManage={canManageWorkflow}
+          workflowTemplates={editableWorkflowTemplates.filter((template) => template.isActive && (!template.branchId || template.branchId === order.branchId))}
           canCreateInsurance={canCreateInsuranceRequests}
           canManageInsurance={canManageInsuranceRequests}
           insuranceRequest={order.insuranceRequest}
@@ -392,6 +399,7 @@ function WorkflowPanel({
   departments,
   roles,
   canManage,
+  workflowTemplates,
   canCreateInsurance,
   canManageInsurance,
   insuranceRequest,
@@ -415,6 +423,7 @@ function WorkflowPanel({
   departments: { id: string; label: string }[];
   roles: { id: string; label: string }[];
   canManage: boolean;
+  workflowTemplates: OpticalWorkflowTemplateOption[];
   canCreateInsurance: boolean;
   canManageInsurance: boolean;
   insuranceRequest: InsuranceRequest | null;
@@ -429,6 +438,7 @@ function WorkflowPanel({
 }) {
   const { t, locale } = useI18n();
   const [issueStage, setIssueStage] = useState("");
+  const [migrationTemplateId, setMigrationTemplateId] = useState(workflowTemplates[0]?.id ?? "");
   const branchEmployees = employees.filter((employee) => employee.branchId === branchId);
   const confirmations = stages.flatMap((stage) => stage.events
     .filter((event) => event.action === "STAGE_COMPLETED" || event.action === "STAGE_RECEIVED")
@@ -441,7 +451,7 @@ function WorkflowPanel({
       {stages.map((stage, stageIndex) => <article className={`optical-workflow-stage is-${stage.status.toLowerCase().replaceAll("_", "-")}`} key={stage.id}>
         <div className="workflow-stage-heading">
           <div className="workflow-stage-title"><span className="workflow-stage-index">{String(stageIndex + 1).padStart(2, "0")}</span><div><strong><LocalizedText>{stage.label}</LocalizedText></strong><span className="workflow-order-identifier">{orderNumber}</span></div></div>
-          <span className={`status-pill status-${stage.status.toLowerCase()}`}><LocalizedText>{stage.status.replaceAll("_", " ")}</LocalizedText></span>
+          <span className={`status-pill status-${(stage.effectiveState ?? stage.status).toLowerCase()}`}><LocalizedText>{(stage.effectiveState ?? stage.status).replaceAll("_", " ")}</LocalizedText></span>
         </div>
         <p className="workflow-stage-meta">
           {stage.assignedEmployeeName ? <><LocalizedText>Assigned</LocalizedText>: {stage.assignedEmployeeName}</> : stage.assignedDepartment ? <><LocalizedText>Assigned department</LocalizedText>: {stage.assignedDepartment}</> : stage.assignedRoleName ? <><LocalizedText>Assigned role</LocalizedText>: {stage.assignedRoleName}</> : <LocalizedText>Unassigned</LocalizedText>}
@@ -449,6 +459,39 @@ function WorkflowPanel({
           {stage.required ? <> · <LocalizedText>Required</LocalizedText></> : <> · <LocalizedText>Optional</LocalizedText></>}
         </p>
         {stage.instructions && <p className="order-note"><strong><LocalizedText>Stage instructions</LocalizedText>:</strong> {stage.instructions}</p>}
+        {(stage.readinessReasons?.length ?? 0) > 0 && <ul className="order-note workflow-readiness-reasons">{stage.readinessReasons?.map((reason, index) => <li key={`${stage.id}:reason:${index}`}>{reason}</li>)}</ul>}
+        {canManage && stage.dependencyRules?.filter((dependency) => dependency.mandatory && dependency.state === "MISSING" && dependency.overridePermissions.length).map((dependency) => <form className="inline-edit-form" key={`${stage.id}:override:${dependency.id}`} onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "OVERRIDE_DEPENDENCY", dependencyId: dependency.id, notes: String(form.get("reason") ?? "") }));
+        }}>
+          <p>{dependency.explanation}</p>
+          <input name="reason" required minLength={5} maxLength={1000} placeholder={t("Record the authorized override reason")}/>
+          <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Authorize and override dependency</LocalizedText></button>
+        </form>)}
+        {canManage && !["COMPLETED", "SKIPPED", "CANCELLED"].includes(stage.status) && <form className="inline-edit-form" onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "MARK_NOT_APPLICABLE", notes: String(form.get("reason") ?? "") }));
+        }}>
+          <label><LocalizedText>Reason this stage does not apply</LocalizedText><input name="reason" required minLength={3} maxLength={1000}/></label>
+          <button type="submit" className="text-button" disabled={busy}><LocalizedText>Mark not applicable</LocalizedText></button>
+        </form>}
+        {canManage && stageIndex === 0 && workflowTemplates.length > 0 && <details className="inline-edit-form">
+          <summary><LocalizedText>Migrate active order workflow</LocalizedText></summary>
+          <p><LocalizedText>Completed stages are preserved. This controlled change is recorded in the order audit history.</LocalizedText></p>
+          <SearchableSelect ariaLabel="Workflow migration template" value={migrationTemplateId} onChange={setMigrationTemplateId} options={workflowTemplates.map((template) => ({ value: template.id, label: `${template.name} · r${template.revision}` }))}/>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const template = workflowTemplates.find((candidate) => candidate.id === migrationTemplateId);
+            if (!template) return;
+            runAction(() => migrateActiveOpticalOrderWorkflowAction({ orderId, templateId: template.id, templateRevision: template.revision, reason: String(form.get("reason") ?? "") }));
+          }}>
+            <label><LocalizedText>Migration reason</LocalizedText><textarea name="reason" required minLength={10} maxLength={1000} placeholder={t("Explain why the active order needs a new workflow")}/></label>
+            <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Review and migrate workflow</LocalizedText></button>
+          </form>
+        </details>}
         {stage.code === "INSURANCE_PROCESSING" && !["COMPLETED", "SKIPPED"].includes(stage.status) && <InsuranceWorkflowAction
           orderId={orderId}
           request={insuranceRequest}
@@ -574,8 +617,16 @@ function WorkflowPanel({
       {issues.map((issue) => <article className="optical-issue-card" key={issue.id}>
         <div><strong>{issue.issueNumber} · <LocalizedText>{issue.category.replaceAll("_", " ")}</LocalizedText></strong><span className={`status-pill status-${issue.status.toLowerCase()}`}><LocalizedText>{issue.status.replaceAll("_", " ")}</LocalizedText></span></div>
         <p>{issue.description}</p>
+        <small><LocalizedText>Blocking scope</LocalizedText>: <LocalizedText>{issue.blockScope}</LocalizedText>{issue.recurrenceOfId ? <> · <LocalizedText>Recurring issue</LocalizedText></> : ""}{issue.supplierReference ? <> · <LocalizedText>Supplier reference</LocalizedText>: {issue.supplierReference}</> : ""}</small>
+        {!!issue.evidence.length && <div className="workflow-issue-evidence"><strong><LocalizedText>Evidence</LocalizedText></strong>{issue.evidence.map((evidence) => <small key={evidence.id}>{evidence.documentName} · <LocalizedText>{evidence.evidenceType.replaceAll("_", " ")}</LocalizedText> · {evidence.uploadedBy}</small>)}</div>}
         <small><LocalizedText>{issue.severity}</LocalizedText> · <LocalizedText>Reported by</LocalizedText> {issue.reporterName}{issue.assignedEmployeeName ? <> · <LocalizedText>Assigned to</LocalizedText> {issue.assignedEmployeeName}</> : ""}</small>
+        {!!issue.correctiveActions.length && <div className="workflow-issue-evidence"><strong><LocalizedText>Corrective actions</LocalizedText></strong>{issue.correctiveActions.map((action) => <div key={action.id}><small>{action.title} · <LocalizedText>{action.status.replaceAll("_", " ")}</LocalizedText>{action.assigneeName ? ` · ${action.assigneeName}` : ""}</small>{action.status !== "SUBMITTED" && <form onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => submitOpticalIssueCorrectiveActionAction({ actionId: action.id, completionNotes: String(form.get("completionNotes") ?? "") })); }}><input required minLength={5} name="completionNotes" placeholder={t("Record the physical correction performed")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Record correction</LocalizedText></button></form>}</div>)}</div>}
         {issue.linkedEventId && <small><LocalizedText>Linked to a previous workflow confirmation; that confirmation remains in the history above.</LocalizedText></small>}
+        <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => linkOpticalIssueEvidenceAction({ issueId: issue.id, documentId: String(form.get("documentId") ?? ""), evidenceType: String(form.get("evidenceType")), description: String(form.get("description") ?? "") })); }}>
+          <strong><LocalizedText>Link evidence from this order</LocalizedText></strong><select name="documentId" required defaultValue=""><option value="">{t("Select an uploaded order document")}</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.originalName}</option>)}</select>
+          <select name="evidenceType" defaultValue="DOCUMENT">{["DOCUMENT", "PHOTO", "MEASUREMENT", "PURCHASE_ORDER", "SUPPLIER_CONFIRMATION", "RECEIVING", "LAB_INSPECTION", "CUSTOMER_CONFIRMATION", "OTHER"].map((type) => <option key={type} value={type}><LocalizedText>{type.replaceAll("_", " ")}</LocalizedText></option>)}</select><input name="description" maxLength={1000} placeholder={t("Evidence note (optional)")}/><button className="secondary-button action-button" disabled={busy || !documents.length}><LocalizedText>Link evidence</LocalizedText></button>
+        </form>
+        {canManage && issue.status === "VERIFIED" && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => closeVerifiedOpticalOrderIssueAction({ issueId: issue.id, notes: String(form.get("notes") ?? "") })); }}><input required minLength={5} name="notes" placeholder={t("Closure note")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Close verified issue</LocalizedText></button></form>}
         {canManage && <form className="workflow-issue-update" onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
@@ -586,20 +637,29 @@ function WorkflowPanel({
             rootCause: String(form.get("rootCause") ?? ""),
             correctiveAction: String(form.get("correctiveAction") ?? ""),
             resolutionNotes: String(form.get("resolutionNotes") ?? ""),
+            investigationFindings: String(form.get("investigationFindings") ?? ""),
+            correctionPerformed: String(form.get("correctionPerformed") ?? ""),
+            preventiveAction: String(form.get("preventiveAction") ?? ""),
           }));
         }}>
           <select aria-label={t("Issue status")} name="status" defaultValue={issue.status}>
-            {["OPEN", "UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "CORRECTION_REQUIRED", "RESOLVED", "VERIFIED", "CLOSED"].map((status) => <option key={status} value={status}><LocalizedText>{status.replaceAll("_", " ")}</LocalizedText></option>)}
+            {["OPEN", "TRIAGED", "UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "CORRECTIVE_ACTION_REQUIRED", "CORRECTION_REQUIRED", "RESOLUTION_SUBMITTED", "VERIFICATION_PENDING", "REOPENED", "CANCELLED", "REJECTED_AS_INVALID"].map((status) => <option key={status} value={status}><LocalizedText>{status.replaceAll("_", " ")}</LocalizedText></option>)}
           </select>
           <select aria-label={t("Issue assignee")} name="assignedEmployeeId" defaultValue={issue.assignedEmployeeId ?? ""}>
             <option value="">{t("Unassigned")}</option>
             {branchEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.label}</option>)}
           </select>
           <input name="rootCause" maxLength={2000} defaultValue={issue.rootCause ?? ""} placeholder={`${t("Root cause")} (${t("investigation only")})`}/>
+          <textarea name="investigationFindings" maxLength={4000} defaultValue={issue.investigationFindings ?? ""} placeholder={t("Investigation findings")}/>
+          <textarea name="correctionPerformed" maxLength={4000} defaultValue={issue.correctionPerformed ?? ""} placeholder={t("Physical correction performed")}/>
+          <textarea name="preventiveAction" maxLength={4000} defaultValue={issue.preventiveAction ?? ""} placeholder={t("Preventive action")}/>
           <input name="correctiveAction" maxLength={2000} defaultValue={issue.correctiveAction ?? ""} placeholder={t("Corrective action")}/>
           <input name="resolutionNotes" maxLength={2000} defaultValue={issue.resolutionNotes ?? ""} placeholder={t("Resolution / review notes")}/>
           <button className="secondary-button action-button" disabled={busy}><LocalizedText>Save investigation</LocalizedText></button>
         </form>}
+        {canManage && ["RESOLUTION_SUBMITTED", "RESOLVED", "VERIFICATION_PENDING"].includes(issue.status) && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => verifyOpticalOrderIssueAction({ issueId: issue.id, result: String(form.get("result")) as "PASS" | "FAIL", method: String(form.get("method") ?? ""), notes: String(form.get("notes") ?? "") })); }}><strong><LocalizedText>Independent verification</LocalizedText></strong><input required minLength={3} name="method" placeholder={t("Verification method")}/><textarea required minLength={5} name="notes" placeholder={t("Verification findings")}/><select name="result"><option value="PASS">{t("Pass and verify")}</option><option value="FAIL">{t("Fail and return to investigation")}</option></select><button className="primary-button action-button" disabled={busy}><LocalizedText>Record verification</LocalizedText></button></form>}
+        {canManage && issue.status === "VERIFIED" && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => closeVerifiedOpticalOrderIssueAction({ issueId: issue.id, notes: String(form.get("notes") ?? "") })); }}><input required minLength={5} name="notes" placeholder={t("Closure note")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Close verified issue</LocalizedText></button></form>}
+        {canManage && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => createOpticalIssueCorrectiveActionAction({ issueId: issue.id, type: String(form.get("type")) as "CORRECTION" | "PREVENTION", title: String(form.get("title") ?? ""), description: String(form.get("description") ?? ""), assigneeId: String(form.get("assigneeId") ?? ""), dueAt: String(form.get("dueAt") ?? "") })); }}><strong><LocalizedText>Assign corrective action</LocalizedText></strong><select name="type"><option value="CORRECTION">{t("Correction")}</option><option value="PREVENTION">{t("Prevention")}</option></select><input required minLength={3} name="title" placeholder={t("Action title")}/><input required minLength={5} name="description" placeholder={t("Action details")}/><select name="assigneeId"><option value="">{t("Unassigned")}</option>{branchEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.label}</option>)}</select><input type="date" name="dueAt"/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Add action</LocalizedText></button></form>}
       </article>)}
       {canManage && <form className="workflow-issue-create" onSubmit={(event) => {
         event.preventDefault();
@@ -611,6 +671,17 @@ function WorkflowPanel({
           severity: String(form.get("severity")),
           description: String(form.get("description") ?? ""),
           linkedEventId: String(form.get("linkedEventId") ?? ""),
+          blockScope: String(form.get("blockScope")),
+          affectedResources: form.getAll("affectedResources").map(String),
+          supplierReference: String(form.get("supplierReference") ?? ""),
+          subcategory: String(form.get("subcategory") ?? ""),
+          rootCauseCategory: String(form.get("rootCauseCategory") ?? ""),
+          customerReference: String(form.get("customerReference") ?? ""),
+          shipmentReference: String(form.get("shipmentReference") ?? ""),
+          recurrenceOfId: String(form.get("recurrenceOfId") ?? ""),
+          financialImpact: String(form.get("financialImpact") ?? ""),
+          deliveryImpactHours: String(form.get("deliveryImpactHours") ?? "") ? Number(form.get("deliveryImpactHours")) : null,
+          qualityImpact: String(form.get("qualityImpact") ?? ""),
         }));
         event.currentTarget.reset();
       }}>
@@ -625,6 +696,17 @@ function WorkflowPanel({
         <select name="severity" defaultValue="NORMAL">
           {["LOW", "NORMAL", "HIGH", "CRITICAL"].map((severity) => <option key={severity} value={severity}><LocalizedText>{severity}</LocalizedText></option>)}
         </select>
+        <select name="blockScope" defaultValue="TASK">{["TASK", "RESOURCE", "QUALITY", "DELIVERY", "FINANCIAL", "ORDER"].map((scope) => <option key={scope} value={scope}><LocalizedText>{`${scope} impact`}</LocalizedText></option>)}</select>
+        <select name="affectedResources" multiple aria-label={t("Affected resources")}>{["FRAME", "LENS", "PRESCRIPTION", "INSURANCE", "SHIPMENT", "CUSTOMER"].map((resource) => <option key={resource} value={resource}><LocalizedText>{resource}</LocalizedText></option>)}</select>
+        <input name="supplierReference" maxLength={120} placeholder={t("Supplier or purchase order reference")}/>
+        <input name="subcategory" maxLength={100} placeholder={t("Issue subcategory")}/>
+        <select name="rootCauseCategory" defaultValue=""><option value="">{t("Root cause category (investigation)")}</option>{["PEOPLE", "PROCESS", "SUPPLIER", "MATERIAL", "EQUIPMENT", "MEASUREMENT", "SYSTEM", "CUSTOMER", "UNKNOWN"].map((category) => <option key={category} value={category}><LocalizedText>{category}</LocalizedText></option>)}</select>
+        <input name="customerReference" maxLength={120} placeholder={t("Customer reference")}/>
+        <input name="shipmentReference" maxLength={120} placeholder={t("Shipment reference")}/>
+        <input name="financialImpact" inputMode="decimal" maxLength={15} placeholder={t("Estimated financial impact")}/>
+        <input name="deliveryImpactHours" type="number" min={0} max={8760} placeholder={t("Delivery delay in hours")}/>
+        <input name="qualityImpact" maxLength={1000} placeholder={t("Quality impact")}/>
+        <select name="recurrenceOfId" defaultValue=""><option value="">{t("Link recurring issue (optional)")}</option>{issues.map((prior) => <option key={prior.id} value={prior.id}>{prior.issueNumber} · {prior.category}</option>)}</select>
         <select name="linkedEventId" defaultValue="">
           <option value="">{t("Link to prior confirmation (optional)")}</option>
           {confirmations.filter(({ stage }) => !issueStage || stage.id === issueStage).map(({ stage, event }) => <option value={event.id} key={event.id}>{stage.label} · {event.actorName} · {new Date(event.createdAt).toLocaleString()}</option>)}

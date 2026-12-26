@@ -89,6 +89,7 @@ export function AppShell({ children, userName, roleName, permissions, roles, wor
         if (!response.ok) throw new Error(`Notification refresh failed with status ${response.status}.`);
         const result = await response.json() as {
           unreadCount: number;
+          browserNotificationsEnabled: boolean;
           latest: { id: string; title: string; message: string; href: string; createdAt: string } | null;
         };
         if (!active) return;
@@ -103,6 +104,14 @@ export function AppShell({ children, userName, roleName, permissions, roles, wor
           const isNewNotification = result.latest.createdAt > notificationState.current.latestCreatedAt;
           if (isNewNotification) {
             setLiveNotification(result.latest);
+            if (result.browserNotificationsEnabled && "Notification" in window && window.Notification.permission === "granted") {
+              const browserAlert = new window.Notification(result.latest.title, { body: result.latest.message, tag: `loqman-${result.latest.id}` });
+              browserAlert.onclick = () => {
+                window.focus();
+                window.location.assign(result.latest?.href.startsWith("/") && !result.latest.href.startsWith("//") ? result.latest.href : "/notifications");
+                browserAlert.close();
+              };
+            }
             if (notificationToastTimeout.current) clearTimeout(notificationToastTimeout.current);
             notificationToastTimeout.current = setTimeout(() => setLiveNotification(null), 12000);
           }

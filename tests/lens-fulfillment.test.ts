@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, matchLensAvailability, type LensProcurementFulfillmentEvidence, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
+import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, isLensSupplierPurchaseOrderValid, matchLensAvailability, type LensProcurementFulfillmentEvidence, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
 
 const right: PrescriptionEye = { sph: "-2.00", cyl: "-0.50", axis: "90" };
 const left: PrescriptionEye = { sph: "-1.50", cyl: "-0.25", axis: "80" };
@@ -12,6 +12,21 @@ const variant = (input: Partial<LensVariantCandidate> & Pick<LensVariantCandidat
   leftSph: null, leftCyl: null, leftAxis: null, leftAddPower: null,
   available: 0, retailPrice: "100", purchaseCost: "40",
   ...input,
+});
+
+test("lens supplier order stage rejects missing, unapproved, wrong-branch, duplicate-product and under-quantity records", () => {
+  const expectedAt = new Date("2026-12-30T12:00:00Z");
+  const requirement = {
+    status: "ORDERED", productId: "lens-family", supplierId: "supplier-a", quantity: 2,
+    supplierActive: true, expectedAt,
+    purchaseOrder: { organizationId: "org-a", branchId: "branch-a", supplierId: "supplier-a", status: "APPROVED", expectedAt, items: [{ productId: "lens-family", quantityOrdered: 2, unitCost: "120.00" }] },
+  };
+  assert.equal(isLensSupplierPurchaseOrderValid(requirement, "org-a", "branch-a"), true);
+  assert.equal(isLensSupplierPurchaseOrderValid({ ...requirement, purchaseOrder: null }, "org-a", "branch-a"), false);
+  assert.equal(isLensSupplierPurchaseOrderValid({ ...requirement, purchaseOrder: { ...requirement.purchaseOrder, status: "PENDING_APPROVAL" } }, "org-a", "branch-a"), false);
+  assert.equal(isLensSupplierPurchaseOrderValid({ ...requirement, purchaseOrder: { ...requirement.purchaseOrder, branchId: "branch-b" } }, "org-a", "branch-a"), false);
+  assert.equal(isLensSupplierPurchaseOrderValid({ ...requirement, purchaseOrder: { ...requirement.purchaseOrder, items: [{ productId: "other-lens", quantityOrdered: 2, unitCost: "120" }] } }, "org-a", "branch-a"), false);
+  assert.equal(isLensSupplierPurchaseOrderValid({ ...requirement, purchaseOrder: { ...requirement.purchaseOrder, items: [{ productId: "lens-family", quantityOrdered: 1, unitCost: "120" }] } }, "org-a", "branch-a"), false);
 });
 const match = (variants: LensVariantCandidate[], minimumDiameter?: string) => matchLensAvailability({
   source: "FINISHED_STOCK",

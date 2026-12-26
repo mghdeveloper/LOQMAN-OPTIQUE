@@ -59,11 +59,11 @@ test("main branch hub order skips outbound delivery, return delivery, and branch
   assert.equal(codes.includes("OUTBOUND_DELIVERY"), false);
   assert.equal(codes.includes("RETURN_DELIVERY"), false);
   assert.equal(codes.includes("BRANCH_RECEPTION"), false);
-  assert.deepEqual(stages.find((s) => s.code === "MAIN_BRANCH_RECEPTION")?.dependsOnCodes, ["DOCUMENT_PREPARATION"]);
+  assert.equal(stages.some((s) => s.code === "MAIN_BRANCH_RECEPTION"), false);
   assert.deepEqual(stages.find((s) => s.code === "CUSTOMER_DELIVERY")?.dependsOnCodes, ["FINAL_QC"]);
 });
 
-test("non-lens hub order moves directly from main reception to lab cutting", () => {
+test("non-lens order from the main hub moves from document preparation to lab cutting", () => {
   const stages = createHubSpokeWorkflowStages({
     isMainHubOrigin: true,
     requiresFrame: false,
@@ -73,8 +73,8 @@ test("non-lens hub order moves directly from main reception to lab cutting", () 
   });
   const lab = stages.find((s) => s.code === "LAB_CUTTING_FITTING");
   assert.ok(lab);
-  assert.deepEqual(lab.dependsOnCodes, ["MAIN_BRANCH_RECEPTION"]);
-  assert.equal(isWorkflowStageUnlocked(lab.dependsOnCodes, new Set(["MAIN_BRANCH_RECEPTION"])), true);
+  assert.deepEqual(lab.dependsOnCodes, ["DOCUMENT_PREPARATION"]);
+  assert.equal(isWorkflowStageUnlocked(lab.dependsOnCodes, new Set(["DOCUMENT_PREPARATION"])), true);
 });
 
 test("per-step permissions allow granting any single step to any employee", () => {

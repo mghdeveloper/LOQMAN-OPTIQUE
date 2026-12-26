@@ -9,6 +9,146 @@ export type OpticalWorkflowStageSeed = {
   status: "BLOCKED" | "READY" | "COMPLETED";
 };
 
+export const OPTICAL_WORKFLOW_DEPENDENCY_TYPES = [
+  "REQUIRES_COMPLETION",
+  "REQUIRES_APPROVAL",
+  "REQUIRES_EXISTENCE",
+  "REQUIRES_RECEIPT",
+  "REQUIRES_VERIFICATION",
+  "REQUIRES_QUANTITY",
+  "REQUIRES_DOCUMENT",
+  "REQUIRES_CUSTOMER_CONFIRMATION",
+  "REQUIRES_PAYMENT",
+  "REQUIRES_ISSUE_RESOLUTION",
+  "REQUIRES_CONDITION",
+  "OPTIONAL_DEPENDENCY",
+] as const;
+
+export type OpticalWorkflowDependencyType = (typeof OPTICAL_WORKFLOW_DEPENDENCY_TYPES)[number];
+export type OpticalWorkflowDependencyDefinition = {
+  id: string;
+  sourceType: "TASK" | "ORDER" | "PURCHASE_ORDER" | "DOCUMENT" | "ISSUE" | "CUSTOMER" | "INVENTORY" | "INSURANCE" | "LAB";
+  sourceKey: string;
+  sourceRecordId?: string;
+  targetStageCode: string;
+  type: OpticalWorkflowDependencyType;
+  condition?: { field: string; operator: "EQ" | "GTE" | "EXISTS"; value?: string | number | boolean };
+  mandatory: boolean;
+  overridePermissions: string[];
+  explanation: string;
+  state?: "SATISFIED" | "MISSING" | "OPTIONAL_MISSING" | "OVERRIDDEN";
+  resolvedRecordId?: string | null;
+  evaluatedAt?: string;
+  overrideById?: string;
+  overrideReason?: string;
+  overrideExpiresAt?: string;
+};
+
+export type OpticalWorkflowTaskState =
+  | "NOT_APPLICABLE"
+  | "LOCKED"
+  | "READY"
+  | "IN_PROGRESS"
+  | "SUSPENDED"
+  | "WAITING_EXTERNAL"
+  | "WAITING_APPROVAL"
+  | "BLOCKED"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED"
+  | "REQUIRES_REWORK";
+
+export type OpticalWorkflowStageEvaluation = {
+  stageCode: string;
+  state: OpticalWorkflowTaskState;
+  reasons: Array<{ dependencyId?: string; explanation: string; sourceKey?: string; responsiblePermission?: string }>;
+  dependencies: OpticalWorkflowDependencyDefinition[];
+};
+
+export function validateOpticalWorkflowDependencies(
+  stageCodes: readonly string[],
+  dependencies: readonly OpticalWorkflowDependencyDefinition[],
+) {
+  const known = new Set(stageCodes);
+  const errors: string[] = [];
+  for (const dependency of dependencies) {
+    if (!known.has(dependency.targetStageCode)) errors.push(`Unknown target stage: ${dependency.targetStageCode}`);
+    if (dependency.sourceType === "TASK" && !known.has(dependency.sourceKey)) errors.push(`Unknown source stage: ${dependency.sourceKey}`);
+    if (dependency.sourceType === "TASK" && dependency.sourceKey === dependency.targetStageCode) errors.push(`Stage ${dependency.targetStageCode} cannot depend on itself.`);
+  }
+  const graph = new Map<string, string[]>();
+  for (const code of stageCodes) graph.set(code, []);
+  for (const dependency of dependencies) {
+    if (dependency.sourceType === "TASK" && dependency.mandatory && dependency.type !== "OPTIONAL_DEPENDENCY") {
+      graph.get(dependency.targetStageCode)?.push(dependency.sourceKey);
+    }
+  }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (code: string): boolean => {
+    if (visiting.has(code)) return true;
+    if (visited.has(code)) return false;
+    visiting.add(code);
+    for (const source of graph.get(code) ?? []) if (visit(source)) return true;
+    visiting.delete(code);
+    visited.add(code);
+    return false;
+  };
+  for (const code of stageCodes) {
+    if (visit(code)) {
+      errors.push("Workflow dependencies contain a circular dependency.");
+      break;
+    }
+  }
+  return [...new Set(errors)];
+}
+
+export function evaluateOpticalWorkflowStage(input: {
+  stageCode: string;
+  persistedStatus: string;
+  dependencies: readonly OpticalWorkflowDependencyDefinition[];
+  completedTaskCodes: ReadonlySet<string>;
+  blockedReason?: string | null;
+  orderCancelled?: boolean;
+  executionCycle?: number;
+}): OpticalWorkflowStageEvaluation {
+  const dependencies = input.dependencies.map((dependency) => {
+    const taskSatisfied = dependency.sourceType === "TASK"
+      && input.completedTaskCodes.has(dependency.sourceKey);
+    const overrideActive = dependency.state === "OVERRIDDEN" && (!dependency.overrideExpiresAt || new Date(dependency.overrideExpiresAt).getTime() > Date.now());
+    if (overrideActive || dependency.state === "SATISFIED" || taskSatisfied) {
+      return { ...dependency, state: overrideActive ? "OVERRIDDEN" as const : "SATISFIED" as const };
+    }
+    return { ...dependency, state: dependency.mandatory && dependency.type !== "OPTIONAL_DEPENDENCY" ? "MISSING" as const : "OPTIONAL_MISSING" as const };
+  });
+  const missing = dependencies.filter((dependency) => dependency.state === "MISSING");
+  const reasons: OpticalWorkflowStageEvaluation["reasons"] = missing.map((dependency) => ({
+    dependencyId: dependency.id,
+    explanation: dependency.explanation,
+    sourceKey: dependency.sourceKey,
+    responsiblePermission: dependency.overridePermissions[0],
+  }));
+  let state: OpticalWorkflowTaskState;
+  if (input.orderCancelled || input.persistedStatus === "CANCELLED") state = "CANCELLED";
+  else if (["COMPLETED", "SKIPPED"].includes(input.persistedStatus)) state = input.persistedStatus === "SKIPPED" ? "NOT_APPLICABLE" : "COMPLETED";
+  else if (["REJECTED", "FAILED"].includes(input.persistedStatus)) state = "FAILED";
+  else if (input.persistedStatus === "REQUIRES_REWORK") state = "REQUIRES_REWORK";
+  else if (input.persistedStatus === "SUSPENDED") state = "SUSPENDED";
+  else if (input.blockedReason) {
+    state = "BLOCKED";
+    reasons.unshift({ explanation: input.blockedReason });
+  } else if (missing.length) {
+    state = missing.some(({ type }) => type === "REQUIRES_APPROVAL")
+      ? "WAITING_APPROVAL"
+      : missing.some(({ sourceType }) => sourceType !== "TASK")
+        ? "WAITING_EXTERNAL"
+        : "LOCKED";
+  } else if (input.persistedStatus === "IN_PROGRESS") state = "IN_PROGRESS";
+  else if (input.persistedStatus === "READY" && (input.executionCycle ?? 1) > 1) state = "REQUIRES_REWORK";
+  else state = "READY";
+  return { stageCode: input.stageCode, state, reasons, dependencies };
+}
+
 export type OpticalWorkflowStagePolicy = {
   dueDays?: number;
   escalationAfterDays?: number;
@@ -19,6 +159,7 @@ export type OpticalWorkflowStagePolicy = {
   notifyBranchManager?: boolean;
   instructions?: string;
   checklist?: string[];
+  dependencies?: OpticalWorkflowDependencyDefinition[];
 };
 
 export const OPTICAL_WORKFLOW_STAGE_CODES = [
@@ -170,7 +311,6 @@ export function createHubSpokeWorkflowStages(options: {
     },
   ];
 
-  const afterDocs: string[] = ["DOCUMENT_PREPARATION"];
   if (options.requiresFrame) {
     stages.push({
       code: "FRAME_REQUEST",
@@ -180,17 +320,16 @@ export function createHubSpokeWorkflowStages(options: {
       dependsOnCodes: ["DOCUMENT_PREPARATION"],
       status: "BLOCKED",
     });
-    afterDocs.push("FRAME_REQUEST");
   }
 
-  let beforeMainReception = afterDocs;
+  let beforeMainReception = ["DOCUMENT_PREPARATION"];
   if (!options.isMainHubOrigin) {
     stages.push({
       code: "OUTBOUND_DELIVERY",
       label: WORKFLOW_STAGE_LABELS.OUTBOUND_DELIVERY,
       sequence: 30,
       required: true,
-      dependsOnCodes: [...afterDocs],
+      dependsOnCodes: ["DOCUMENT_PREPARATION"],
       status: "BLOCKED",
     });
     beforeMainReception = ["OUTBOUND_DELIVERY"];
@@ -207,7 +346,8 @@ export function createHubSpokeWorkflowStages(options: {
     });
   }
 
-  let beforeLab = options.isMainHubOrigin ? [...afterDocs] : ["MAIN_BRANCH_RECEPTION"];
+  let beforeLab = options.isMainHubOrigin ? ["DOCUMENT_PREPARATION"] : ["MAIN_BRANCH_RECEPTION"];
+  if (options.requiresFrame) beforeLab.push("FRAME_REQUEST");
   if (options.requiresLens) {
     stages.push(
       {
@@ -215,7 +355,7 @@ export function createHubSpokeWorkflowStages(options: {
         label: WORKFLOW_STAGE_LABELS.LENS_SPECS_FORWARD,
         sequence: 50,
         required: true,
-        dependsOnCodes: options.isMainHubOrigin ? [...afterDocs] : ["MAIN_BRANCH_RECEPTION"],
+        dependsOnCodes: options.isMainHubOrigin ? ["DOCUMENT_PREPARATION"] : ["MAIN_BRANCH_RECEPTION"],
         status: "BLOCKED",
       },
       {
@@ -235,7 +375,7 @@ export function createHubSpokeWorkflowStages(options: {
         status: "BLOCKED",
       },
     );
-    beforeLab = ["LENS_VERIFICATION"];
+    beforeLab = ["LENS_VERIFICATION", ...(options.requiresFrame ? ["FRAME_REQUEST"] : [])];
   }
 
   stages.push(
@@ -294,10 +434,9 @@ export function createHubSpokeWorkflowStages(options: {
       label: WORKFLOW_STAGE_LABELS.INSURANCE_PROCESSING,
       sequence: 125,
       required: true,
-      dependsOnCodes: [...beforeCustomerDelivery],
+      dependsOnCodes: options.isMainHubOrigin ? ["DOCUMENT_PREPARATION"] : ["MAIN_BRANCH_RECEPTION"],
       status: "BLOCKED",
     });
-    beforeCustomerDelivery = [...beforeCustomerDelivery, "INSURANCE_PROCESSING"];
   }
 
   stages.push({
@@ -305,7 +444,7 @@ export function createHubSpokeWorkflowStages(options: {
     label: WORKFLOW_STAGE_LABELS.CUSTOMER_DELIVERY,
     sequence: 130,
     required: true,
-    dependsOnCodes: beforeCustomerDelivery,
+    dependsOnCodes: options.requiresInsurance ? [...beforeCustomerDelivery, "INSURANCE_PROCESSING"] : beforeCustomerDelivery,
     status: "BLOCKED",
   });
 
@@ -334,7 +473,95 @@ export function getOpticalWorkflowStagePolicy(
   result.checklist = Array.isArray(policy.checklist)
     ? policy.checklist.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 24).map((item) => item.trim().slice(0, 160))
     : playbook?.checklist ?? [];
+  if (Array.isArray(policy.dependencies)) {
+    result.dependencies = policy.dependencies.filter((entry): entry is OpticalWorkflowDependencyDefinition => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+      const dependency = entry as Record<string, unknown>;
+      return typeof dependency.id === "string"
+        && typeof dependency.sourceType === "string"
+        && ["TASK", "ORDER", "PURCHASE_ORDER", "DOCUMENT", "ISSUE", "CUSTOMER", "INVENTORY", "INSURANCE", "LAB"].includes(dependency.sourceType)
+        && typeof dependency.sourceKey === "string"
+        && typeof dependency.targetStageCode === "string"
+        && typeof dependency.type === "string"
+        && (OPTICAL_WORKFLOW_DEPENDENCY_TYPES as readonly string[]).includes(dependency.type)
+        && typeof dependency.mandatory === "boolean"
+        && Array.isArray(dependency.overridePermissions)
+        && dependency.overridePermissions.every((permission) => typeof permission === "string")
+        && typeof dependency.explanation === "string";
+    }).slice(0, 30);
+  }
   return result;
+}
+
+export function createDefaultStageDependencies(
+  stageCode: string,
+  dependsOnCodes: readonly string[],
+  configured: readonly OpticalWorkflowDependencyDefinition[] = [],
+): OpticalWorkflowDependencyDefinition[] {
+  const taskDependencies = dependsOnCodes.map((sourceKey) => ({
+    id: `task:${sourceKey}:${stageCode}`,
+    sourceType: "TASK" as const,
+    sourceKey,
+    targetStageCode: stageCode,
+    type: "REQUIRES_COMPLETION" as const,
+    mandatory: true,
+    overridePermissions: [],
+    explanation: `${WORKFLOW_STAGE_LABELS[sourceKey] ?? sourceKey} must be completed first.`,
+  }));
+  const external: OpticalWorkflowDependencyDefinition[] = [];
+  if (stageCode === "INSURANCE_PROCESSING") external.push({
+    id: "insurance:claim:approved",
+    sourceType: "INSURANCE",
+    sourceKey: "INSURANCE_CLAIM",
+    targetStageCode: stageCode,
+    type: "REQUIRES_APPROVAL",
+    mandatory: true,
+    overridePermissions: [],
+    explanation: "Complete the linked insurance request and record its decision.",
+  });
+  if (stageCode === "LENS_VERIFICATION") external.push({
+    id: "purchase_order:lenses:verified",
+    sourceType: "PURCHASE_ORDER",
+    sourceKey: "LENS_PROCUREMENT_REQUIREMENTS",
+    targetStageCode: stageCode,
+    type: "REQUIRES_VERIFICATION",
+    mandatory: true,
+    overridePermissions: [],
+    explanation: "Receive and verify every ordered lens against the prescription and lens characteristics.",
+  });
+  if (stageCode === "LENS_SUPPLIER_ORDER") external.push({
+    id: "purchase_order:lenses:approved",
+    sourceType: "PURCHASE_ORDER",
+    sourceKey: "LENS_PROCUREMENT_REQUIREMENTS",
+    targetStageCode: stageCode,
+    type: "REQUIRES_APPROVAL",
+    mandatory: true,
+    overridePermissions: [],
+    explanation: "Create and independently approve the supplier purchase order linked to the lens requirements.",
+  });
+  if (["CUSTOMER_DELIVERY", "DELIVERED"].includes(stageCode)) external.push(
+    {
+      id: "order:payment:full",
+      sourceType: "ORDER",
+      sourceKey: "CUSTOMER_PAYMENT",
+      targetStageCode: stageCode,
+      type: "REQUIRES_PAYMENT",
+      mandatory: true,
+      overridePermissions: [],
+      explanation: "Record full payment before customer handover.",
+    },
+    {
+      id: "issue:order:resolved",
+      sourceType: "ISSUE",
+      sourceKey: "ORDER",
+      targetStageCode: stageCode,
+      type: "REQUIRES_ISSUE_RESOLUTION",
+      mandatory: true,
+      overridePermissions: [],
+      explanation: "Resolve or formally verify all open order issues before customer handover.",
+    },
+  );
+  return [...taskDependencies, ...external, ...configured.map((dependency) => ({ ...dependency, targetStageCode: stageCode }))];
 }
 
 export function createOpticalWorkflowStages(options: {
@@ -363,13 +590,13 @@ export function createOpticalWorkflowStages(options: {
     });
   }
 
-  const requiredBeforeAssembly = ["DOCUMENT_PREPARATION", ...componentStages.filter(({ required }) => required).map(({ code }) => code)];
+  const requiredBeforeAssembly = ["DOCUMENT_PREPARATION", ...componentStages.filter(({ required, code }) => required && code !== "INSURANCE_PROCESSING").map(({ code }) => code)];
   stages.push(
     { code: "ASSEMBLY", label: "Assembly and fitting", sequence: 70, required: true, dependsOnCodes: requiredBeforeAssembly, status: "BLOCKED" },
     { code: "FINAL_QUALITY_CONTROL", label: "Final quality control", sequence: 80, required: true, dependsOnCodes: ["ASSEMBLY"], status: "BLOCKED" },
     { code: "READY_FOR_CUSTOMER", label: "Ready for customer", sequence: 90, required: true, dependsOnCodes: ["FINAL_QUALITY_CONTROL"], status: "BLOCKED" },
     { code: "CUSTOMER_NOTIFICATION", label: "Customer notification", sequence: 100, required: true, dependsOnCodes: ["READY_FOR_CUSTOMER"], status: "BLOCKED" },
-    { code: "DELIVERED", label: "Delivered to customer", sequence: 110, required: true, dependsOnCodes: ["CUSTOMER_NOTIFICATION"], status: "BLOCKED" },
+    { code: "DELIVERED", label: "Delivered to customer", sequence: 110, required: true, dependsOnCodes: ["CUSTOMER_NOTIFICATION", ...(options.requiresInsurance ? ["INSURANCE_PROCESSING"] : [])], status: "BLOCKED" },
   );
   return stages;
 }
@@ -382,7 +609,7 @@ export function isWorkflowStageUnlocked(
 }
 
 export function canCompleteOpticalWorkflowStage(status: string) {
-  return status === "IN_PROGRESS";
+  return status === "READY" || status === "IN_PROGRESS";
 }
 
 export function isHubSpokeOrder(snapshot: Prisma.JsonValue | null | undefined) {
@@ -430,14 +657,22 @@ export function isOpticalOrderReadyForHandover(status: string, total: Prisma.Dec
 }
 
 const issueStatusTransitions: Record<string, readonly string[]> = {
-  OPEN: ["UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "CORRECTION_REQUIRED"],
-  UNDER_INVESTIGATION: ["WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "CORRECTION_REQUIRED", "RESOLVED"],
-  WAITING_FOR_SUPPLIER: ["UNDER_INVESTIGATION", "CORRECTION_REQUIRED", "RESOLVED"],
-  WAITING_FOR_EMPLOYEE: ["UNDER_INVESTIGATION", "CORRECTION_REQUIRED", "RESOLVED"],
-  CORRECTION_REQUIRED: ["UNDER_INVESTIGATION", "RESOLVED"],
-  RESOLVED: ["VERIFIED", "UNDER_INVESTIGATION"],
-  VERIFIED: ["CLOSED", "UNDER_INVESTIGATION"],
-  CLOSED: [],
+  OPEN: ["TRIAGED", "UNDER_INVESTIGATION", "REJECTED_AS_INVALID", "CANCELLED"],
+  TRIAGED: ["UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "CORRECTIVE_ACTION_REQUIRED", "REJECTED_AS_INVALID", "CANCELLED"],
+  UNDER_INVESTIGATION: ["WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "CORRECTIVE_ACTION_REQUIRED", "RESOLUTION_SUBMITTED", "REJECTED_AS_INVALID", "CANCELLED"],
+  WAITING_FOR_SUPPLIER: ["UNDER_INVESTIGATION", "CORRECTIVE_ACTION_REQUIRED", "RESOLUTION_SUBMITTED", "CANCELLED"],
+  WAITING_FOR_EMPLOYEE: ["UNDER_INVESTIGATION", "CORRECTIVE_ACTION_REQUIRED", "RESOLUTION_SUBMITTED", "CANCELLED"],
+  WAITING_FOR_CUSTOMER: ["UNDER_INVESTIGATION", "CORRECTIVE_ACTION_REQUIRED", "RESOLUTION_SUBMITTED", "CANCELLED"],
+  CORRECTIVE_ACTION_REQUIRED: ["UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "RESOLUTION_SUBMITTED", "CANCELLED"],
+  CORRECTION_REQUIRED: ["UNDER_INVESTIGATION", "CORRECTIVE_ACTION_REQUIRED", "RESOLUTION_SUBMITTED"],
+  RESOLUTION_SUBMITTED: ["VERIFICATION_PENDING", "UNDER_INVESTIGATION"],
+  RESOLVED: ["VERIFIED", "VERIFICATION_PENDING", "UNDER_INVESTIGATION"],
+  VERIFICATION_PENDING: ["VERIFIED", "UNDER_INVESTIGATION"],
+  VERIFIED: ["CLOSED", "REOPENED"],
+  CLOSED: ["REOPENED"],
+  REOPENED: ["TRIAGED", "UNDER_INVESTIGATION", "CANCELLED"],
+  CANCELLED: ["REOPENED"],
+  REJECTED_AS_INVALID: ["REOPENED"],
 };
 
 export function canTransitionOpticalIssue(from: string, to: string) {

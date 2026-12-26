@@ -52,6 +52,7 @@ function readEditableSettings(form: FormData) {
     const notifyBranchManager = form.getAll(`policy_${code}_notifyBranchManager`).includes("true");
     const instructions = String(form.get(`policy_${code}_instructions`) ?? "").trim();
     const checklist = String(form.get(`policy_${code}_checklist`) ?? "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+    const dependenciesText = String(form.get(`policy_${code}_dependencies`) ?? "").trim();
     if (dueDays) policy.dueDays = Number(dueDays);
     if (escalationAfterDays) policy.escalationAfterDays = Number(escalationAfterDays);
     if (idleAfterHours) policy.idleAfterHours = Number(idleAfterHours);
@@ -61,6 +62,13 @@ function readEditableSettings(form: FormData) {
     if (form.has(`policy_${code}_notifyBranchManager`)) policy.notifyBranchManager = notifyBranchManager;
     if (form.has(`policy_${code}_instructions`)) policy.instructions = instructions;
     if (form.has(`policy_${code}_checklist`)) policy.checklist = checklist;
+    if (dependenciesText) {
+      const parsed = JSON.parse(dependenciesText) as unknown;
+      if (!Array.isArray(parsed)) throw new Error(`Dependencies for ${code} must be a JSON array.`);
+      policy.dependencies = parsed.map((dependency) => ({ ...(dependency as Record<string, unknown>), targetStageCode: code })) as OpticalWorkflowStagePolicy["dependencies"];
+    } else if (form.has(`policy_${code}_dependencies`)) {
+      policy.dependencies = [];
+    }
     if (Object.keys(policy).length) stagePolicies[code] = policy;
   }
   return {
@@ -101,6 +109,9 @@ function StagePolicyFields({
           <label><LocalizedText>Required completion checklist (one item per line)</LocalizedText>
             <textarea name={`policy_${code}_checklist`} rows={3} maxLength={4000} defaultValue={policy.checklist?.join("\n") ?? ""}/>
           </label>
+          <label><LocalizedText>Additional dependency rules (JSON)</LocalizedText>
+            <textarea name={`policy_${code}_dependencies`} rows={3} maxLength={12000} defaultValue={policy.dependencies?.length ? JSON.stringify(policy.dependencies, null, 2) : ""} placeholder={'[{"id":"supplier-po","sourceType":"PURCHASE_ORDER","sourceKey":"LENS_PROCUREMENT_REQUIREMENTS","targetStageCode":"LENS_VERIFICATION","type":"REQUIRES_VERIFICATION","mandatory":true,"overridePermissions":[],"explanation":"Receive and verify the ordered lenses."}]'}/>
+          </label>
           <label><LocalizedText>Stage duration override in days (blank uses default)</LocalizedText>
             <input name={`policy_${code}_dueDays`} type="number" min={0} max={365} defaultValue={policy.dueDays ?? ""}/>
           </label>
@@ -122,7 +133,7 @@ function StagePolicyFields({
               {roles.map((role) => <option value={role.id} key={role.id}>{role.label}</option>)}
             </select>
           </label>
-          <label><input type="hidden" name={`policy_${code}_notifyDepartment`} value="false"/><input type="checkbox" name={`policy_${code}_notifyDepartment`} value="true" defaultChecked={policy.notifyDepartment !== false}/><LocalizedText>Notify this stage's department/team</LocalizedText></label>
+              <label><input type="hidden" name={`policy_${code}_notifyDepartment`} value="false"/><input type="checkbox" name={`policy_${code}_notifyDepartment`} value="true" defaultChecked={policy.notifyDepartment !== false}/><LocalizedText>Notify this stage&apos;s department/team</LocalizedText></label>
           <label><input type="hidden" name={`policy_${code}_notifyBranchManager`} value="false"/><input type="checkbox" name={`policy_${code}_notifyBranchManager`} value="true" defaultChecked={policy.notifyBranchManager !== false}/><LocalizedText>Escalate to branch manager</LocalizedText></label>
         </fieldset>;
       })}

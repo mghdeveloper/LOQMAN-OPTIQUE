@@ -13,7 +13,12 @@ import {
   WORKFLOW_STEP_PERMISSIONS,
 } from "@/lib/optical-workflow-permissions";
 
-export default async function MyWorkspacePage() {
+export default async function MyWorkspacePage({ searchParams }: { searchParams: Promise<{ page?: string; q?: string }> }) {
+  const query = await searchParams;
+  const rawPage = Number(query.page ?? "1");
+  const initialSearch = (query.q ?? "").trim().slice(0, 120);
+  const workspacePage = Number.isInteger(rawPage) && rawPage > 0 ? Math.min(rawPage, 10_000) : 1;
+  const workspacePageSize = 50;
   const user = await requireAnyPermission([
     "create_sales",
     "view_orders",
@@ -84,15 +89,49 @@ export default async function MyWorkspacePage() {
           status: "READY",
           AND: [{ OR: departmentTargets }, { OR: roleTargets }],
         },
-        { status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } },
+          { status: { in: ["BLOCKED", "READY", "IN_PROGRESS", "SUSPENDED", "REJECTED"] } },
       ]
     : permittedStageCodes.length
       ? [
           { assignedEmployeeId: employee.id, code: { in: permittedStageCodes }, status: { notIn: ["COMPLETED", "SKIPPED"] } },
-          { code: { in: permittedStageCodes }, status: { in: ["READY", "IN_PROGRESS", "REJECTED"] } },
+          { code: { in: permittedStageCodes }, status: { in: ["BLOCKED", "READY", "IN_PROGRESS", "SUSPENDED", "REJECTED"] } },
         ]
       : [];
-  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows] = await Promise.all([
+  const searchContains = (value: string) => ({ contains: value, mode: "insensitive" as const });
+  const workspaceOrderRows = canViewWorkflow && stageVisibilityFilters.length ? await prisma.opticalOrder.findMany({
+    where: {
+      organizationId: user.organizationId,
+      status: { notIn: ["DELIVERED", "CANCELLED"] },
+      ...(!hasGlobalBranchScope ? { branchId: { in: scopedBranchIds } } : {}),
+      workflowStages: { some: { organizationId: user.organizationId, ...stageBranchScope, OR: stageVisibilityFilters } },
+      ...(initialSearch ? { AND: [{ OR: [
+        { number: searchContains(initialSearch) },
+        { customer: { fullName: searchContains(initialSearch) } },
+        { branch: { name: searchContains(initialSearch) } },
+        { workflowStages: { some: { organizationId: user.organizationId, ...stageBranchScope, AND: [
+          { OR: stageVisibilityFilters },
+          { OR: [
+            { code: searchContains(initialSearch) },
+            { label: searchContains(initialSearch) },
+            { assignedEmployee: { is: { fullName: searchContains(initialSearch) } } },
+            { assignedEmployee: { is: { user: { fullName: searchContains(initialSearch) } } } },
+          ] },
+        ] } } },
+        { operationalIssues: { some: { OR: [{ issueNumber: searchContains(initialSearch) }, { description: searchContains(initialSearch) }] } } },
+        ...(canViewPurchasing ? [{ opticalFrameProcurements: { some: { OR: [{ supplier: { name: searchContains(initialSearch) } }, { purchaseOrder: { is: { number: searchContains(initialSearch) } } }] } } }] : []),
+        ...(canViewLensDetails ? [{ lensProcurementRequirements: { some: { OR: [{ supplier: { name: searchContains(initialSearch) } }, { purchaseOrder: { is: { number: searchContains(initialSearch) } } }, { supplierReference: searchContains(initialSearch) }] } } }] : []),
+        { branchTransfers: { some: { OR: [{ dispatchReference: searchContains(initialSearch) }, { returnDispatchReference: searchContains(initialSearch) }] } } },
+        { labJobs: { some: { trackingNumber: searchContains(initialSearch) } } },
+      ] }] } : {}),
+    },
+    select: { id: true },
+    orderBy: [{ expectedAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }, { id: "asc" }],
+    skip: (workspacePage - 1) * workspacePageSize,
+    take: workspacePageSize + 1,
+  }) : [];
+  const hasMoreWorkspacePages = workspaceOrderRows.length > workspacePageSize;
+  const workspaceOrderIds = workspaceOrderRows.slice(0, workspacePageSize).map(({ id }) => id);
+  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows, operationalTaskRows, operationalOrders] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
       select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
@@ -119,8 +158,8 @@ export default async function MyWorkspacePage() {
       orderBy: { fullName: "asc" },
       take: 500,
     }) : Promise.resolve([]),
-    canCreateOrders ? prisma.employee.findMany({
-      where: { status: "ACTIVE", branchId: { in: scopedBranchIds }, ...(user.workspaceOnly ? { id: employee.id } : {}), branch: { organizationId: user.organizationId } },
+    canCreateOrders || canManageWorkflow ? prisma.employee.findMany({
+      where: { status: "ACTIVE", ...(hasGlobalBranchScope ? {} : { branchId: { in: scopedBranchIds } }), ...(user.workspaceOnly ? { id: employee.id } : {}), branch: { organizationId: user.organizationId } },
       include: { user: { select: { fullName: true } } },
       orderBy: { employeeNumber: "asc" },
       take: 300,
@@ -183,10 +222,13 @@ export default async function MyWorkspacePage() {
       where: {
         organizationId: user.organizationId,
         ...stageBranchScope,
+        orderId: { in: workspaceOrderIds },
         OR: stageVisibilityFilters,
         order: { status: { notIn: ["DELIVERED", "CANCELLED"] } },
       },
       include: {
+        assignedEmployee: { select: { fullName: true, user: { select: { fullName: true } } } },
+        events: { where: { action: { in: ["STAGE_PAUSED", "STAGE_RESUMED"] } }, orderBy: { createdAt: "asc" }, select: { action: true, createdAt: true, executionCycle: true } },
         order: {
           include: {
             customer: { select: { fullName: true } },
@@ -197,7 +239,7 @@ export default async function MyWorkspacePage() {
               include: {
                 supplier: { select: { name: true } },
                 product: { select: { sku: true, name: true } },
-                purchaseOrder: { select: { id: true, number: true, status: true } },
+                purchaseOrder: { select: { id: true, number: true, status: true, expectedAt: true } },
                 purchaseOrderItem: { select: { quantityReceived: true, quantityRejected: true, quantityDamaged: true } },
               },
               orderBy: { createdAt: "desc" },
@@ -221,6 +263,7 @@ export default async function MyWorkspacePage() {
             workflowStages: {
               select: {
                 id: true, code: true, label: true, status: true, required: true, dueAt: true, startedAt: true, sequence: true, assignedEmployeeId: true,
+                assignedEmployee: { select: { fullName: true, user: { select: { fullName: true } } } },
                 events: {
                   orderBy: { createdAt: "desc" },
                   take: 5,
@@ -229,7 +272,15 @@ export default async function MyWorkspacePage() {
               },
               orderBy: { sequence: "asc" },
             },
-            operationalIssues: { where: { status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] } }, select: { id: true, severity: true, status: true, description: true } },
+            operationalIssues: {
+              where: { status: { notIn: ["RESOLVED", "VERIFIED", "CLOSED"] } },
+              select: {
+                id: true, issueNumber: true, category: true, severity: true, status: true, description: true, dueAt: true, blockScope: true, stageId: true, affectedResources: true, affectedTaskCodes: true,
+                assignedEmployeeId: true, rootCause: true, correctiveAction: true, resolutionNotes: true,
+                assignedEmployee: { select: { fullName: true, user: { select: { fullName: true } } } },
+                reporter: { select: { fullName: true } },
+              },
+            },
             workflowDocuments: {
               select: {
                 id: true, documentKey: true, version: true, category: true, originalName: true, mediaType: true,
@@ -241,7 +292,7 @@ export default async function MyWorkspacePage() {
         },
       },
       orderBy: [{ dueAt: "asc" }, { sequence: "asc" }],
-      take: 500,
+      take: 750,
     }) : Promise.resolve([]),
     canViewWorkflow ? prisma.opticalOrderBranchTransfer.findMany({
       where: {
@@ -263,6 +314,27 @@ export default async function MyWorkspacePage() {
       },
       orderBy: { dispatchedAt: "asc" },
       take: 100,
+    }) : Promise.resolve([]),
+    canViewWorkflow ? prisma.opticalTask.findMany({
+      where: {
+        organizationId: user.organizationId,
+        branchId: employee.branchId,
+        status: { notIn: ["COMPLETED", "CANCELLED", "REJECTED"] },
+        ...(canManageWorkflow ? {} : { assigneeId: employee.id }),
+      },
+      include: {
+        assignee: { select: { fullName: true, user: { select: { fullName: true } } } },
+        workSessions: { where: { employeeId: employee.id, endedAt: null }, select: { id: true, sessionType: true, startedAt: true } },
+        order: { select: { id: true, number: true, customer: { select: { fullName: true } }, workflowDocuments: { select: { id: true, originalName: true }, orderBy: { uploadedAt: "desc" }, take: 50 } } },
+        relatedIssue: { select: { id: true, issueNumber: true, status: true } },
+      },
+      orderBy: [{ dueAt: "asc" }, { priority: "desc" }, { createdAt: "asc" }],
+      take: 100,
+    }) : Promise.resolve([]),
+    canManageWorkflow ? prisma.opticalOrder.findMany({
+      where: { organizationId: user.organizationId, status: { notIn: ["CANCELLED"] }, ...(!hasGlobalBranchScope ? { branchId: { in: scopedBranchIds } } : {}) },
+      select: { id: true, number: true, status: true, isSuspended: true, customer: { select: { fullName: true } }, branch: { select: { name: true } } },
+      orderBy: { createdAt: "desc" }, take: 300,
     }) : Promise.resolve([]),
   ]);
   const taskOrderIds = [...new Set(assignedStages.map(({ orderId }) => orderId))];
@@ -373,7 +445,30 @@ export default async function MyWorkspacePage() {
     code: stage.code,
     label: stage.label,
     status: stage.status,
+    effectiveState: stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation)
+      && typeof (stage.dependencyEvaluation as Prisma.JsonObject).state === "string"
+      ? String((stage.dependencyEvaluation as Prisma.JsonObject).state)
+      : stage.status === "BLOCKED" ? "LOCKED" : stage.status === "REJECTED" ? "FAILED" : stage.status === "SKIPPED" ? "NOT_APPLICABLE" : stage.status,
+    readinessReasons: stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation)
+      && Array.isArray((stage.dependencyEvaluation as Prisma.JsonObject).reasons)
+      ? ((stage.dependencyEvaluation as Prisma.JsonObject).reasons as Prisma.JsonArray).flatMap((entry) => entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.explanation === "string" ? [entry.explanation] : [])
+      : [],
+    dependencyRules: (() => {
+      const evaluation = stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation)
+        ? stage.dependencyEvaluation as Prisma.JsonObject
+        : null;
+      const rules = Array.isArray(evaluation?.dependencies) ? evaluation.dependencies : Array.isArray(stage.dependencySnapshot) ? stage.dependencySnapshot : [];
+      return rules.flatMap((entry) => entry && typeof entry === "object" && !Array.isArray(entry)
+        ? [{
+            id: String(entry.id ?? ""), explanation: String(entry.explanation ?? ""), state: typeof entry.state === "string" ? entry.state : undefined,
+            mandatory: entry.mandatory === true, overridePermissions: Array.isArray(entry.overridePermissions) ? entry.overridePermissions.filter((permission): permission is string => typeof permission === "string") : [],
+          }]
+        : []);
+    })(),
     startedAt: stage.startedAt?.toISOString() ?? null,
+    timeEvents: stage.events.map((event) => ({ action: event.action, createdAt: event.createdAt.toISOString(), executionCycle: event.executionCycle })),
+    executionCycle: stage.executionCycle,
+    assignedEmployeeName: stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.fullName ?? null,
     sequence: stage.sequence,
     dueAt: stage.dueAt?.toISOString() ?? null,
     required: stage.required,
@@ -381,6 +476,7 @@ export default async function MyWorkspacePage() {
     checklist: Array.isArray(stage.checklistSnapshot) ? stage.checklistSnapshot.filter((item): item is string => typeof item === "string") : [],
     checklistResults: stage.checklistResults && typeof stage.checklistResults === "object" && !Array.isArray(stage.checklistResults) ? stage.checklistResults as Record<string, boolean> : {},
     assignedDepartment: stage.assignedDepartment,
+    assignedEmployeeId: stage.assignedEmployeeId,
     assignedToCurrentEmployee: stage.assignedEmployeeId === employee.id,
     canActByPermission,
     isClaimable: stage.assignedEmployeeId === null && stage.status === "READY" && canActByPermission,
@@ -433,7 +529,12 @@ export default async function MyWorkspacePage() {
         returnNote: stage.order.branchTransfers[0].returnNote,
         receiptDocuments: stage.order.branchTransfers[0].receiptDocuments,
       } : null,
-      issues: stage.order.operationalIssues,
+      issues: stage.order.operationalIssues.map((issue) => ({
+        ...issue,
+        dueAt: issue.dueAt?.toISOString() ?? null,
+        assignedEmployeeName: issue.assignedEmployee?.user?.fullName ?? issue.assignedEmployee?.fullName ?? null,
+        reporterName: issue.reporter.fullName,
+      })),
       workflowStages: stage.order.workflowStages.map((workflowStage) => ({
         id: workflowStage.id,
         code: workflowStage.code,
@@ -473,6 +574,7 @@ export default async function MyWorkspacePage() {
         purchaseOrderItemId: stage.order.opticalFrameProcurements[0].purchaseOrderItemId,
         purchaseOrderNumber: stage.order.opticalFrameProcurements[0].purchaseOrder?.number ?? null,
         purchaseOrderStatus: stage.order.opticalFrameProcurements[0].purchaseOrder?.status ?? null,
+        expectedAt: stage.order.opticalFrameProcurements[0].purchaseOrder?.expectedAt?.toISOString() ?? null,
         remainingQuantity: Math.max(0, stage.order.opticalFrameProcurements[0].quantity
           - (stage.order.opticalFrameProcurements[0].purchaseOrderItem?.quantityReceived ?? 0)
           - (stage.order.opticalFrameProcurements[0].purchaseOrderItem?.quantityRejected ?? 0)
@@ -544,12 +646,24 @@ export default async function MyWorkspacePage() {
   }));
 
   return <MyWorkspace
+    workspacePage={workspacePage}
+    hasMoreWorkspacePages={hasMoreWorkspacePages}
+    initialSearch={initialSearch}
     employeeId={employee.id}
     employeeBranchId={employee.branchId}
     employeeName={employee.user?.fullName ?? employee.fullName ?? employee.employeeNumber}
     employeePosition={employee.position}
     asOf={new Date().toISOString()}
     tasks={tasks}
+    operationalTasks={operationalTaskRows.map((task) => ({
+      id: task.id, title: task.title, description: task.description, type: task.type, status: task.status, priority: task.priority,
+      dueAt: task.dueAt?.toISOString() ?? null, triggerReason: task.triggerReason, assignee: task.assignee?.user?.fullName ?? task.assignee?.fullName ?? null,
+      activeSession: task.workSessions[0] ? { type: task.workSessions[0].sessionType, startedAt: task.workSessions[0].startedAt.toISOString() } : null,
+      approvalRequired: task.approvalRequired, approvedAt: task.approvedAt?.toISOString() ?? null,
+      order: task.order ? { id: task.order.id, number: task.order.number, customer: task.order.customer.fullName, documents: task.order.workflowDocuments } : null,
+      issue: task.relatedIssue ? { id: task.relatedIssue.id, number: task.relatedIssue.issueNumber, status: task.relatedIssue.status } : null,
+    }))}
+    operationalOrders={operationalOrders.map((order) => ({ id: order.id, number: order.number, status: order.status, isSuspended: order.isSuspended, customer: order.customer.fullName, branch: order.branch.name }))}
     incomingTransfers={incomingTransfers}
     branches={branches.map((branch) => ({
       id: branch.id,

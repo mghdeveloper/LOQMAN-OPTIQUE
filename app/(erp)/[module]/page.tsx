@@ -26,6 +26,8 @@ import { calculateLatestCashBalances, reconcileControlBalance } from "@/lib/acco
 import { AccountingWorkspace } from "@/components/accounting-workspace";
 import { HrWorkspace } from "@/components/hr-workspace";
 import { ManagementReportsWorkspace } from "@/components/management-reports-workspace";
+import { ManagementAnalyticsDashboard } from "@/components/management-analytics-dashboard";
+import { hasPassedLaboratoryQualityCheck, type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
 import { UserAccessManager } from "@/components/user-access-manager";
 import { ProductCreator } from "@/components/product-creator";
 import { ProductMasterManager } from "@/components/product-master-manager";
@@ -36,6 +38,7 @@ import { WarehouseLocationWorkspace } from "@/components/warehouse-location-work
 import { LocalizedText } from "@/components/language-provider";
 import { InsuranceRequestsWorkspace } from "@/components/insurance-requests-workspace";
 import { NotificationCenter } from "@/components/notification-center";
+import { OpticalSlaPolicyManager } from "@/components/optical-sla-policy-manager";
 import { SystemSettingsWorkspace } from "@/components/system-settings-workspace";
 import { INSURANCE_TAX_SOURCE_TYPE } from "@/lib/insurance-tax";
 import { getFinanceDateRange } from "@/lib/finance-date-range";
@@ -120,19 +123,18 @@ export default async function ModulePage({ params, searchParams }: {
   let settingsContent: React.ReactNode = null;
   let insuranceRequestsContent: React.ReactNode = null;
   let notificationContent: React.ReactNode = null;
+  let slaPoliciesContent: React.ReactNode = null;
   let emptyMessage = `No ${config.title.toLocaleLowerCase()} records have been created yet.`;
 
   if (module === "notifications") {
-    const notifications = await prisma.userNotification.findMany({
-      where: {
-        organizationId: user.organizationId,
-        userId: user.id,
-        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    });
-    notificationContent = <NotificationCenter notifications={notifications.map((notification) => ({
+    const [notifications, notificationPreferences] = await Promise.all([
+      prisma.userNotification.findMany({
+        where: { organizationId: user.organizationId, userId: user.id, dismissedAt: null, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
+        orderBy: { createdAt: "desc" }, take: 200,
+      }),
+      prisma.notificationPreference.findMany({ where: { organizationId: user.organizationId, userId: user.id, channel: { in: ["IN_APP", "BROWSER"] } }, select: { eventType: true, channel: true, enabled: true } }),
+    ]);
+    notificationContent = <NotificationCenter browserNotificationsEnabled={notificationPreferences.find((preference) => preference.eventType === "*" && preference.channel === "BROWSER")?.enabled ?? false} preferences={Object.fromEntries(notificationPreferences.filter((preference) => preference.channel === "IN_APP").map((preference) => [preference.eventType, preference.enabled]))} notifications={notifications.map((notification) => ({
       id: notification.id,
       type: notification.type,
       title: notification.title,
@@ -1421,8 +1423,12 @@ export default async function ModulePage({ params, searchParams }: {
           prisma.opticalOrderWorkflowStage.findMany({
             where: { organizationId: user.organizationId, orderId: { in: orders.map(({ id }) => id) } },
             orderBy: [{ orderId: "asc" }, { sequence: "asc" }],
-            include: {
-              assignedEmployee: { include: { user: { select: { fullName: true } } } },
+            select: {
+              id: true, orderId: true, dependencySnapshot: true, dependencyEvaluation: true,
+              code: true, label: true, status: true, required: true, assignedEmployeeId: true,
+              assignedDepartment: true, assignedRoleId: true, assignedDepartmentId: true, dueAt: true,
+              instructionsSnapshot: true, checklistSnapshot: true, checklistResults: true, executionCycle: true,
+              assignedEmployee: { select: { employeeNumber: true, user: { select: { fullName: true } } } },
               assignedRole: { select: { id: true, name: true } },
               events: { orderBy: { createdAt: "desc" }, take: 25 },
             },
@@ -1433,6 +1439,8 @@ export default async function ModulePage({ params, searchParams }: {
             include: {
               reporter: { select: { fullName: true } },
               assignedEmployee: { include: { user: { select: { fullName: true } } } },
+              evidence: { include: { document: { select: { id: true, originalName: true } }, uploadedBy: { select: { fullName: true } } }, orderBy: { createdAt: "desc" } },
+              correctiveActions: { include: { assignee: { include: { user: { select: { fullName: true } } } } }, orderBy: { createdAt: "asc" } },
             },
           }),
         ])
@@ -1687,6 +1695,17 @@ export default async function ModulePage({ params, searchParams }: {
             code: stage.code,
             label: stage.label,
             status: stage.status,
+            effectiveState: stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation) && typeof (stage.dependencyEvaluation as Prisma.JsonObject).state === "string"
+              ? String((stage.dependencyEvaluation as Prisma.JsonObject).state)
+              : stage.status === "BLOCKED" ? "LOCKED" : stage.status === "REJECTED" ? "FAILED" : stage.status === "SKIPPED" ? "NOT_APPLICABLE" : stage.status,
+            readinessReasons: stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation) && Array.isArray((stage.dependencyEvaluation as Prisma.JsonObject).reasons)
+              ? ((stage.dependencyEvaluation as Prisma.JsonObject).reasons as Prisma.JsonArray).flatMap((entry) => entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.explanation === "string" ? [entry.explanation] : [])
+              : [],
+            dependencyRules: (() => {
+              const evaluation = stage.dependencyEvaluation && typeof stage.dependencyEvaluation === "object" && !Array.isArray(stage.dependencyEvaluation) ? stage.dependencyEvaluation as Prisma.JsonObject : null;
+              const rules = Array.isArray(evaluation?.dependencies) ? evaluation.dependencies : Array.isArray(stage.dependencySnapshot) ? stage.dependencySnapshot : [];
+              return rules.flatMap((entry) => entry && typeof entry === "object" && !Array.isArray(entry) ? [{ id: String(entry.id ?? ""), explanation: String(entry.explanation ?? ""), state: typeof entry.state === "string" ? entry.state : undefined, mandatory: entry.mandatory === true, overridePermissions: Array.isArray(entry.overridePermissions) ? entry.overridePermissions.filter((permission): permission is string => typeof permission === "string") : [] }] : []);
+            })(),
             required: stage.required,
             assignedEmployeeId: stage.assignedEmployeeId,
             assignedEmployeeName: stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.employeeNumber ?? null,
@@ -1752,8 +1771,16 @@ export default async function ModulePage({ params, searchParams }: {
             id: issue.id,
             issueNumber: issue.issueNumber,
             category: issue.category,
+            subcategory: issue.subcategory,
             severity: issue.severity,
             status: issue.status,
+            blockScope: issue.blockScope,
+            affectedResources: issue.affectedResources,
+            affectedTaskCodes: issue.affectedTaskCodes,
+            supplierReference: issue.supplierReference,
+            customerReference: issue.customerReference,
+            shipmentReference: issue.shipmentReference,
+            recurrenceOfId: issue.recurrenceOfId,
             description: issue.description,
             stageId: issue.stageId,
             linkedEventId: issue.linkedEventId,
@@ -1763,6 +1790,14 @@ export default async function ModulePage({ params, searchParams }: {
             rootCause: issue.rootCause,
             correctiveAction: issue.correctiveAction,
             resolutionNotes: issue.resolutionNotes,
+            rootCauseCategory: issue.rootCauseCategory,
+            investigationFindings: issue.investigationFindings,
+            correctionPerformed: issue.correctionPerformed,
+            preventiveAction: issue.preventiveAction,
+            verificationMethod: issue.verificationMethod,
+            verificationResult: issue.verificationResult,
+            evidence: issue.evidence.map((row) => ({ id: row.id, documentId: row.documentId, documentName: row.document.originalName, evidenceType: row.evidenceType, description: row.description, uploadedBy: row.uploadedBy.fullName, createdAt: row.createdAt.toISOString() })),
+            correctiveActions: issue.correctiveActions.map((row) => ({ id: row.id, type: row.type, title: row.title, description: row.description, status: row.status, assigneeName: row.assignee?.user?.fullName ?? row.assignee?.employeeNumber ?? null, dueAt: row.dueAt?.toISOString() ?? null, completionNotes: row.completionNotes })),
           })),
           items: order.items.map((item) => ({ id: item.id, description: item.description, quantity: item.quantity, unitPrice: item.unitPrice.toString() })),
           events: order.events.map((event) => ({ id: event.id, status: event.status, description: event.description, createdAt: event.createdAt.toISOString() })),
@@ -1835,6 +1870,7 @@ export default async function ModulePage({ params, searchParams }: {
         include: {
           customer: { select: { id: true, fullName: true } },
           branch: { select: { name: true } },
+          opticalOrder: { select: { id: true, number: true } },
           items: { include: { product: { select: { sku: true, name: true } }, variant: { select: { sku: true } } } },
         },
         orderBy: { createdAt: "desc" }, take: 500,
@@ -1845,6 +1881,7 @@ export default async function ModulePage({ params, searchParams }: {
           customer: { select: { fullName: true } },
           branch: { select: { name: true } },
           sale: { select: { number: true } },
+          opticalOrder: { select: { id: true, number: true } },
           creditNote: { select: { number: true } },
           items: { include: { saleItem: { include: { product: { select: { sku: true, name: true } }, variant: { select: { sku: true } } } } } },
         },
@@ -1869,6 +1906,8 @@ export default async function ModulePage({ params, searchParams }: {
         number: sale.number,
         customer: sale.customer?.fullName ?? "Unknown customer",
         customerId: sale.customerId ?? "",
+        opticalOrderId: sale.opticalOrder?.id ?? null,
+        opticalOrderNumber: sale.opticalOrder?.number ?? null,
         branch: sale.branch.name,
         createdAt: sale.createdAt.toISOString(),
         items: sale.items.map((item) => ({
@@ -1892,6 +1931,7 @@ export default async function ModulePage({ params, searchParams }: {
         customer: record.customer.fullName,
         branch: record.branch.name,
         saleNumber: record.sale.number,
+        opticalOrderNumber: record.opticalOrder?.number ?? null,
         creditNoteNumber: record.creditNote?.number ?? null,
         resolution: record.resolution,
         items: record.items.map((item) => ({
@@ -2543,10 +2583,17 @@ export default async function ModulePage({ params, searchParams }: {
         canManage={canManageByModule[module]}
       />;
     } else if (module === "workflow-center") {
-      const [rules, requests] = await Promise.all([
+      const [rules, requests, slaPolicies] = await Promise.all([
         prisma.workflowRule.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}) }, orderBy: [{ entityType: "asc" }, { thresholdAmount: "asc" }], take: 300 }),
         prisma.workflowRequest.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { OR: [{ branchId: { in: user.branchIds } }, { branchId: null }] } : {}) }, orderBy: { requestedAt: "desc" }, take: 500 }),
+        prisma.opticalSlaPolicy.findMany({ where: { organizationId: user.organizationId, isActive: true, ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}) }, orderBy: [{ taskType: "asc" }, { branchId: "asc" }] }),
       ]);
+      slaPoliciesContent = <OpticalSlaPolicyManager policies={slaPolicies.map((policy) => ({
+        id: policy.id, branchId: policy.branchId, taskType: policy.taskType, targetMinutes: policy.targetMinutes,
+        pauseSessionTypes: Array.isArray(policy.pauseSessionTypes) ? policy.pauseSessionTypes.filter((value): value is string => typeof value === "string") : [],
+        escalationMinutes: Array.isArray(policy.escalationMinutes) ? policy.escalationMinutes.filter((value): value is number => typeof value === "number") : [],
+        escalationRoleNames: Array.isArray(policy.escalationRoleCodes) ? policy.escalationRoleCodes.filter((value): value is string => typeof value === "string") : [],
+      }))} branches={branches.map((branch) => ({ id: branch.id, name: branch.name }))}/>;
       const userIds = [...new Set(requests.map((request) => request.requestedById))];
       const requestUsers = userIds.length ? await prisma.user.findMany({ where: { id: { in: userIds }, organizationId: user.organizationId }, select: { id: true, fullName: true } }) : [];
       const requestUserNames = new Map(requestUsers.map((entry) => [entry.id, entry.fullName]));
@@ -2622,25 +2669,64 @@ export default async function ModulePage({ params, searchParams }: {
     }))}/>;
   } else if (module === "reports") {
     const branchFilter = user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
-    const [sales, balances, invoices, financeEntries, customers, labJobs, legacyExpenses, reportBranches] = await Promise.all([
+    const [sales, balances, invoices, financeEntries, customers, labJobs, legacyExpenses, reportBranches, reportedIssues, opticalCosts, workSessions, labTimers, analyticsOrders, analyticsStages, analyticsTasks, lensRequirements, frameRequirements] = await Promise.all([
       prisma.sale.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" } }, include: { branch: { select: { name: true } }, customer: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 2000 }),
       prisma.inventoryBalance.findMany({ where: { branch: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) } }, include: { branch: { select: { name: true } }, product: { select: { name: true, sku: true, purchaseCost: true } }, variant: { select: { sku: true, purchaseCost: true } }, warehouse: { select: { name: true } } }, orderBy: { onHand: "asc" }, take: 2000 }),
       prisma.supplierInvoice.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { supplier: { select: { name: true } }, branch: { select: { name: true } }, purchaseOrder: { select: { number: true } } }, orderBy: { issuedAt: "desc" }, take: 2000 }),
       prisma.financeEntry.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } } }, orderBy: { incurredAt: "desc" }, take: 2000 }),
       prisma.customer.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { registeredBranchId: { in: user.branchIds } } : {}) }, include: { registeredBranch: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 2000 }),
-      prisma.labJob.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, customer: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 2000 }),
+      prisma.labJob.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, customer: { select: { fullName: true } }, order: { select: { number: true } }, events: { select: { status: true, createdAt: true }, orderBy: { createdAt: "asc" } } }, orderBy: { createdAt: "desc" }, take: 2000 }),
       prisma.expense.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" } }, orderBy: { incurredAt: "desc" }, take: 2000 }),
       prisma.branch.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true } }),
+      prisma.opticalOrderIssue.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { order: { select: { number: true } }, correctiveActions: { select: { id: true, status: true } }, history: { where: { action: { in: ["ISSUE_VERIFIED", "VERIFICATION_FAILED"] } }, orderBy: { createdAt: "desc" }, select: { action: true, createdAt: true } } }, orderBy: { createdAt: "desc" }, take: 2000 }),
+      prisma.opticalOrderCostRecord.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, order: { select: { number: true } }, task: { select: { title: true } }, supplier: { select: { name: true } } }, orderBy: { occurredAt: "desc" }, take: 2000 }),
+      prisma.opticalTaskWorkSession.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, include: { branch: { select: { name: true } }, employee: { select: { fullName: true, employeeNumber: true } }, task: { select: { title: true } }, order: { select: { number: true } } }, orderBy: { startedAt: "desc" }, take: 5000 }),
+      prisma.labTimerEntry.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: "STOPPED" }, include: { branch: { select: { name: true } }, employee: { select: { fullName: true, employeeNumber: true } }, labJob: { select: { number: true, order: { select: { number: true } } } } }, orderBy: { startedAt: "desc" }, take: 5000 }),
+      prisma.opticalOrder.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, select: { id: true, number: true, branchId: true, assignedEmployeeId: true, assignedEmployee: { select: { fullName: true, employeeNumber: true } }, status: true, createdAt: true, expectedAt: true, deliveredAt: true, total: true, paidAmount: true, items: { select: { description: true, pendingCategory: true, product: { select: { productType: true, category: { select: { name: true } } } } } }, insuranceRequests: { select: { status: true } } }, orderBy: { createdAt: "desc" }, take: 5000 }),
+      prisma.opticalOrderWorkflowStage.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, select: { id: true, orderId: true, branchId: true, label: true, code: true, status: true, createdAt: true, startedAt: true, completedAt: true, dueAt: true, assignedEmployeeId: true, assignedEmployee: { select: { fullName: true, employeeNumber: true } }, order: { select: { number: true } } }, orderBy: { createdAt: "desc" }, take: 15000 }),
+      prisma.opticalTask.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, select: { id: true, title: true, branchId: true, assigneeId: true, createdAt: true, dueAt: true, completedAt: true, status: true, type: true, approvalRequired: true, approvedAt: true, assignee: { select: { fullName: true, employeeNumber: true } }, order: { select: { number: true } } }, orderBy: { createdAt: "desc" }, take: 15000 }),
+      prisma.lensProcurementRequirement.findMany({ where: { organizationId: user.organizationId, opticalOrder: branchFilter }, select: { id: true, supplierId: true, supplier: { select: { name: true } }, opticalOrder: { select: { number: true, branchId: true, branch: { select: { name: true } } } }, createdAt: true, expectedAt: true, receivedAt: true, status: true, expectedCost: true, quotedCost: true }, orderBy: { createdAt: "desc" }, take: 10000 }),
+      prisma.opticalFrameProcurementRequest.findMany({ where: { organizationId: user.organizationId, ...branchFilter }, select: { id: true, supplierId: true, supplier: { select: { name: true } }, opticalOrder: { select: { number: true } }, branchId: true, branch: { select: { name: true } }, createdAt: true, receivedAt: true, status: true, supplierUnitCost: true, quantity: true, purchaseOrderItem: { select: { quantityOrdered: true, quantityReceived: true, quantityRejected: true } } }, orderBy: { createdAt: "desc" }, take: 10000 }),
     ]);
     const reportBranchNames = new Map(reportBranches.map((branch) => [branch.id, branch.name]));
-    reportsContent = <ManagementReportsWorkspace reports={[
+    const sessionHoursByTask = new Map<string, { active: number; waiting: number; rework: number }>();
+    for (const session of workSessions) {
+      if (!session.endedAt) continue;
+      const value = sessionHoursByTask.get(session.taskId) ?? { active: 0, waiting: 0, rework: 0 };
+      const amount = (session.durationSeconds ?? 0) / 3600;
+      if (session.sessionType === "ACTIVE_WORK" || session.sessionType === "LAB_ACTIVE_WORK") value.active += amount;
+      else if (session.sessionType === "REWORK") value.rework += amount;
+      else value.waiting += amount;
+      sessionHoursByTask.set(session.taskId, value);
+    }
+    const actualOrderCosts = new Map<string, number>();
+    for (const cost of opticalCosts) if (cost.orderId && !cost.isEstimate && cost.direction === "COST") actualOrderCosts.set(cost.orderId, (actualOrderCosts.get(cost.orderId) ?? 0) + Number(cost.baseAmount));
+    const analyticsSnapshot = {
+      generatedAt: new Date().toISOString(),
+      branches: reportBranches,
+      orders: analyticsOrders.map((order) => ({ id: order.id, number: order.number, branchId: order.branchId, branch: reportBranchNames.get(order.branchId) ?? "Branch", employee: order.assignedEmployee?.fullName ?? order.assignedEmployee?.employeeNumber ?? "Unassigned", createdAt: order.createdAt.toISOString(), expectedAt: order.expectedAt?.toISOString() ?? null, deliveredAt: order.deliveredAt?.toISOString() ?? null, status: order.status, orderType: [...new Set(order.items.map((item) => item.product?.category?.name ?? item.pendingCategory ?? item.product?.productType ?? item.description).filter(Boolean))].join(" + ") || "Unclassified order", total: Number(order.total), paid: Number(order.paidAmount), cost: actualOrderCosts.get(order.id) ?? null, awaitingInsurance: order.insuranceRequests.some((request) => !["COMPLETED", "CANCELLED"].includes(request.status)) })),
+      tasks: analyticsTasks.map((task) => { const time = sessionHoursByTask.get(task.id) ?? { active: 0, waiting: 0, rework: 0 }; return { id: task.id, title: task.title, branchId: task.branchId, branch: reportBranchNames.get(task.branchId) ?? "Branch", employeeId: task.assigneeId, employee: task.assignee?.fullName ?? task.assignee?.employeeNumber ?? "Unassigned", orderNumber: task.order?.number ?? "—", createdAt: task.createdAt.toISOString(), dueAt: task.dueAt?.toISOString() ?? null, completedAt: task.completedAt?.toISOString() ?? null, status: task.status, type: task.type, approvalRequired: task.approvalRequired, approvedAt: task.approvedAt?.toISOString() ?? null, activeHours: time.active, waitingHours: time.waiting, reworkHours: time.rework }; }),
+      stages: analyticsStages.map((stage) => ({ id: stage.id, orderId: stage.orderId, orderNumber: stage.order.number, branchId: stage.branchId, branch: reportBranchNames.get(stage.branchId) ?? "Branch", employeeId: stage.assignedEmployeeId, employee: stage.assignedEmployee?.fullName ?? stage.assignedEmployee?.employeeNumber ?? "Unassigned", label: stage.label, code: stage.code, status: stage.status, createdAt: stage.createdAt.toISOString(), startedAt: stage.startedAt?.toISOString() ?? null, completedAt: stage.completedAt?.toISOString() ?? null, dueAt: stage.dueAt?.toISOString() ?? null })),
+      issues: reportedIssues.map((issue) => ({ id: issue.id, number: issue.issueNumber, branchId: issue.branchId, branch: reportBranchNames.get(issue.branchId) ?? "Branch", orderNumber: issue.order.number, supplier: issue.supplierReference ?? "", createdAt: issue.createdAt.toISOString(), resolvedAt: issue.resolvedAt?.toISOString() ?? null, status: issue.status, severity: issue.severity, category: issue.category, rootCause: issue.rootCauseCategory ?? "Unclassified", recurrence: Boolean(issue.recurrenceOfId), verificationFailures: issue.history.filter((event) => event.action === "VERIFICATION_FAILED").length, financialImpact: Number(issue.financialImpact ?? 0) })),
+      qualityChecks: labJobs.filter((job) => job.qualityCheckedAt).map((job) => { const passed = hasPassedLaboratoryQualityCheck(job.qualityCheck as LaboratoryQualityCheck | null); const hadRemake = job.events.some((event) => event.status === "REMAKE" && (!job.qualityCheckedAt || event.createdAt <= job.qualityCheckedAt)); return { id: job.id, orderNumber: job.order?.number ?? "", branchId: job.branchId ?? "", date: (job.qualityCheckedAt ?? job.createdAt).toISOString(), passed, firstPass: passed && !hadRemake }; }),
+      procurement: [
+        ...lensRequirements.map((item) => ({ id: item.id, supplierId: item.supplierId, supplier: item.supplier.name, branchId: item.opticalOrder.branchId, branch: item.opticalOrder.branch.name, orderNumber: item.opticalOrder.number, createdAt: item.createdAt.toISOString(), expectedAt: item.expectedAt?.toISOString() ?? null, receivedAt: item.receivedAt?.toISOString() ?? null, status: item.status, cost: Number(item.quotedCost ?? item.expectedCost), partial: false, rejected: false })),
+        ...frameRequirements.map((item) => ({ id: item.id, supplierId: item.supplierId, supplier: item.supplier.name, branchId: item.branchId, branch: item.branch.name, orderNumber: item.opticalOrder.number, createdAt: item.createdAt.toISOString(), expectedAt: null, receivedAt: item.receivedAt?.toISOString() ?? null, status: item.status, cost: Number(item.supplierUnitCost) * item.quantity, partial: Boolean(item.purchaseOrderItem && item.purchaseOrderItem.quantityReceived < item.purchaseOrderItem.quantityOrdered), rejected: Boolean(item.purchaseOrderItem?.quantityRejected) })),
+      ],
+      costs: opticalCosts.map((record) => ({ id: record.id, orderId: record.orderId, orderNumber: record.order?.number ?? "", branchId: record.branchId, branch: record.branch.name, category: record.category, direction: record.direction, date: record.occurredAt.toISOString(), amount: Number(record.baseAmount), estimate: record.isEstimate })),
+    };
+    const reportBaseCurrency = await prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } });
+    reportsContent = <><ManagementAnalyticsDashboard snapshot={analyticsSnapshot}/><ManagementReportsWorkspace reports={[
       { id: "sales", title: "Sales", description: "Invoices by branch; drill into individual sale records. Includes the 2,000 most recent matching invoices.", records: sales.map((record) => ({ id: record.id, group: record.branch.name, title: record.number, detail: record.customer?.fullName ?? "Walk-in customer", amount: Number(record.total), status: record.status, date: record.createdAt.toISOString() })) },
       { id: "inventory", title: "Inventory", description: "Current stock valuation using purchase cost. The item detail shows the 2,000 lowest-on-hand balances.", records: balances.map((record) => ({ id: record.id, group: record.branch.name, title: `${record.variant?.sku ?? record.product.sku} · ${record.product.name}`, detail: `${record.warehouse.name} · ${record.onHand} on hand · ${record.reserved} reserved`, amount: record.onHand * Number(record.variant?.purchaseCost ?? record.product.purchaseCost), status: record.onHand <= record.reorderAt ? "LOW STOCK" : "IN STOCK", date: "" })) },
       { id: "purchasing", title: "Purchasing", description: "Supplier invoice commitments grouped by supplier; recent 2,000 invoices.", records: invoices.map((record) => ({ id: record.id, group: record.supplier.name, title: record.supplierInvoiceNumber, detail: `${record.purchaseOrder.number} · ${record.branch.name} · Paid ${record.paidAmount.toString()} MAD`, amount: Number(record.total), status: record.status, date: record.issuedAt.toISOString() })) },
       { id: "finance", title: "Finance", description: "Recorded finance entries and legacy expense records. Review the source and status before reconciliation.", records: [...financeEntries.map((record) => ({ id: record.id, group: `${record.type === "INCOME" ? "Income" : "Expenses"} · ${record.branch.name}`, title: record.category, detail: record.description, amount: Number(record.amount), status: record.type, date: record.incurredAt.toISOString() })), ...legacyExpenses.map((record) => ({ id: record.id, group: `Legacy expenses · ${reportBranchNames.get(record.branchId) ?? "Branch"}`, title: record.category, detail: "Legacy expense record", amount: Number(record.amount), status: record.status, date: record.incurredAt.toISOString() }))] },
       { id: "customers", title: "Customers", description: "Customer registrations by branch. The record count is the primary measure.", records: customers.map((record) => ({ id: record.id, group: record.registeredBranch?.name ?? "Unassigned branch", title: record.fullName, detail: record.phone, amount: 1, status: "REGISTERED", date: record.createdAt.toISOString() })) },
+      { id: "optical-issues", title: "Optical issues & corrective actions", description: "Category and root cause distribution, severity, recurrence, reported defect cost, resolution time, failed verification and rework actions.", records: reportedIssues.map((record) => ({ id: record.id, group: `${record.rootCauseCategory ?? record.category}${record.recurrenceOfId ? " · RECURRING" : ""}`, title: `${record.issueNumber} · ${record.order.number}`, detail: `Category ${record.category} · Severity ${record.severity} · Supplier ${record.supplierReference ?? "—"} · ${record.correctiveActions.length} corrective actions · ${record.history.filter((entry) => entry.action === "VERIFICATION_FAILED").length} verification failures · ${record.resolvedAt ? `Resolution ${Math.max(0, (record.resolvedAt.getTime() - record.createdAt.getTime()) / 3600000).toFixed(1)} h` : "Unresolved"}`, amount: Number(record.financialImpact ?? 0), status: record.status, date: record.createdAt.toISOString() })) },
       { id: "laboratory", title: "Laboratory", description: "Lab jobs grouped by workflow status; costs and due dates are shown for each job.", records: labJobs.map((record) => ({ id: record.id, group: record.status, title: record.number, detail: `${record.customer.fullName} · ${record.branch?.name ?? "Unassigned branch"}${record.dueDate ? ` · Due ${dateLabel(record.dueDate)}` : ""}`, amount: Number(record.cost), status: record.status, date: record.createdAt.toISOString() })) },
-    ]}/>;
+      { id: "optical-costs", title: "Optical order financial movements", description: "Immutable purchase receipts, customer payments, refunds, and task-linked actual or estimated costs. The total excludes estimates; revenue is shown as a negative movement.", currencyCode: reportBaseCurrency?.baseCurrencyCode ?? "MAD", records: opticalCosts.map((record) => ({ id: record.id, group: `${record.branch.name} · ${record.category} · ${record.isEstimate ? "ESTIMATE" : "ACTUAL"}`, title: record.order?.number ?? record.task?.title ?? record.sourceType, detail: `${record.description} · ${record.originalAmount.toString()} ${record.currencyCode} × ${record.exchangeRate.toString()} = ${record.baseAmount.toString()} ${record.baseCurrencyCode}${record.supplier ? ` · ${record.supplier.name}` : ""}`, amount: Number(record.baseAmount) * (record.direction === "REVENUE" ? -1 : 1), status: record.isEstimate ? "ESTIMATE" : record.direction, date: record.occurredAt.toISOString(), isEstimate: record.isEstimate })) },
+      { id: "labor-time", title: "Operational labor time", description: "Completed employee sessions grouped by active work, internal and external waiting, and rework. Active duration comes from recorded sessions, never task age.", unit: "hours", records: [...workSessions.filter((record) => record.endedAt).map((record) => ({ id: record.id, group: `${record.branch.name} · ${record.sessionType}`, title: record.order?.number ?? record.task.title, detail: `${record.employee.fullName ?? record.employee.employeeNumber} · ${Math.floor((record.durationSeconds ?? 0) / 60)} min · ${record.note ?? ""}`, amount: (record.durationSeconds ?? 0) / 3600, status: "HOURS", date: record.startedAt.toISOString() })), ...labTimers.map((record) => ({ id: record.id, group: `${record.branch.name} · LAB_ACTIVE_WORK`, title: record.labJob.order?.number ?? record.labJob.number, detail: `${record.employee.fullName ?? record.employee.employeeNumber} · ${Math.floor(record.elapsedSeconds / 60)} min · ${record.notes ?? ""}`, amount: record.elapsedSeconds / 3600, status: "HOURS", date: record.startedAt.toISOString() }))] },
+    ]}/></>;
   } else if (module === "account-requests") {
     const [requests, roles, branches] = await Promise.all([
       prisma.accountRequest.findMany({
@@ -2865,6 +2951,7 @@ export default async function ModulePage({ params, searchParams }: {
         {posContent}
         {branchDirectory}
         {operationsContent}
+        {slaPoliciesContent}
         {productPricingManager}
         {productCatalog}
         {supplierDirectory}

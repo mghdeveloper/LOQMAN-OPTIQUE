@@ -12,6 +12,7 @@ import { getPrisma } from "@/lib/prisma";
 import { decrementInventoryWithBatches, loadSaleableBatchStock } from "@/lib/inventory-batches";
 import { BRANCH_SETUP_STEPS, ORGANIZATION_SETUP_STEPS } from "@/lib/onboarding";
 import { isBranchOperational } from "@/lib/onboarding-readiness";
+import { recalculateOpticalWorkflowReadiness } from "@/lib/optical-workflow-engine";
 
 type ActionState = { error?: string; success?: string };
 type LoginState = { error?: string };
@@ -1261,8 +1262,8 @@ export async function reviewPurchaseOrderAction(orderId: string, decision: "appr
       id: true,
       branchId: true,
       number: true,
-      lensProcurementRequirements: { select: { id: true, quoteSubmittedById: true } },
-      opticalFrameProcurements: { select: { id: true, createdById: true } },
+      lensProcurementRequirements: { select: { id: true, opticalOrderId: true, quoteSubmittedById: true } },
+      opticalFrameProcurements: { select: { id: true, opticalOrderId: true, createdById: true } },
     },
   });
   if (!order) return { error: "This purchase order is no longer awaiting approval or is outside your branch access." };
@@ -1300,6 +1301,12 @@ export async function reviewPurchaseOrderAction(orderId: string, decision: "appr
       await tx.auditLog.create({
         data: { organizationId: user.organizationId, actorId: user.id, action: `purchase_order.${parsed.data.decision}d`, entity: "PurchaseOrder", entityId: order.id, branchId: order.branchId },
       });
+      for (const opticalOrderId of new Set([
+        ...order.lensProcurementRequirements.map(({ opticalOrderId }) => opticalOrderId),
+        ...order.opticalFrameProcurements.map(({ opticalOrderId }) => opticalOrderId),
+      ])) {
+        await recalculateOpticalWorkflowReadiness(tx, opticalOrderId, ["PURCHASE_ORDER:LENS_PROCUREMENT_REQUIREMENTS", "PURCHASE_ORDER:FRAME_PROCUREMENT"]);
+      }
       return true;
     }, { isolationLevel: "Serializable" });
   } catch (error) {
@@ -1349,6 +1356,7 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
         },
       });
       if (!order) throw new Error("Purchase order is not approved or is outside your branch access.");
+      const baseCurrency = await tx.organization.findUniqueOrThrow({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } });
       if (order.lensProcurementRequirements.length) throw new Error("Custom lenses must be received through the specification-verification workflow.");
       if (user.workspaceOnly) {
         const employee = await tx.employee.findFirst({
@@ -1460,6 +1468,22 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
             quantityDamaged: { increment: damagedQuantity },
           },
         });
+        const linkedFrameProcurement = order.opticalFrameProcurements.find((request) => request.purchaseOrderItemId === item.id && request.status === "ORDERED");
+        if (linkedFrameProcurement && quantity > 0) {
+          const receivedAfter = item.quantityReceived + quantity;
+          const supplierUnitCost = item.supplierUnitCost.greaterThan(0) ? item.supplierUnitCost : item.unitCost.div(order.exchangeRate);
+          const originalAmount = supplierUnitCost.mul(quantity).toDecimalPlaces(2);
+          const baseAmount = item.unitCost.mul(quantity).toDecimalPlaces(2);
+          await tx.opticalOrderCostRecord.create({ data: {
+            organizationId: user.organizationId, branchId: order.branchId, orderId: linkedFrameProcurement.opticalOrderId,
+            supplierId: order.supplierId, createdById: user.id, category: "FRAME", direction: "COST",
+            sourceType: "PURCHASE_RECEIPT", sourceId: `${item.id}:${receivedAfter}`, originalAmount,
+            currencyCode: order.currencyCode, exchangeRate: order.exchangeRate, baseAmount,
+            baseCurrencyCode: baseCurrency.baseCurrencyCode, occurredAt: new Date(),
+            description: `Received ${quantity} frame(s) against ${order.number}; cumulative quantity ${receivedAfter}.`,
+            metadata: { purchaseOrderId: order.id, purchaseOrderItemId: item.id, procurementId: linkedFrameProcurement.id, receivedQuantity: quantity },
+          } });
+        }
         for (const procurement of order.opticalFrameProcurements.filter((request) =>
           request.purchaseOrderItemId === item.id && request.status === "ORDERED"
         )) {
@@ -1517,6 +1541,9 @@ export async function receivePurchaseOrderAction(input: { orderId: string; items
       await tx.auditLog.create({
         data: { organizationId: user.organizationId, actorId: user.id, action: "purchase_order.received", entity: "PurchaseOrder", entityId: order.id, branchId: order.branchId, metadata: { payable: payable.toFixed(2), status } },
       });
+      for (const opticalOrderId of new Set(order.opticalFrameProcurements.map(({ opticalOrderId }) => opticalOrderId))) {
+        await recalculateOpticalWorkflowReadiness(tx, opticalOrderId, ["PURCHASE_ORDER:FRAME_PROCUREMENT", "INVENTORY:FRAME_RESERVATION"]);
+      }
       return { number: order.number, status };
     }, { isolationLevel: "Serializable" });
     revalidatePath("/purchasing");

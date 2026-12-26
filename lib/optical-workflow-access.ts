@@ -79,6 +79,9 @@ export function findAccessibleOpticalWorkflowStage(
       assignedDepartmentId: true,
       assignedRoleId: true,
       dependsOnCodes: true,
+      dependencySnapshot: true,
+      executionCycle: true,
+      notApplicableReason: true,
       dueAt: true,
       checklistSnapshot: true,
       order: {
@@ -86,6 +89,8 @@ export function findAccessibleOpticalWorkflowStage(
           number: true,
           status: true,
           customerId: true,
+          prescriptionId: true,
+          lensOrderDetails: true,
           total: true,
           paidAmount: true,
           isHubOrder: true,

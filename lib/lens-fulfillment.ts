@@ -133,6 +133,39 @@ export function areLensProcurementRequirementsFulfilled(
   });
 }
 
+export type LensSupplierPurchaseOrderEvidence = {
+  status: string;
+  productId: string;
+  supplierId: string;
+  quantity: number;
+  supplierActive: boolean;
+  expectedAt: Date | null;
+  purchaseOrder: null | {
+    organizationId: string;
+    branchId: string;
+    supplierId: string;
+    status: string;
+    expectedAt: Date | null;
+    items: { productId: string; quantityOrdered: number; unitCost: unknown }[];
+  };
+};
+
+export function isLensSupplierPurchaseOrderValid(requirement: LensSupplierPurchaseOrderEvidence, organizationId: string, branchId: string) {
+  const po = requirement.purchaseOrder;
+  const item = po?.items.find((row) => row.productId === requirement.productId);
+  return Boolean(po && item && requirement.supplierActive
+    && requirement.quantity > 0
+    && ["ORDERED", "RECEIVED"].includes(requirement.status)
+    && po.organizationId === organizationId
+    && po.branchId === branchId
+    && po.supplierId === requirement.supplierId
+    && ["APPROVED", "PARTIALLY_RECEIVED", "RECEIVED"].includes(po.status)
+    && item.quantityOrdered >= requirement.quantity
+    && Number(item.unitCost) > 0
+    && requirement.expectedAt instanceof Date
+    && po.expectedAt instanceof Date);
+}
+
 function eyeSpecs(variant: LensVariantCandidate, eye: "RIGHT" | "LEFT") {
   if (variant.lensEyeSide === "PAIR") {
     return eye === "RIGHT"

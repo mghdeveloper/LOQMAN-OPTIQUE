@@ -33,7 +33,7 @@ export async function GET() {
     });
 
     const notifications = await prisma.userNotification.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, dismissedAt: null },
       orderBy: { createdAt: "desc" },
       take: 10,
     });

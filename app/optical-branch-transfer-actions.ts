@@ -7,6 +7,7 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 import { canTransitionOpticalBranchTransfer } from "@/lib/optical-workflow";
+import { createPreferredInAppNotifications } from "@/lib/notification-policy";
 
 function hasBranchAccess(user: Awaited<ReturnType<typeof requirePermission>>, branchId: string) {
   return user.scopeAllBranches || user.branchIds.includes(branchId);
@@ -111,17 +112,10 @@ export async function requestOpticalOrderBranchTransferAction(input: {
         note: parsed.data.note || (notRequired ? "Current branch retained the order; transfer was not required." : undefined),
       });
       if (!notRequired && destination.manager?.userId && destination.manager.user?.organizationId === user.organizationId) {
-        await tx.userNotification.create({
-          data: {
-            organizationId: user.organizationId,
-            branchId: destination.id,
-            userId: destination.manager.userId,
-            type: "optical_workflow.branch_transfer_requested",
-            title: "Optical order transfer requested",
-            message: `${order.number}: transfer requested from another branch.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:REQUESTED`,
-          },
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, branchId: destination.id, userIds: [destination.manager.userId],
+          type: "optical_workflow.branch_transfer_requested", title: "Optical order transfer requested",
+          message: `${order.number}: transfer requested from another branch.`, href: "/orders", sourceId: `${transfer.id}:REQUESTED`,
         });
       }
       await tx.auditLog.create({
@@ -206,17 +200,10 @@ export async function dispatchOpticalOrderBranchTransferAction(input: {
       });
       if (transfer.destinationBranch.manager?.userId
         && transfer.destinationBranch.manager.user?.organizationId === user.organizationId) {
-        await tx.userNotification.create({
-          data: {
-            organizationId: user.organizationId,
-            branchId: transfer.destinationBranchId,
-            userId: transfer.destinationBranch.manager.userId,
-            type: "optical_workflow.branch_transfer_dispatched",
-            title: "Optical order is in transit",
-            message: `${transfer.order.number}: receive and verify the branch transfer.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:DISPATCHED`,
-          },
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, branchId: transfer.destinationBranchId, userIds: [transfer.destinationBranch.manager.userId],
+          type: "optical_workflow.branch_transfer_dispatched", title: "Optical order is in transit",
+          message: `${transfer.order.number}: receive and verify the branch transfer.`, href: "/orders", sourceId: `${transfer.id}:DISPATCHED`,
         });
       }
       await tx.auditLog.create({
@@ -365,18 +352,10 @@ export async function receiveOpticalOrderBranchTransferAction(input: {
           : []),
       ].filter((id): id is string => Boolean(id) && id !== user.id))];
       if (recipients.length) {
-        await tx.userNotification.createMany({
-          data: recipients.map((userId) => ({
-            organizationId: user.organizationId,
-            userId,
-            branchId: transfer.destinationBranchId,
-            type: "optical_workflow.branch_transfer_received",
-            title: "Optical order received at branch",
-            message: `${transfer.order.number}: the order is ready for its next assigned workflow step.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:RECEIVED`,
-          })),
-          skipDuplicates: true,
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, userIds: recipients, branchId: transfer.destinationBranchId,
+          type: "optical_workflow.branch_transfer_received", title: "Optical order received at branch",
+          message: `${transfer.order.number}: the order is ready for its next assigned workflow step.`, href: "/orders", sourceId: `${transfer.id}:RECEIVED`,
         });
       }
       await tx.auditLog.create({
@@ -441,17 +420,10 @@ export async function rejectOpticalOrderBranchTransferAction(input: { transferId
       });
       if (transfer.sourceBranch.manager?.userId
         && transfer.sourceBranch.manager.user?.organizationId === user.organizationId) {
-        await tx.userNotification.create({
-          data: {
-            organizationId: user.organizationId,
-            branchId: transfer.sourceBranchId,
-            userId: transfer.sourceBranch.manager.userId,
-            type: "optical_workflow.branch_transfer_return_required",
-            title: "Optical order return required",
-            message: `${transfer.order.number}: return this rejected package to its source branch.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:RETURN_REQUIRED`,
-          },
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, branchId: transfer.sourceBranchId, userIds: [transfer.sourceBranch.manager.userId],
+          type: "optical_workflow.branch_transfer_return_required", title: "Optical order return required",
+          message: `${transfer.order.number}: return this rejected package to its source branch.`, href: "/orders", sourceId: `${transfer.id}:RETURN_REQUIRED`,
         });
       }
       await tx.auditLog.create({
@@ -529,17 +501,10 @@ export async function dispatchOpticalOrderBranchTransferReturnAction(input: {
       });
       if (transfer.sourceBranch.manager?.userId
         && transfer.sourceBranch.manager.user?.organizationId === user.organizationId) {
-        await tx.userNotification.create({
-          data: {
-            organizationId: user.organizationId,
-            branchId: transfer.sourceBranchId,
-            userId: transfer.sourceBranch.manager.userId,
-            type: "optical_workflow.branch_transfer_return_dispatched",
-            title: "Rejected optical order is returning",
-            message: `${transfer.order.number}: receive the returned package and verify its condition.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:RETURN_DISPATCHED`,
-          },
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, branchId: transfer.sourceBranchId, userIds: [transfer.sourceBranch.manager.userId],
+          type: "optical_workflow.branch_transfer_return_dispatched", title: "Rejected optical order is returning",
+          message: `${transfer.order.number}: receive the returned package and verify its condition.`, href: "/orders", sourceId: `${transfer.id}:RETURN_DISPATCHED`,
         });
       }
       await tx.auditLog.create({
@@ -622,17 +587,10 @@ export async function receiveOpticalOrderBranchTransferReturnAction(input: {
       });
       if (transfer.destinationBranch.manager?.userId
         && transfer.destinationBranch.manager.user?.organizationId === user.organizationId) {
-        await tx.userNotification.create({
-          data: {
-            organizationId: user.organizationId,
-            branchId: transfer.destinationBranchId,
-            userId: transfer.destinationBranch.manager.userId,
-            type: "optical_workflow.branch_transfer_return_received",
-            title: "Rejected optical order returned",
-            message: `${transfer.order.number}: the source branch confirmed return receipt.`,
-            href: "/orders",
-            sourceId: `${transfer.id}:REJECTED`,
-          },
+        await createPreferredInAppNotifications(tx, {
+          organizationId: user.organizationId, branchId: transfer.destinationBranchId, userIds: [transfer.destinationBranch.manager.userId],
+          type: "optical_workflow.branch_transfer_return_received", title: "Rejected optical order returned",
+          message: `${transfer.order.number}: the source branch confirmed return receipt.`, href: "/orders", sourceId: `${transfer.id}:REJECTED`,
         });
       }
       await tx.auditLog.create({

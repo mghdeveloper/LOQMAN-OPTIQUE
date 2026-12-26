@@ -165,83 +165,91 @@ enum UserOnboardingStatus {
 }
 
 model Organization {
-  id                          String                         @id @default(uuid()) @db.Uuid
-  name                        String
-  code                        String                         @unique
-  status                      Status                         @default(ACTIVE)
-  baseCurrencyCode            String                         @default("MAD")
-  inventoryValuationMethod    String                         @default("MOVING_WEIGHTED_AVERAGE")
-  setupMode                   Boolean                        @default(false)
-  insuranceTaxEnabled         Boolean                        @default(true)
-  insuranceTaxAmount          Decimal                        @default(50.00) @db.Decimal(14, 2)
-  insuranceTaxLabel           String                         @default("Insurance state tax")
-  createdAt                   DateTime                       @default(now())
-  updatedAt                   DateTime                       @updatedAt
-  entities                    LegalEntity[]
-  branches                    Branch[]
-  users                       User[]
-  auditLogs                   AuditLog[]
-  accountRequests             AccountRequest[]
-  customers                   Customer[]
-  products                    Product[]
-  suppliers                   Supplier[]
-  productCategories           ProductCategory[]
-  brands                      Brand[]
-  productMasterData           ProductMasterData[]
-  roles                       Role[]
-  transfers                   StockTransfer[]
-  purchaseOrders              PurchaseOrder[]
-  supplierInvoices            SupplierInvoice[]
-  supplierPayments            SupplierPayment[]
-  supplierLedger              SupplierLedgerEntry[]
-  inventoryCounts             InventoryCount[]
-  inventoryBatches            InventoryBatch[]
-  opticalOrders               OpticalOrder[]
-  opticalOrderWorkflowStages  OpticalOrderWorkflowStage[]
-  opticalOrderWorkflowEvents  OpticalOrderWorkflowEvent[]
-  opticalOrderIssues          OpticalOrderIssue[]
-  opticalWorkflowTemplates    OpticalWorkflowTemplate[]
-  opticalWorkflowDocuments    OpticalWorkflowDocument[]
-  opticalOrderBranchTransfers OpticalOrderBranchTransfer[]
-  opticalFrameProcurements    OpticalFrameProcurementRequest[]
-  lensReservations            LensReservation[]
-  opticalOrderReservations    OpticalOrderStockReservation[]
-  lensProcurementRequirements LensProcurementRequirement[]
-  custodyEvents               OpticalCustodyEvent[]
-  tasks                       OpticalTask[]
-  appointments                Appointment[]
-  labJobs                     LabJob[]
-  labWorkstations             LabWorkstation[]
-  labTimers                   LabTimerEntry[]
-  customerReturns             CustomerReturn[]
-  creditNotes                 CreditNote[]
-  insuranceRequests           InsuranceClaimRequest[]
-  customerTimelineEvents      CustomerTimelineEvent[]
-  financeEntries              FinanceEntry[]
-  financeDocuments            FinanceDocument[]
-  financeTransfers            FinanceTransfer[]
-  bankStatementLines          BankStatementLine[]
-  bankStatementImports        BankStatementImportBatch[]
-  recurringExpenses           RecurringExpense[]
-  financeAccountingRules      FinanceAccountingRule[]
-  cashSessions                CashSession[]
-  bankAccounts                BankAccount[]
-  bankTransactions            BankTransaction[]
-  userNotifications           UserNotification[]
-  customerCredits             CustomerCredit[]
-  accounts                    Account[]
-  fiscalPeriods               FiscalPeriod[]
-  journalEntries              JournalEntry[]
-  departments                 Department[]
-  attendances                 Attendance[]
-  employeeShifts              EmployeeShift[]
-  leaveRequests               LeaveRequest[]
-  performanceReviews          PerformanceReview[]
-  setup                       OrganizationSetup?
-  setupSteps                  SetupStep[]
-  lensPricingRules            LensPricingRule[]
-  payrollRuns                 PayrollRun[]
-  commissionAdjustments       CommissionAdjustment[]
+  id                            String                           @id @default(uuid()) @db.Uuid
+  name                          String
+  code                          String                           @unique
+  status                        Status                           @default(ACTIVE)
+  baseCurrencyCode              String                           @default("MAD")
+  inventoryValuationMethod      String                           @default("MOVING_WEIGHTED_AVERAGE")
+  setupMode                     Boolean                          @default(false)
+  insuranceTaxEnabled           Boolean                          @default(true)
+  insuranceTaxAmount            Decimal                          @default(50.00) @db.Decimal(14, 2)
+  insuranceTaxLabel             String                           @default("Insurance state tax")
+  createdAt                     DateTime                         @default(now())
+  updatedAt                     DateTime                         @updatedAt
+  entities                      LegalEntity[]
+  branches                      Branch[]
+  users                         User[]
+  auditLogs                     AuditLog[]
+  accountRequests               AccountRequest[]
+  customers                     Customer[]
+  products                      Product[]
+  suppliers                     Supplier[]
+  productCategories             ProductCategory[]
+  brands                        Brand[]
+  productMasterData             ProductMasterData[]
+  roles                         Role[]
+  transfers                     StockTransfer[]
+  purchaseOrders                PurchaseOrder[]
+  supplierInvoices              SupplierInvoice[]
+  supplierPayments              SupplierPayment[]
+  supplierLedger                SupplierLedgerEntry[]
+  inventoryCounts               InventoryCount[]
+  inventoryBatches              InventoryBatch[]
+  opticalOrders                 OpticalOrder[]
+  opticalOrderWorkflowStages    OpticalOrderWorkflowStage[]
+  opticalOrderWorkflowEvents    OpticalOrderWorkflowEvent[]
+  opticalOrderIssues            OpticalOrderIssue[]
+  opticalIssueEvents            OpticalOrderIssueEvent[]
+  opticalIssueCorrectiveActions OpticalIssueCorrectiveAction[]
+  opticalIssueEvidence          OpticalOrderIssueEvidence[]
+  opticalWorkflowTemplates      OpticalWorkflowTemplate[]
+  opticalWorkflowDocuments      OpticalWorkflowDocument[]
+  opticalOrderBranchTransfers   OpticalOrderBranchTransfer[]
+  opticalFrameProcurements      OpticalFrameProcurementRequest[]
+  lensReservations              LensReservation[]
+  opticalOrderReservations      OpticalOrderStockReservation[]
+  lensProcurementRequirements   LensProcurementRequirement[]
+  custodyEvents                 OpticalCustodyEvent[]
+  tasks                         OpticalTask[]
+  opticalTaskEvents             OpticalTaskEvent[]
+  appointments                  Appointment[]
+  labJobs                       LabJob[]
+  labWorkstations               LabWorkstation[]
+  labTimers                     LabTimerEntry[]
+  taskWorkSessions              OpticalTaskWorkSession[]
+  opticalOrderCostRecords       OpticalOrderCostRecord[]
+  notificationPreferences       NotificationPreference[]
+  opticalSlaPolicies            OpticalSlaPolicy[]
+  customerReturns               CustomerReturn[]
+  creditNotes                   CreditNote[]
+  insuranceRequests             InsuranceClaimRequest[]
+  customerTimelineEvents        CustomerTimelineEvent[]
+  financeEntries                FinanceEntry[]
+  financeDocuments              FinanceDocument[]
+  financeTransfers              FinanceTransfer[]
+  bankStatementLines            BankStatementLine[]
+  bankStatementImports          BankStatementImportBatch[]
+  recurringExpenses             RecurringExpense[]
+  financeAccountingRules        FinanceAccountingRule[]
+  cashSessions                  CashSession[]
+  bankAccounts                  BankAccount[]
+  bankTransactions              BankTransaction[]
+  userNotifications             UserNotification[]
+  customerCredits               CustomerCredit[]
+  accounts                      Account[]
+  fiscalPeriods                 FiscalPeriod[]
+  journalEntries                JournalEntry[]
+  departments                   Department[]
+  attendances                   Attendance[]
+  employeeShifts                EmployeeShift[]
+  leaveRequests                 LeaveRequest[]
+  performanceReviews            PerformanceReview[]
+  setup                         OrganizationSetup?
+  setupSteps                    SetupStep[]
+  lensPricingRules              LensPricingRule[]
+  payrollRuns                   PayrollRun[]
+  commissionAdjustments         CommissionAdjustment[]
 }
 
 model LegalEntity {
@@ -263,85 +271,93 @@ model Region {
 }
 
 model Branch {
-  id                         String                      @id @default(uuid()) @db.Uuid
-  organizationId             String                      @db.Uuid
-  entityId                   String                      @db.Uuid
-  regionId                   String?                     @db.Uuid
-  code                       String
-  name                       String
-  address                    String?
-  city                       String
-  countryCode                String                      @default("MA")
-  registrationNumber         String?
-  phone                      String?
-  email                      String?
-  latitude                   Decimal?                    @db.Decimal(10, 7)
-  longitude                  Decimal?                    @db.Decimal(10, 7)
-  openedAt                   DateTime?
-  currencyCode               String                      @default("MAD")
-  taxSettings                Json?
-  workingHours               Json?
-  holidays                   Json?
-  managerId                  String?                     @db.Uuid
-  deputyManagerId            String?                     @db.Uuid
-  status                     Status                      @default(ACTIVE)
-  onboardingStatus           BranchOnboardingStatus      @default(DRAFT)
-  isMainHub                  Boolean                     @default(false)
-  organization               Organization                @relation(fields: [organizationId], references: [id])
-  entity                     LegalEntity                 @relation(fields: [entityId], references: [id])
-  region                     Region?                     @relation(fields: [regionId], references: [id])
-  employees                  Employee[]
-  inventory                  InventoryBalance[]
-  warehouses                 Warehouse[]
-  sales                      Sale[]
-  userAccess                 UserBranchAccess[]
-  accountRequests            AccountRequest[]
-  assignedAccountRequests    AccountRequest[]            @relation("AccountRequestAssignedBranch")
-  transfersOut               StockTransfer[]             @relation("TransferSourceBranch")
-  transfersIn                StockTransfer[]             @relation("TransferDestinationBranch")
-  purchaseOrders             PurchaseOrder[]
-  supplierInvoices           SupplierInvoice[]
-  inventoryCounts            InventoryCount[]
-  inventoryBatches           InventoryBatch[]
-  registeredCustomers        Customer[]                  @relation("CustomerRegisteredBranch")
-  prescriptions              CustomerPrescription[]
-  appointments               Appointment[]
-  opticalOrders              OpticalOrder[]
-  opticalOrderWorkflowStages OpticalOrderWorkflowStage[]
-  opticalTransfersOut       OpticalOrderBranchTransfer[] @relation("OpticalTransferSource")
-  opticalTransfersIn        OpticalOrderBranchTransfer[] @relation("OpticalTransferDestination")
-  opticalOrderWorkflowEvents OpticalOrderWorkflowEvent[]
-  opticalOrderIssues         OpticalOrderIssue[]
-  opticalWorkflowTemplates  OpticalWorkflowTemplate[]
-  opticalWorkflowDocuments  OpticalWorkflowDocument[]
-  labJobs                    LabJob[]
-  labWorkstations            LabWorkstation[]
-  labTimers                  LabTimerEntry[]
-  custodyEvents              OpticalCustodyEvent[]
-  opticalTasks               OpticalTask[]
-  customerReturns            CustomerReturn[]
-  creditNotes                CreditNote[]
-  insuranceRequests          InsuranceClaimRequest[]
-  customerTimelineEvents     CustomerTimelineEvent[]
-  financeEntries             FinanceEntry[]
-  financeDocuments           FinanceDocument[]
-  financeTransfersOut        FinanceTransfer[]           @relation("FinanceTransferSourceBranch")
-  financeTransfersIn         FinanceTransfer[]           @relation("FinanceTransferDestinationBranch")
-  recurringExpenses          RecurringExpense[]
-  financeAccountingRules     FinanceAccountingRule[]
-  cashSessions               CashSession[]
-  bankAccounts               BankAccount[]
-  bankTransactions           BankTransaction[]
-  notifications              UserNotification[]
-  opticalFrameProcurements   OpticalFrameProcurementRequest[]
-  customerCredits            CustomerCredit[]
-  journalEntries             JournalEntry[]
-  attendances                Attendance[]
-  employeeShifts             EmployeeShift[]
-  manager                    Employee?                   @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
-  deputyManager              Employee?                   @relation("BranchDeputy", fields: [deputyManagerId], references: [id], onDelete: SetNull)
-  operationalConfig          BranchOperationalConfig?
-  setupSteps                 SetupStep[]
+  id                            String                           @id @default(uuid()) @db.Uuid
+  organizationId                String                           @db.Uuid
+  entityId                      String                           @db.Uuid
+  regionId                      String?                          @db.Uuid
+  code                          String
+  name                          String
+  address                       String?
+  city                          String
+  countryCode                   String                           @default("MA")
+  registrationNumber            String?
+  phone                         String?
+  email                         String?
+  latitude                      Decimal?                         @db.Decimal(10, 7)
+  longitude                     Decimal?                         @db.Decimal(10, 7)
+  openedAt                      DateTime?
+  currencyCode                  String                           @default("MAD")
+  taxSettings                   Json?
+  workingHours                  Json?
+  holidays                      Json?
+  managerId                     String?                          @db.Uuid
+  deputyManagerId               String?                          @db.Uuid
+  status                        Status                           @default(ACTIVE)
+  onboardingStatus              BranchOnboardingStatus           @default(DRAFT)
+  isMainHub                     Boolean                          @default(false)
+  organization                  Organization                     @relation(fields: [organizationId], references: [id])
+  entity                        LegalEntity                      @relation(fields: [entityId], references: [id])
+  region                        Region?                          @relation(fields: [regionId], references: [id])
+  employees                     Employee[]
+  inventory                     InventoryBalance[]
+  warehouses                    Warehouse[]
+  sales                         Sale[]
+  userAccess                    UserBranchAccess[]
+  accountRequests               AccountRequest[]
+  assignedAccountRequests       AccountRequest[]                 @relation("AccountRequestAssignedBranch")
+  transfersOut                  StockTransfer[]                  @relation("TransferSourceBranch")
+  transfersIn                   StockTransfer[]                  @relation("TransferDestinationBranch")
+  purchaseOrders                PurchaseOrder[]
+  supplierInvoices              SupplierInvoice[]
+  inventoryCounts               InventoryCount[]
+  inventoryBatches              InventoryBatch[]
+  registeredCustomers           Customer[]                       @relation("CustomerRegisteredBranch")
+  prescriptions                 CustomerPrescription[]
+  appointments                  Appointment[]
+  opticalOrders                 OpticalOrder[]
+  opticalOrderWorkflowStages    OpticalOrderWorkflowStage[]
+  opticalTaskEvents             OpticalTaskEvent[]
+  opticalTransfersOut           OpticalOrderBranchTransfer[]     @relation("OpticalTransferSource")
+  opticalTransfersIn            OpticalOrderBranchTransfer[]     @relation("OpticalTransferDestination")
+  opticalOrderWorkflowEvents    OpticalOrderWorkflowEvent[]
+  opticalOrderIssues            OpticalOrderIssue[]
+  opticalIssueEvents            OpticalOrderIssueEvent[]
+  opticalIssueCorrectiveActions OpticalIssueCorrectiveAction[]
+  opticalIssueEvidence          OpticalOrderIssueEvidence[]
+  opticalWorkflowTemplates      OpticalWorkflowTemplate[]
+  opticalWorkflowDocuments      OpticalWorkflowDocument[]
+  labJobs                       LabJob[]
+  labWorkstations               LabWorkstation[]
+  labTimers                     LabTimerEntry[]
+  taskWorkSessions              OpticalTaskWorkSession[]
+  opticalOrderCostRecords       OpticalOrderCostRecord[]
+  custodyEvents                 OpticalCustodyEvent[]
+  notificationPreferences       NotificationPreference[]
+  opticalSlaPolicies            OpticalSlaPolicy[]
+  opticalTasks                  OpticalTask[]
+  customerReturns               CustomerReturn[]
+  creditNotes                   CreditNote[]
+  insuranceRequests             InsuranceClaimRequest[]
+  customerTimelineEvents        CustomerTimelineEvent[]
+  financeEntries                FinanceEntry[]
+  financeDocuments              FinanceDocument[]
+  financeTransfersOut           FinanceTransfer[]                @relation("FinanceTransferSourceBranch")
+  financeTransfersIn            FinanceTransfer[]                @relation("FinanceTransferDestinationBranch")
+  recurringExpenses             RecurringExpense[]
+  financeAccountingRules        FinanceAccountingRule[]
+  cashSessions                  CashSession[]
+  bankAccounts                  BankAccount[]
+  bankTransactions              BankTransaction[]
+  notifications                 UserNotification[]
+  opticalFrameProcurements      OpticalFrameProcurementRequest[]
+  customerCredits               CustomerCredit[]
+  journalEntries                JournalEntry[]
+  attendances                   Attendance[]
+  employeeShifts                EmployeeShift[]
+  manager                       Employee?                        @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
+  deputyManager                 Employee?                        @relation("BranchDeputy", fields: [deputyManagerId], references: [id], onDelete: SetNull)
+  operationalConfig             BranchOperationalConfig?
+  setupSteps                    SetupStep[]
 
   @@unique([organizationId, code])
   @@index([organizationId, status])
@@ -349,11 +365,11 @@ model Branch {
 }
 
 model Department {
-  id             String        @id @default(uuid()) @db.Uuid
-  organizationId String?       @db.Uuid
-  name           String
-  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  employees      Employee[]
+  id                    String                      @id @default(uuid()) @db.Uuid
+  organizationId        String?                     @db.Uuid
+  name                  String
+  organization          Organization?               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employees             Employee[]
   opticalWorkflowStages OpticalOrderWorkflowStage[]
 
   @@unique([organizationId, name])
@@ -361,106 +377,117 @@ model Department {
 }
 
 model User {
-  id                            String                         @id @default(uuid()) @db.Uuid
-  organizationId                String                         @db.Uuid
-  email                         String                         @unique
-  passwordHash                  String
-  fullName                      String
-  phone                         String?
-  workspaceOnly                 Boolean                        @default(false)
-  status                        Status                         @default(ACTIVE)
-  onboardingStatus              UserOnboardingStatus           @default(ACTIVE)
-  emailVerifiedAt               DateTime?
-  activationTokenHash           String?                        @unique
-  activationExpiresAt           DateTime?
-  passwordResetTokenHash        String?                        @unique
-  passwordResetExpiresAt        DateTime?
-  createdAt                     DateTime                       @default(now())
-  updatedAt                     DateTime                       @updatedAt
-  organization                  Organization                   @relation(fields: [organizationId], references: [id])
-  employee                      Employee?
-  sessions                      Session[]
-  roles                         UserRole[]
-  branches                      UserBranchAccess[]
-  permissionOverrides           UserPermission[]
-  auditLogs                     AuditLog[]
-  createdCustomers              Customer[]                     @relation("CustomerCreator")
-  createdProductCategories      ProductCategory[]
-  createdBrands                 Brand[]
-  createdProductMasterData      ProductMasterData[]            @relation("ProductMasterDataCreator")
-  enteredPrescriptions          CustomerPrescription[]         @relation("PrescriptionCreator")
-  createdAppointments           Appointment[]                  @relation("AppointmentCreator")
-  createdOpticalOrders          OpticalOrder[]                 @relation("OpticalOrderCreator")
-  createdLabJobs                LabJob[]                       @relation("LabJobCreator")
-  createdReturns                CustomerReturn[]               @relation("ReturnCreator")
-  createdInsuranceRequests      InsuranceClaimRequest[]        @relation("InsuranceRequestCreator")
-  prescriptionRevisions         CustomerPrescriptionRevision[]
-  opticalOrderEvents            OpticalOrderEvent[]
-  opticalOrderWorkflowEvents    OpticalOrderWorkflowEvent[]    @relation("WorkflowEventActor")
-  reviewedOpticalOrderIssues    OpticalOrderIssue[]            @relation("OpticalIssueReviewer")
-  reportedOpticalOrderIssues    OpticalOrderIssue[]            @relation("OpticalIssueReporter")
-  opticalWorkflowTemplatesCreated OpticalWorkflowTemplate[]    @relation("OpticalWorkflowTemplateCreator")
-  opticalWorkflowTemplatesUpdated OpticalWorkflowTemplate[]    @relation("OpticalWorkflowTemplateUpdater")
-  opticalWorkflowDocumentsUploaded OpticalWorkflowDocument[]   @relation("OpticalWorkflowDocumentUploader")
-  opticalFrameProcurements      OpticalFrameProcurementRequest[] @relation("OpticalFrameProcurementCreator")
-  opticalOrderPayments          OpticalOrderPayment[]
-  labJobEvents                  LabJobEvent[]
-  lensReservations              LensReservation[]              @relation("LensReservationCreator")
-  orderStockReservations        OpticalOrderStockReservation[] @relation("OrderReservationCreator")
-  lensProcurements              LensProcurementRequirement[]   @relation("LensProcurementCreator")
-  lensProcurementQuotes         LensProcurementRequirement[]   @relation("LensProcurementQuoteSubmitter")
-  customerReturnReviews         CustomerReturn[]               @relation("ReturnReviewer")
-  customerTimelineEvents        CustomerTimelineEvent[]
-  financeEntriesRecorded        FinanceEntry[]                 @relation("FinanceEntryRecorder")
-  financeEntriesApproved        FinanceEntry[]                 @relation("FinanceEntryApprover")
-  financeEntriesPaid            FinanceEntry[]                 @relation("FinanceEntryPayer")
-  financeEntriesCancelled       FinanceEntry[]                 @relation("FinanceEntryCanceller")
-  financeDocumentsUploaded      FinanceDocument[]
-  financeTransfersCreated       FinanceTransfer[]              @relation("FinanceTransferCreator")
-  financeTransfersApproved      FinanceTransfer[]              @relation("FinanceTransferApprover")
-  financeTransfersCompleted     FinanceTransfer[]              @relation("FinanceTransferCompleter")
-  bankStatementsImported        BankStatementLine[]            @relation("BankStatementImporter")
-  bankStatementsMatched         BankStatementLine[]            @relation("BankStatementMatcher")
-  bankStatementsImportedBatches BankStatementImportBatch[]     @relation("BankStatementBatchImporter")
-  recurringExpensesCreated      RecurringExpense[]             @relation("RecurringExpenseCreator")
-  financeAccountingRulesCreated FinanceAccountingRule[]        @relation("FinanceAccountingRuleCreator")
-  cashSessionsOpened            CashSession[]                  @relation("CashSessionOpener")
-  cashSessionsClosed            CashSession[]                  @relation("CashSessionCloser")
-  cashMovements                 CashMovement[]
-  salePaymentsRecorded          SalePayment[]                  @relation("SalePaymentRecorder")
-  paymentReversals              PaymentReversal[]
-  creditNotes                   CreditNote[]
-  customerCreditsRecorded       CustomerCredit[]               @relation("CustomerCreditRecorder")
-  customerCreditAllocations     CustomerCreditAllocation[]
-  bankTransactionsRecorded      BankTransaction[]
-  journalEntriesCreated         JournalEntry[]                 @relation("JournalEntryCreator")
-  journalEntriesPosted          JournalEntry[]                 @relation("JournalEntryPoster")
-  leaveRequestsReviewed         LeaveRequest[]                 @relation("LeaveReviewer")
-  performanceReviewsCreated     PerformanceReview[]            @relation("PerformanceReviewer")
-  createdEmployeeShifts         EmployeeShift[]                @relation("EmployeeShiftCreator")
-  assignedSetupSteps            SetupStep[]                    @relation("SetupStepAssignee")
-  completedSetupSteps           SetupStep[]                    @relation("SetupStepCompleter")
-  reviewedSetupSteps            SetupStep[]                    @relation("SetupStepReviewer")
-  updatedBranchConfigurations   BranchOperationalConfig[]      @relation("BranchConfigUpdater")
-  notifications                 UserNotification[]
-  custodyEventsRecorded         OpticalCustodyEvent[]          @relation("CustodyActor")
-  custodyEventsReceived         OpticalCustodyEvent[]          @relation("CustodyReceiver")
-  opticalTasksCreated           OpticalTask[]                  @relation("OpticalTaskCreator")
-  opticalTransfersRequested    OpticalOrderBranchTransfer[]   @relation("OpticalTransferRequester")
-  opticalTransfersDispatched   OpticalOrderBranchTransfer[]   @relation("OpticalTransferDispatcher")
-  opticalTransfersReceived     OpticalOrderBranchTransfer[]   @relation("OpticalTransferReceiver")
-  opticalTransfersReturnDispatched OpticalOrderBranchTransfer[] @relation("OpticalTransferReturnDispatcher")
-  opticalTransfersReturnReceived   OpticalOrderBranchTransfer[] @relation("OpticalTransferReturnReceiver")
+  id                               String                           @id @default(uuid()) @db.Uuid
+  organizationId                   String                           @db.Uuid
+  email                            String                           @unique
+  passwordHash                     String
+  fullName                         String
+  phone                            String?
+  workspaceOnly                    Boolean                          @default(false)
+  status                           Status                           @default(ACTIVE)
+  onboardingStatus                 UserOnboardingStatus             @default(ACTIVE)
+  emailVerifiedAt                  DateTime?
+  activationTokenHash              String?                          @unique
+  activationExpiresAt              DateTime?
+  passwordResetTokenHash           String?                          @unique
+  passwordResetExpiresAt           DateTime?
+  createdAt                        DateTime                         @default(now())
+  updatedAt                        DateTime                         @updatedAt
+  organization                     Organization                     @relation(fields: [organizationId], references: [id])
+  employee                         Employee?
+  sessions                         Session[]
+  roles                            UserRole[]
+  branches                         UserBranchAccess[]
+  permissionOverrides              UserPermission[]
+  auditLogs                        AuditLog[]
+  createdCustomers                 Customer[]                       @relation("CustomerCreator")
+  createdProductCategories         ProductCategory[]
+  createdBrands                    Brand[]
+  createdProductMasterData         ProductMasterData[]              @relation("ProductMasterDataCreator")
+  enteredPrescriptions             CustomerPrescription[]           @relation("PrescriptionCreator")
+  createdAppointments              Appointment[]                    @relation("AppointmentCreator")
+  createdOpticalOrders             OpticalOrder[]                   @relation("OpticalOrderCreator")
+  createdLabJobs                   LabJob[]                         @relation("LabJobCreator")
+  createdReturns                   CustomerReturn[]                 @relation("ReturnCreator")
+  createdInsuranceRequests         InsuranceClaimRequest[]          @relation("InsuranceRequestCreator")
+  prescriptionRevisions            CustomerPrescriptionRevision[]
+  opticalOrderEvents               OpticalOrderEvent[]
+  opticalOrderWorkflowEvents       OpticalOrderWorkflowEvent[]      @relation("WorkflowEventActor")
+  reviewedOpticalOrderIssues       OpticalOrderIssue[]              @relation("OpticalIssueReviewer")
+  reportedOpticalOrderIssues       OpticalOrderIssue[]              @relation("OpticalIssueReporter")
+  createdOpticalIssueActions       OpticalIssueCorrectiveAction[]   @relation("OpticalIssueActionCreator")
+  uploadedOpticalIssueEvidence     OpticalOrderIssueEvidence[]      @relation("OpticalIssueEvidenceUploader")
+  opticalOrderIssueEvents          OpticalOrderIssueEvent[]         @relation("OpticalIssueEventActor")
+  opticalWorkflowTemplatesCreated  OpticalWorkflowTemplate[]        @relation("OpticalWorkflowTemplateCreator")
+  opticalWorkflowTemplatesUpdated  OpticalWorkflowTemplate[]        @relation("OpticalWorkflowTemplateUpdater")
+  opticalWorkflowDocumentsUploaded OpticalWorkflowDocument[]        @relation("OpticalWorkflowDocumentUploader")
+  opticalFrameProcurements         OpticalFrameProcurementRequest[] @relation("OpticalFrameProcurementCreator")
+  opticalOrderPayments             OpticalOrderPayment[]
+  labJobEvents                     LabJobEvent[]
+  lensReservations                 LensReservation[]                @relation("LensReservationCreator")
+  orderStockReservations           OpticalOrderStockReservation[]   @relation("OrderReservationCreator")
+  lensProcurements                 LensProcurementRequirement[]     @relation("LensProcurementCreator")
+  lensProcurementQuotes            LensProcurementRequirement[]     @relation("LensProcurementQuoteSubmitter")
+  customerReturnReviews            CustomerReturn[]                 @relation("ReturnReviewer")
+  customerTimelineEvents           CustomerTimelineEvent[]
+  financeEntriesRecorded           FinanceEntry[]                   @relation("FinanceEntryRecorder")
+  financeEntriesApproved           FinanceEntry[]                   @relation("FinanceEntryApprover")
+  financeEntriesPaid               FinanceEntry[]                   @relation("FinanceEntryPayer")
+  financeEntriesCancelled          FinanceEntry[]                   @relation("FinanceEntryCanceller")
+  financeDocumentsUploaded         FinanceDocument[]
+  financeTransfersCreated          FinanceTransfer[]                @relation("FinanceTransferCreator")
+  financeTransfersApproved         FinanceTransfer[]                @relation("FinanceTransferApprover")
+  financeTransfersCompleted        FinanceTransfer[]                @relation("FinanceTransferCompleter")
+  bankStatementsImported           BankStatementLine[]              @relation("BankStatementImporter")
+  bankStatementsMatched            BankStatementLine[]              @relation("BankStatementMatcher")
+  bankStatementsImportedBatches    BankStatementImportBatch[]       @relation("BankStatementBatchImporter")
+  recurringExpensesCreated         RecurringExpense[]               @relation("RecurringExpenseCreator")
+  financeAccountingRulesCreated    FinanceAccountingRule[]          @relation("FinanceAccountingRuleCreator")
+  cashSessionsOpened               CashSession[]                    @relation("CashSessionOpener")
+  cashSessionsClosed               CashSession[]                    @relation("CashSessionCloser")
+  cashMovements                    CashMovement[]
+  salePaymentsRecorded             SalePayment[]                    @relation("SalePaymentRecorder")
+  paymentReversals                 PaymentReversal[]
+  creditNotes                      CreditNote[]
+  customerCreditsRecorded          CustomerCredit[]                 @relation("CustomerCreditRecorder")
+  customerCreditAllocations        CustomerCreditAllocation[]
+  bankTransactionsRecorded         BankTransaction[]
+  journalEntriesCreated            JournalEntry[]                   @relation("JournalEntryCreator")
+  journalEntriesPosted             JournalEntry[]                   @relation("JournalEntryPoster")
+  leaveRequestsReviewed            LeaveRequest[]                   @relation("LeaveReviewer")
+  performanceReviewsCreated        PerformanceReview[]              @relation("PerformanceReviewer")
+  createdEmployeeShifts            EmployeeShift[]                  @relation("EmployeeShiftCreator")
+  assignedSetupSteps               SetupStep[]                      @relation("SetupStepAssignee")
+  completedSetupSteps              SetupStep[]                      @relation("SetupStepCompleter")
+  reviewedSetupSteps               SetupStep[]                      @relation("SetupStepReviewer")
+  updatedBranchConfigurations      BranchOperationalConfig[]        @relation("BranchConfigUpdater")
+  notifications                    UserNotification[]
+  custodyEventsRecorded            OpticalCustodyEvent[]            @relation("CustodyActor")
+  custodyEventsReceived            OpticalCustodyEvent[]            @relation("CustodyReceiver")
+  opticalTasksCreated              OpticalTask[]                    @relation("OpticalTaskCreator")
+  opticalTasksApproved             OpticalTask[]                    @relation("OpticalTaskApprover")
+  opticalTasksCompleted            OpticalTask[]                    @relation("OpticalTaskCompleter")
+  opticalTaskEvents                OpticalTaskEvent[]               @relation("OpticalTaskEventActor")
+  startedTaskWorkSessions          OpticalTaskWorkSession[]         @relation("TaskWorkSessionStarter")
+  endedTaskWorkSessions            OpticalTaskWorkSession[]         @relation("TaskWorkSessionEnder")
+  createdOpticalCostRecords        OpticalOrderCostRecord[]         @relation("OpticalCostCreator")
+  notificationPreferences          NotificationPreference[]
+  opticalOrdersSuspended           OpticalOrder[]                   @relation("OpticalOrderSuspender")
+  opticalTransfersRequested        OpticalOrderBranchTransfer[]     @relation("OpticalTransferRequester")
+  opticalTransfersDispatched       OpticalOrderBranchTransfer[]     @relation("OpticalTransferDispatcher")
+  opticalTransfersReceived         OpticalOrderBranchTransfer[]     @relation("OpticalTransferReceiver")
+  opticalTransfersReturnDispatched OpticalOrderBranchTransfer[]     @relation("OpticalTransferReturnDispatcher")
+  opticalTransfersReturnReceived   OpticalOrderBranchTransfer[]     @relation("OpticalTransferReturnReceiver")
 
   @@index([organizationId, status])
 }
 
 model Employee {
-  id                               String                      @id @default(uuid()) @db.Uuid
-  userId                           String?                     @unique @db.Uuid
-  branchId                         String                      @db.Uuid
-  departmentId                     String?                     @db.Uuid
-  employeeNumber                   String                      @unique
+  id                               String                         @id @default(uuid()) @db.Uuid
+  userId                           String?                        @unique @db.Uuid
+  branchId                         String                         @db.Uuid
+  departmentId                     String?                        @db.Uuid
+  employeeNumber                   String                         @unique
   fullName                         String?
   email                            String?
   position                         String
@@ -471,50 +498,53 @@ model Employee {
   emergencyContactPhone            String?
   photoUrl                         String?
   nationalIdNumber                 String?
-  contractType                      String?
-  contractNumber                    String?
-  contractStartDate                 DateTime?
-  contractEndDate                   DateTime?
-  salary                            Decimal?                    @db.Decimal(14, 2)
-  salaryCurrencyCode                String?                     @db.VarChar(3)
-  payFrequency                      String?
-  managerId                        String?                     @db.Uuid
-  status                           Status                      @default(ACTIVE)
+  contractType                     String?
+  contractNumber                   String?
+  contractStartDate                DateTime?
+  contractEndDate                  DateTime?
+  salary                           Decimal?                       @db.Decimal(14, 2)
+  salaryCurrencyCode               String?                        @db.VarChar(3)
+  payFrequency                     String?
+  managerId                        String?                        @db.Uuid
+  status                           Status                         @default(ACTIVE)
   joiningDate                      DateTime
-  user                             User?                       @relation(fields: [userId], references: [id])
-  branch                           Branch                      @relation(fields: [branchId], references: [id])
-  department                       Department?                 @relation(fields: [departmentId], references: [id])
-  manager                          Employee?                   @relation("EmployeeManager", fields: [managerId], references: [id])
-  reports                          Employee[]                  @relation("EmployeeManager")
-  managedBranches                  Branch[]                    @relation("BranchManager")
-  deputyBranches                   Branch[]                    @relation("BranchDeputy")
-  assignedCustomers                Customer[]                  @relation("CustomerAssignedEmployee")
+  user                             User?                          @relation(fields: [userId], references: [id])
+  branch                           Branch                         @relation(fields: [branchId], references: [id])
+  department                       Department?                    @relation(fields: [departmentId], references: [id])
+  manager                          Employee?                      @relation("EmployeeManager", fields: [managerId], references: [id])
+  reports                          Employee[]                     @relation("EmployeeManager")
+  managedBranches                  Branch[]                       @relation("BranchManager")
+  deputyBranches                   Branch[]                       @relation("BranchDeputy")
+  assignedCustomers                Customer[]                     @relation("CustomerAssignedEmployee")
   appointments                     Appointment[]
-  assignedOpticalOrders            OpticalOrder[]              @relation("OpticalOrderAssignee")
+  assignedOpticalOrders            OpticalOrder[]                 @relation("OpticalOrderAssignee")
   assignedWorkflowStages           OpticalOrderWorkflowStage[]
-  assignedOpticalOrderIssues       OpticalOrderIssue[]         @relation("OpticalIssueAssignee")
+  assignedOpticalOrderIssues       OpticalOrderIssue[]            @relation("OpticalIssueAssignee")
+  responsibleOpticalOrderIssues    OpticalOrderIssue[]            @relation("OpticalIssueResponsible")
+  assignedOpticalIssueActions      OpticalIssueCorrectiveAction[] @relation("OpticalIssueActionAssignee")
   workflowEvents                   OpticalOrderWorkflowEvent[]
-  previouslyAssignedWorkflowEvents OpticalOrderWorkflowEvent[] @relation("WorkflowEventPreviousAssignee")
-  newlyAssignedWorkflowEvents      OpticalOrderWorkflowEvent[] @relation("WorkflowEventNewAssignee")
+  previouslyAssignedWorkflowEvents OpticalOrderWorkflowEvent[]    @relation("WorkflowEventPreviousAssignee")
+  newlyAssignedWorkflowEvents      OpticalOrderWorkflowEvent[]    @relation("WorkflowEventNewAssignee")
   attendances                      Attendance[]
   shifts                           EmployeeShift[]
   leaveRequests                    LeaveRequest[]
   performanceReviews               PerformanceReview[]
-  opticalTasks                    OpticalTask[]                  @relation("OpticalTaskAssignee")
-  labTimers                      LabTimerEntry[]
+  opticalTasks                     OpticalTask[]                  @relation("OpticalTaskAssignee")
+  labTimers                        LabTimerEntry[]
+  performedTaskWorkSessions        OpticalTaskWorkSession[]
 
   @@index([branchId, status])
 }
 
 model Role {
-  id              String           @id @default(uuid()) @db.Uuid
-  organizationId  String           @db.Uuid
-  name            String
-  description     String?
-  organization    Organization     @relation(fields: [organizationId], references: [id])
-  users           UserRole[]
-  permissions     RolePermission[]
-  accountRequests AccountRequest[] @relation("AccountRequestAssignedRole")
+  id                    String                      @id @default(uuid()) @db.Uuid
+  organizationId        String                      @db.Uuid
+  name                  String
+  description           String?
+  organization          Organization                @relation(fields: [organizationId], references: [id])
+  users                 UserRole[]
+  permissions           RolePermission[]
+  accountRequests       AccountRequest[]            @relation("AccountRequestAssignedRole")
   opticalWorkflowStages OpticalOrderWorkflowStage[]
 
   @@unique([organizationId, name])
@@ -677,12 +707,24 @@ model AuditLog {
   branchId       String?
   metadata       Json?
   correlationId  String?
+  orderId        String?      @db.Uuid
+  taskId         String?      @db.Uuid
+  issueId        String?      @db.Uuid
+  roleSnapshot   String?
+  previousState  String?
+  newState       String?
+  reason         String?
+  evidenceRef    String?
+  actionSource   String?
   createdAt      DateTime     @default(now())
-  organization   Organization @relation(fields: [organizationId], references: [id])
-  actor          User?        @relation(fields: [actorId], references: [id])
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor          User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([organizationId, createdAt])
   @@index([entity, entityId])
+  @@index([organizationId, orderId, createdAt])
+  @@index([organizationId, taskId, createdAt])
+  @@index([organizationId, issueId, createdAt])
 }
 
 enum PrescriptionStatus {
@@ -893,21 +935,21 @@ model ProductMasterData {
 }
 
 model Product {
-  id                          String                         @id @default(uuid()) @db.Uuid
-  organizationId              String                         @db.Uuid
-  organization                Organization                   @relation(fields: [organizationId], references: [id])
+  id                          String                           @id @default(uuid()) @db.Uuid
+  organizationId              String                           @db.Uuid
+  organization                Organization                     @relation(fields: [organizationId], references: [id])
   sku                         String
   barcode                     String?
   name                        String
-  productKind                 String                         @default("PHYSICAL")
-  productType                 ProductType                    @default(UNCLASSIFIED)
-  inventoryTracked            Boolean                        @default(true)
-  currencyCode                String                         @default("MAD")
+  productKind                 String                           @default("PHYSICAL")
+  productType                 ProductType                      @default(UNCLASSIFIED)
+  inventoryTracked            Boolean                          @default(true)
+  currencyCode                String                           @default("MAD")
   lensSourcingType            LensSourcingType?
-  lensProcessingFee           Decimal?                       @db.Decimal(14, 2)
-  lensProcessingCost          Decimal?                       @db.Decimal(14, 2)
-  supplierId                  String?                        @db.Uuid
-  manufacturerMasterDataId    String?                        @db.Uuid
+  lensProcessingFee           Decimal?                         @db.Decimal(14, 2)
+  lensProcessingCost          Decimal?                         @db.Decimal(14, 2)
+  supplierId                  String?                          @db.Uuid
+  manufacturerMasterDataId    String?                          @db.Uuid
   countryOfOrigin             String?
   warranty                    String?
   nameAr                      String?
@@ -916,25 +958,25 @@ model Product {
   manufacturer                String?
   model                       String?
   images                      Json?
-  categoryId                  String?                        @db.Uuid
-  brandId                     String?                        @db.Uuid
-  purchaseCost                Decimal                        @db.Decimal(14, 2)
-  retailPrice                 Decimal                        @db.Decimal(14, 2)
-  wholesalePrice              Decimal?                       @db.Decimal(14, 2)
-  minimumPrice                Decimal?                       @db.Decimal(14, 2)
-  taxRate                     Decimal                        @default(20) @db.Decimal(5, 2)
+  categoryId                  String?                          @db.Uuid
+  brandId                     String?                          @db.Uuid
+  purchaseCost                Decimal                          @db.Decimal(14, 2)
+  retailPrice                 Decimal                          @db.Decimal(14, 2)
+  wholesalePrice              Decimal?                         @db.Decimal(14, 2)
+  minimumPrice                Decimal?                         @db.Decimal(14, 2)
+  taxRate                     Decimal                          @default(20) @db.Decimal(5, 2)
   opticalSpecs                Json?
-  status                      Status                         @default(ACTIVE)
-  category                    ProductCategory?               @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  brand                       Brand?                         @relation(fields: [brandId], references: [id])
-  supplier                    Supplier?                      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  manufacturerOption          ProductMasterData?             @relation("ProductManufacturer", fields: [manufacturerMasterDataId], references: [id], onDelete: Restrict)
+  status                      Status                           @default(ACTIVE)
+  category                    ProductCategory?                 @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  brand                       Brand?                           @relation(fields: [brandId], references: [id])
+  supplier                    Supplier?                        @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  manufacturerOption          ProductMasterData?               @relation("ProductManufacturer", fields: [manufacturerMasterDataId], references: [id], onDelete: Restrict)
   inventory                   InventoryBalance[]
   saleItems                   SaleItem[]
   variants                    ProductVariant[]
   attributes                  ProductAttribute[]
-  components                  ProductComponent[]             @relation("ProductBundleComponents")
-  componentOf                 ProductComponent[]             @relation("ProductUsedAsComponent")
+  components                  ProductComponent[]               @relation("ProductBundleComponents")
+  componentOf                 ProductComponent[]               @relation("ProductUsedAsComponent")
   purchaseItems               PurchaseOrderItem[]
   transferItems               StockTransferItem[]
   batches                     InventoryBatch[]
@@ -1009,44 +1051,44 @@ model InventoryBalance {
 }
 
 model ProductVariant {
-  id                     String                         @id @default(uuid()) @db.Uuid
-  productId              String                         @db.Uuid
-  sku                    String                         @unique
-  barcode                String?                        @unique
-  color                  String?
-  size                   String?
-  sph                    Decimal?                       @db.Decimal(8, 2)
-  cyl                    Decimal?                       @db.Decimal(8, 2)
-  axis                   Int?
-  addPower               Decimal?                       @db.Decimal(8, 2)
-  baseCurve              Decimal?                       @db.Decimal(8, 2)
-  diameter               Decimal?                       @db.Decimal(8, 2)
-  packQuantity           Int?
-  lensEyeSide            LensEyeSide?
-  stockUnit              LensStockUnit                  @default(LENS)
-  unitsPerStockUnit      Int                            @default(1)
-  rightSph               Decimal?                       @db.Decimal(8, 2)
-  rightCyl               Decimal?                       @db.Decimal(8, 2)
-  rightAxis              Int?
-  rightAddPower          Decimal?                       @db.Decimal(8, 2)
-  leftSph                Decimal?                       @db.Decimal(8, 2)
-  leftCyl                Decimal?                       @db.Decimal(8, 2)
-  leftAxis               Int?
-  leftAddPower           Decimal?                       @db.Decimal(8, 2)
-  manufacturerParameters Json?
-  retailPrice            Decimal?                       @db.Decimal(14, 2)
-  purchaseCost           Decimal?                       @db.Decimal(14, 2)
-  imageUrl               String?
-  status                 Status                         @default(ACTIVE)
-  createdAt              DateTime                       @default(now())
-  product                Product                        @relation(fields: [productId], references: [id], onDelete: Restrict)
-  inventory              InventoryBalance[]
-  batches                InventoryBatch[]
-  saleItems              SaleItem[]
-  transferItems          StockTransferItem[]
-  opticalOrderItems      OpticalOrderItem[]
-  lensReservations       LensReservation[]
-  stockReservations      OpticalOrderStockReservation[]
+  id                       String                           @id @default(uuid()) @db.Uuid
+  productId                String                           @db.Uuid
+  sku                      String                           @unique
+  barcode                  String?                          @unique
+  color                    String?
+  size                     String?
+  sph                      Decimal?                         @db.Decimal(8, 2)
+  cyl                      Decimal?                         @db.Decimal(8, 2)
+  axis                     Int?
+  addPower                 Decimal?                         @db.Decimal(8, 2)
+  baseCurve                Decimal?                         @db.Decimal(8, 2)
+  diameter                 Decimal?                         @db.Decimal(8, 2)
+  packQuantity             Int?
+  lensEyeSide              LensEyeSide?
+  stockUnit                LensStockUnit                    @default(LENS)
+  unitsPerStockUnit        Int                              @default(1)
+  rightSph                 Decimal?                         @db.Decimal(8, 2)
+  rightCyl                 Decimal?                         @db.Decimal(8, 2)
+  rightAxis                Int?
+  rightAddPower            Decimal?                         @db.Decimal(8, 2)
+  leftSph                  Decimal?                         @db.Decimal(8, 2)
+  leftCyl                  Decimal?                         @db.Decimal(8, 2)
+  leftAxis                 Int?
+  leftAddPower             Decimal?                         @db.Decimal(8, 2)
+  manufacturerParameters   Json?
+  retailPrice              Decimal?                         @db.Decimal(14, 2)
+  purchaseCost             Decimal?                         @db.Decimal(14, 2)
+  imageUrl                 String?
+  status                   Status                           @default(ACTIVE)
+  createdAt                DateTime                         @default(now())
+  product                  Product                          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventory                InventoryBalance[]
+  batches                  InventoryBatch[]
+  saleItems                SaleItem[]
+  transferItems            StockTransferItem[]
+  opticalOrderItems        OpticalOrderItem[]
+  lensReservations         LensReservation[]
+  stockReservations        OpticalOrderStockReservation[]
   opticalFrameProcurements OpticalFrameProcurementRequest[]
 
   @@index([productId, status])
@@ -1081,25 +1123,25 @@ enum InventoryMovementType {
 }
 
 model InventoryMovement {
-  id        String                @id @default(uuid()) @db.Uuid
-  balanceId String                @db.Uuid
-  quantity  Int
-  previous  Int
-  next      Int
-  type      InventoryMovementType
-  reason    String?
-  reasonCode InventoryAdjustmentReason?
-  reference String?
-  sourceSupplierId String?        @db.Uuid
-  sourcePurchaseOrderId String?   @db.Uuid
-  sourcePurchaseOrderItemId String? @db.Uuid
-  unitCost  Decimal               @default(0) @db.Decimal(14, 2)
-  totalCost Decimal               @default(0) @db.Decimal(14, 2)
-  actorId   String?
-  batchId   String?               @db.Uuid
-  createdAt DateTime              @default(now())
-  balance   InventoryBalance      @relation(fields: [balanceId], references: [id])
-  batch     InventoryBatch?       @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  id                        String                     @id @default(uuid()) @db.Uuid
+  balanceId                 String                     @db.Uuid
+  quantity                  Int
+  previous                  Int
+  next                      Int
+  type                      InventoryMovementType
+  reason                    String?
+  reasonCode                InventoryAdjustmentReason?
+  reference                 String?
+  sourceSupplierId          String?                    @db.Uuid
+  sourcePurchaseOrderId     String?                    @db.Uuid
+  sourcePurchaseOrderItemId String?                    @db.Uuid
+  unitCost                  Decimal                    @default(0) @db.Decimal(14, 2)
+  totalCost                 Decimal                    @default(0) @db.Decimal(14, 2)
+  actorId                   String?
+  batchId                   String?                    @db.Uuid
+  createdAt                 DateTime                   @default(now())
+  balance                   InventoryBalance           @relation(fields: [balanceId], references: [id])
+  batch                     InventoryBatch?            @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   @@index([balanceId, createdAt])
   @@index([sourcePurchaseOrderId])
@@ -1107,41 +1149,42 @@ model InventoryMovement {
 }
 
 model Supplier {
-  id                          String                       @id @default(uuid()) @db.Uuid
-  organizationId              String                       @db.Uuid
-  organization                Organization                 @relation(fields: [organizationId], references: [id])
+  id                          String                           @id @default(uuid()) @db.Uuid
+  organizationId              String                           @db.Uuid
+  organization                Organization                     @relation(fields: [organizationId], references: [id])
   name                        String
   legalName                   String?
   registrationNumber          String?
   taxNumber                   String?
-  countryCode                 String                       @default("MA")
+  countryCode                 String                           @default("MA")
   city                        String?
   address                     String?
   email                       String?
   phone                       String?
-  phoneDialCode               String                       @default("+212")
+  phoneDialCode               String                           @default("+212")
   website                     String?
   contactName                 String?
-  currencyCode                String                       @default("MAD")
+  currencyCode                String                           @default("MAD")
   paymentTermsDays            Int?
   leadTimeDays                Int?
-  escalationAfterDays         Int                          @default(2)
+  escalationAfterDays         Int                              @default(2)
   qualityRating               Int?
   deliveryRating              Int?
   priceRating                 Int?
   notes                       String?
-  balance                     Decimal                      @default(0) @db.Decimal(14, 2)
-  status                      Status                       @default(ACTIVE)
+  balance                     Decimal                          @default(0) @db.Decimal(14, 2)
+  status                      Status                           @default(ACTIVE)
   purchaseOrders              PurchaseOrder[]
   products                    Product[]
   invoices                    SupplierInvoice[]
   payments                    SupplierPayment[]
   ledgerEntries               SupplierLedgerEntry[]
   lensProcurementRequirements LensProcurementRequirement[]
-  opticalFrameProcurements   OpticalFrameProcurementRequest[]
-  lensPricingRules           LensPricingRule[]
-  pendingSaleItems           SaleItem[]                       @relation("PendingSaleItemSupplier")
-  pendingOrderItems          OpticalOrderItem[]               @relation("PendingOrderItemSupplier")
+  opticalFrameProcurements    OpticalFrameProcurementRequest[]
+  lensPricingRules            LensPricingRule[]
+  pendingSaleItems            SaleItem[]                       @relation("PendingSaleItemSupplier")
+  pendingOrderItems           OpticalOrderItem[]               @relation("PendingOrderItemSupplier")
+  opticalOrderCostRecords     OpticalOrderCostRecord[]
 
   @@index([organizationId, name])
 }
@@ -1156,26 +1199,26 @@ enum PurchaseStatus {
 }
 
 model PurchaseOrder {
-  id                          String                       @id @default(uuid()) @db.Uuid
-  organizationId              String                       @db.Uuid
-  number                      String                       @unique
-  supplierId                  String                       @db.Uuid
-  branchId                    String                       @db.Uuid
-  total                       Decimal                      @db.Decimal(14, 2)
-  status                      PurchaseStatus               @default(DRAFT)
+  id                          String                           @id @default(uuid()) @db.Uuid
+  organizationId              String                           @db.Uuid
+  number                      String                           @unique
+  supplierId                  String                           @db.Uuid
+  branchId                    String                           @db.Uuid
+  total                       Decimal                          @db.Decimal(14, 2)
+  status                      PurchaseStatus                   @default(DRAFT)
   expectedAt                  DateTime?
   notes                       String?
-  currencyCode                String                       @default("MAD")
-  exchangeRate                Decimal                      @default(1) @db.Decimal(18, 8)
-  freightCost                 Decimal                      @default(0) @db.Decimal(14, 2)
-  insuranceCost               Decimal                      @default(0) @db.Decimal(14, 2)
-  customsCost                 Decimal                      @default(0) @db.Decimal(14, 2)
-  otherCost                   Decimal                      @default(0) @db.Decimal(14, 2)
-  discountAmount              Decimal                      @default(0) @db.Decimal(14, 2)
-  createdAt                   DateTime                     @default(now())
-  supplier                    Supplier                     @relation(fields: [supplierId], references: [id])
-  organization                Organization                 @relation(fields: [organizationId], references: [id])
-  branch                      Branch                       @relation(fields: [branchId], references: [id])
+  currencyCode                String                           @default("MAD")
+  exchangeRate                Decimal                          @default(1) @db.Decimal(18, 8)
+  freightCost                 Decimal                          @default(0) @db.Decimal(14, 2)
+  insuranceCost               Decimal                          @default(0) @db.Decimal(14, 2)
+  customsCost                 Decimal                          @default(0) @db.Decimal(14, 2)
+  otherCost                   Decimal                          @default(0) @db.Decimal(14, 2)
+  discountAmount              Decimal                          @default(0) @db.Decimal(14, 2)
+  createdAt                   DateTime                         @default(now())
+  supplier                    Supplier                         @relation(fields: [supplierId], references: [id])
+  organization                Organization                     @relation(fields: [organizationId], references: [id])
+  branch                      Branch                           @relation(fields: [branchId], references: [id])
   items                       PurchaseOrderItem[]
   invoices                    SupplierInvoice[]
   lensProcurementRequirements LensProcurementRequirement[]
@@ -1186,23 +1229,23 @@ model PurchaseOrder {
 }
 
 model PurchaseOrderItem {
-  id                     String                @id @default(uuid()) @db.Uuid
-  purchaseOrderId        String                @db.Uuid
-  productId              String                @db.Uuid
-  quantityOrdered        Int
-  quantityReceived       Int                   @default(0)
-  quantityInvoiced       Int                   @default(0)
-  quantityRejected       Int                   @default(0)
-  quantityDamaged        Int                   @default(0)
-  variantId              String?               @db.Uuid
-  unitCost               Decimal               @db.Decimal(14, 2)
-  supplierUnitCost       Decimal               @default(0) @db.Decimal(14, 2)
-  landedUnitCost         Decimal               @default(0) @db.Decimal(14, 2)
-  originalCurrencyAmount Decimal               @default(0) @db.Decimal(14, 2)
-  taxRate                Decimal               @default(20) @db.Decimal(5, 2)
-  purchaseOrder          PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
-  product                Product               @relation(fields: [productId], references: [id], onDelete: Restrict)
-  invoiceItems           SupplierInvoiceItem[]
+  id                      String                          @id @default(uuid()) @db.Uuid
+  purchaseOrderId         String                          @db.Uuid
+  productId               String                          @db.Uuid
+  quantityOrdered         Int
+  quantityReceived        Int                             @default(0)
+  quantityInvoiced        Int                             @default(0)
+  quantityRejected        Int                             @default(0)
+  quantityDamaged         Int                             @default(0)
+  variantId               String?                         @db.Uuid
+  unitCost                Decimal                         @db.Decimal(14, 2)
+  supplierUnitCost        Decimal                         @default(0) @db.Decimal(14, 2)
+  landedUnitCost          Decimal                         @default(0) @db.Decimal(14, 2)
+  originalCurrencyAmount  Decimal                         @default(0) @db.Decimal(14, 2)
+  taxRate                 Decimal                         @default(20) @db.Decimal(5, 2)
+  purchaseOrder           PurchaseOrder                   @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  product                 Product                         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  invoiceItems            SupplierInvoiceItem[]
   opticalFrameProcurement OpticalFrameProcurementRequest?
 
   @@index([purchaseOrderId])
@@ -1314,15 +1357,15 @@ model Sale {
 }
 
 model SaleItem {
-  id                String               @id @default(uuid()) @db.Uuid
-  saleId            String               @db.Uuid
-  productId         String?              @db.Uuid
-  variantId         String?              @db.Uuid
-  quantity          Int
-  unitPrice         Decimal              @db.Decimal(14, 2)
-  taxAmount         Decimal              @db.Decimal(14, 2)
-  originalUnitPrice Decimal              @default(0) @db.Decimal(14, 2)
-  discountAmount    Decimal              @default(0) @db.Decimal(14, 2)
+  id                  String               @id @default(uuid()) @db.Uuid
+  saleId              String               @db.Uuid
+  productId           String?              @db.Uuid
+  variantId           String?              @db.Uuid
+  quantity            Int
+  unitPrice           Decimal              @db.Decimal(14, 2)
+  taxAmount           Decimal              @db.Decimal(14, 2)
+  originalUnitPrice   Decimal              @default(0) @db.Decimal(14, 2)
+  discountAmount      Decimal              @default(0) @db.Decimal(14, 2)
   unitCostSnapshot    Decimal              @default(0) @db.Decimal(14, 2)
   costSnapshot        Decimal              @default(0) @db.Decimal(14, 2)
   descriptionSnapshot String?
@@ -1521,47 +1564,52 @@ model Appointment {
 }
 
 model OpticalOrder {
-  id                          String                         @id @default(uuid()) @db.Uuid
-  organizationId              String                         @db.Uuid
-  branchId                    String                         @db.Uuid
-  customerId                  String                         @db.Uuid
-  createdById                 String                         @db.Uuid
-  assignedEmployeeId          String?                        @db.Uuid
-  prescriptionId              String?                        @db.Uuid
-  saleId                      String?                        @unique @db.Uuid
-  lensOrderRequestKey         String?                        @unique
-  number                      String                         @unique
-  status                      OpticalOrderStatus             @default(NEW)
-  priority                    Int                            @default(0)
+  id                          String                           @id @default(uuid()) @db.Uuid
+  organizationId              String                           @db.Uuid
+  branchId                    String                           @db.Uuid
+  customerId                  String                           @db.Uuid
+  createdById                 String                           @db.Uuid
+  assignedEmployeeId          String?                          @db.Uuid
+  prescriptionId              String?                          @db.Uuid
+  saleId                      String?                          @unique @db.Uuid
+  lensOrderRequestKey         String?                          @unique
+  number                      String                           @unique
+  status                      OpticalOrderStatus               @default(NEW)
+  priority                    Int                              @default(0)
   prescriptionSnapshot        Json?
   lensOrderDetails            Json?
   lensSpecifications          Json?
-  workflowTemplateId          String?                        @db.Uuid
+  workflowTemplateId          String?                          @db.Uuid
   workflowTemplateVersion     Int?
   workflowTemplateSnapshot    Json?
-  isHubOrder                  Boolean                        @default(false)
-  warrantyIncluded            Boolean                        @default(false)
+  isHubOrder                  Boolean                          @default(false)
+  warrantyIncluded            Boolean                          @default(false)
   warrantyDetails             String?
   warrantyExpiresAt           DateTime?
+  isSuspended                 Boolean                          @default(false)
+  suspensionReason            String?
+  suspendedAt                 DateTime?
+  suspendedById               String?                          @db.Uuid
   labQueuedAt                 DateTime?
-  insuranceTaxAmount          Decimal                        @default(0) @db.Decimal(14, 2)
+  insuranceTaxAmount          Decimal                          @default(0) @db.Decimal(14, 2)
   insuranceTaxRecordedAt      DateTime?
-  total                       Decimal                        @db.Decimal(14, 2)
-  deposit                     Decimal                        @default(0) @db.Decimal(14, 2)
-  paidAmount                  Decimal                        @default(0) @db.Decimal(14, 2)
+  total                       Decimal                          @db.Decimal(14, 2)
+  deposit                     Decimal                          @default(0) @db.Decimal(14, 2)
+  paidAmount                  Decimal                          @default(0) @db.Decimal(14, 2)
   expectedAt                  DateTime?
   deliveredAt                 DateTime?
   notes                       String?
   paperworkInvoiceReference   String?
-  createdAt                   DateTime                       @default(now())
-  updatedAt                   DateTime                       @updatedAt
-  organization                Organization                   @relation(fields: [organizationId], references: [id])
-  branch                      Branch                         @relation(fields: [branchId], references: [id])
-  customer                    Customer                       @relation(fields: [customerId], references: [id])
-  createdBy                   User                           @relation("OpticalOrderCreator", fields: [createdById], references: [id])
-  assignedEmployee            Employee?                      @relation("OpticalOrderAssignee", fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
-  prescription                CustomerPrescription?          @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
-  sale                        Sale?                          @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  createdAt                   DateTime                         @default(now())
+  updatedAt                   DateTime                         @updatedAt
+  organization                Organization                     @relation(fields: [organizationId], references: [id])
+  branch                      Branch                           @relation(fields: [branchId], references: [id])
+  customer                    Customer                         @relation(fields: [customerId], references: [id])
+  createdBy                   User                             @relation("OpticalOrderCreator", fields: [createdById], references: [id])
+  suspendedBy                 User?                            @relation("OpticalOrderSuspender", fields: [suspendedById], references: [id], onDelete: SetNull)
+  assignedEmployee            Employee?                        @relation("OpticalOrderAssignee", fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  prescription                CustomerPrescription?            @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
+  sale                        Sale?                            @relation(fields: [saleId], references: [id], onDelete: SetNull)
   insuranceRequests           InsuranceClaimRequest[]
   items                       OpticalOrderItem[]
   events                      OpticalOrderEvent[]
@@ -1569,15 +1617,21 @@ model OpticalOrder {
   workflowStages              OpticalOrderWorkflowStage[]
   workflowEvents              OpticalOrderWorkflowEvent[]
   operationalIssues           OpticalOrderIssue[]
-  workflowTemplate            OpticalWorkflowTemplate?       @relation(fields: [workflowTemplateId], references: [id], onDelete: SetNull)
+  issueEvents                 OpticalOrderIssueEvent[]
+  issueCorrectiveActions      OpticalIssueCorrectiveAction[]
+  issueEvidence               OpticalOrderIssueEvidence[]
+  workflowTemplate            OpticalWorkflowTemplate?         @relation(fields: [workflowTemplateId], references: [id], onDelete: SetNull)
   workflowDocuments           OpticalWorkflowDocument[]
   labJobs                     LabJob[]
   lensReservations            LensReservation[]
   stockReservations           OpticalOrderStockReservation[]
-  opticalFrameProcurements OpticalFrameProcurementRequest[]
+  opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensProcurementRequirements LensProcurementRequirement[]
   custodyEvents               OpticalCustodyEvent[]
   tasks                       OpticalTask[]
+  taskWorkSessions            OpticalTaskWorkSession[]
+  costRecords                 OpticalOrderCostRecord[]
+  returns                     CustomerReturn[]
   branchTransfers             OpticalOrderBranchTransfer[]
 
   @@index([organizationId, status, expectedAt])
@@ -1586,12 +1640,12 @@ model OpticalOrder {
 }
 
 model OpticalOrderItem {
-  id               String          @id @default(uuid()) @db.Uuid
-  orderId          String          @db.Uuid
-  productId        String?         @db.Uuid
-  variantId        String?         @db.Uuid
-  description      String
-  quantity         Int             @default(1)
+  id                  String          @id @default(uuid()) @db.Uuid
+  orderId             String          @db.Uuid
+  productId           String?         @db.Uuid
+  variantId           String?         @db.Uuid
+  description         String
+  quantity            Int             @default(1)
   unitPrice           Decimal         @db.Decimal(14, 2)
   catalogUnitPrice    Decimal?        @db.Decimal(14, 2)
   isManualPrice       Boolean         @default(false)
@@ -1640,69 +1694,73 @@ model OpticalOrderPayment {
 }
 
 model OpticalWorkflowTemplate {
-  id                     String        @id @default(uuid()) @db.Uuid
-  organizationId         String        @db.Uuid
-  branchId               String?       @db.Uuid
-  name                   String
-  description            String?
-  isActive               Boolean       @default(true)
-  isDefault              Boolean       @default(false)
-  workflowMode           String        @default("STANDARD")
-  revision               Int           @default(1)
-  requiresFrame          Boolean       @default(false)
-  requiresInsurance      Boolean       @default(false)
-  requiresLens           Boolean       @default(false)
-  requiresAccessories    Boolean       @default(false)
-  defaultDueDays         Int           @default(3)
-  escalationAfterDays    Int           @default(2)
-  defaultDepartment      String?
-  stagePolicies          Json          @default("{}")
-  createdById            String        @db.Uuid
-  updatedById            String        @db.Uuid
-  createdAt              DateTime      @default(now())
-  updatedAt              DateTime      @updatedAt
-  organization           Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch                 Branch?       @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  createdBy              User          @relation("OpticalWorkflowTemplateCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  updatedBy              User          @relation("OpticalWorkflowTemplateUpdater", fields: [updatedById], references: [id], onDelete: Restrict)
-  orders                 OpticalOrder[]
+  id                  String         @id @default(uuid()) @db.Uuid
+  organizationId      String         @db.Uuid
+  branchId            String?        @db.Uuid
+  name                String
+  description         String?
+  isActive            Boolean        @default(true)
+  isDefault           Boolean        @default(false)
+  workflowMode        String         @default("STANDARD")
+  revision            Int            @default(1)
+  requiresFrame       Boolean        @default(false)
+  requiresInsurance   Boolean        @default(false)
+  requiresLens        Boolean        @default(false)
+  requiresAccessories Boolean        @default(false)
+  defaultDueDays      Int            @default(3)
+  escalationAfterDays Int            @default(2)
+  defaultDepartment   String?
+  stagePolicies       Json           @default("{}")
+  createdById         String         @db.Uuid
+  updatedById         String         @db.Uuid
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  organization        Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch              Branch?        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy           User           @relation("OpticalWorkflowTemplateCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedBy           User           @relation("OpticalWorkflowTemplateUpdater", fields: [updatedById], references: [id], onDelete: Restrict)
+  orders              OpticalOrder[]
 
   @@index([organizationId, branchId, isActive, isDefault])
 }
 
 model OpticalOrderWorkflowStage {
-  id                 String                      @id @default(uuid()) @db.Uuid
-  organizationId     String                      @db.Uuid
-  branchId           String                      @db.Uuid
-  orderId            String                      @db.Uuid
-  code               String
-  label              String
-  sequence           Int
-  status             String                      @default("BLOCKED")
-  required           Boolean                     @default(true)
-  dependsOnCodes     Json                        @default("[]")
-  assignedEmployeeId String?                     @db.Uuid
-  assignedDepartment String?
-  assignedDepartmentId String?                    @db.Uuid
-  assignedRoleId      String?                     @db.Uuid
-  dueAt              DateTime?
-  instructionsSnapshot String?
-  checklistSnapshot  Json                        @default("[]")
-  checklistResults   Json?
-  startedAt          DateTime?
-  completedAt        DateTime?
-  priority           Int                         @default(0)
-  createdAt          DateTime                    @default(now())
-  updatedAt          DateTime                    @updatedAt
-  organization       Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch             Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  order              OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  assignedEmployee   Employee?                   @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
-  assignedDepartmentRecord Department?           @relation(fields: [assignedDepartmentId], references: [id], onDelete: SetNull)
-  assignedRole       Role?                       @relation(fields: [assignedRoleId], references: [id], onDelete: SetNull)
-  events             OpticalOrderWorkflowEvent[]
-  issues             OpticalOrderIssue[]
-  documents          OpticalWorkflowDocument[]
+  id                       String                      @id @default(uuid()) @db.Uuid
+  organizationId           String                      @db.Uuid
+  branchId                 String                      @db.Uuid
+  orderId                  String                      @db.Uuid
+  code                     String
+  label                    String
+  sequence                 Int
+  status                   String                      @default("BLOCKED")
+  required                 Boolean                     @default(true)
+  dependsOnCodes           Json                        @default("[]")
+  dependencySnapshot       Json                        @default("[]")
+  dependencyEvaluation     Json?
+  assignedEmployeeId       String?                     @db.Uuid
+  assignedDepartment       String?
+  assignedDepartmentId     String?                     @db.Uuid
+  assignedRoleId           String?                     @db.Uuid
+  dueAt                    DateTime?
+  instructionsSnapshot     String?
+  checklistSnapshot        Json                        @default("[]")
+  checklistResults         Json?
+  startedAt                DateTime?
+  completedAt              DateTime?
+  executionCycle           Int                         @default(1)
+  notApplicableReason      String?
+  priority                 Int                         @default(0)
+  createdAt                DateTime                    @default(now())
+  updatedAt                DateTime                    @updatedAt
+  organization             Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch                   Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order                    OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  assignedEmployee         Employee?                   @relation(fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  assignedDepartmentRecord Department?                 @relation(fields: [assignedDepartmentId], references: [id], onDelete: SetNull)
+  assignedRole             Role?                       @relation(fields: [assignedRoleId], references: [id], onDelete: SetNull)
+  events                   OpticalOrderWorkflowEvent[]
+  issues                   OpticalOrderIssue[]
+  documents                OpticalWorkflowDocument[]
 
   @@unique([orderId, code])
   @@index([organizationId, branchId, status, dueAt])
@@ -1711,47 +1769,47 @@ model OpticalOrderWorkflowStage {
 }
 
 model OpticalOrderBranchTransfer {
-  id                 String                              @id @default(uuid()) @db.Uuid
-  organizationId     String                              @db.Uuid
-  orderId            String                              @db.Uuid
-  sourceBranchId     String                              @db.Uuid
-  destinationBranchId String                             @db.Uuid
-  requestedById      String                              @db.Uuid
-  dispatchedById     String?                             @db.Uuid
-  receivedById       String?                             @db.Uuid
-  status             OpticalOrderBranchTransferStatus   @default(REQUESTED)
-  requestNote        String?
-  dispatchNote       String?
-  dispatchReference  String?
-  receiptNote        String?
-  receivedByName     String?
-  receiverIdentityRef String?
-  receiverSignatureRef String?
-  returnDispatchedById String?                         @db.Uuid
-  returnReceivedById String?                            @db.Uuid
+  id                      String                           @id @default(uuid()) @db.Uuid
+  organizationId          String                           @db.Uuid
+  orderId                 String                           @db.Uuid
+  sourceBranchId          String                           @db.Uuid
+  destinationBranchId     String                           @db.Uuid
+  requestedById           String                           @db.Uuid
+  dispatchedById          String?                          @db.Uuid
+  receivedById            String?                          @db.Uuid
+  status                  OpticalOrderBranchTransferStatus @default(REQUESTED)
+  requestNote             String?
+  dispatchNote            String?
+  dispatchReference       String?
+  receiptNote             String?
+  receivedByName          String?
+  receiverIdentityRef     String?
+  receiverSignatureRef    String?
+  returnDispatchedById    String?                          @db.Uuid
+  returnReceivedById      String?                          @db.Uuid
   returnDispatchReference String?
-  returnHandedToName String?
-  returnReceivedByName String?
-  returnIdentityRef String?
-  returnSignatureRef String?
-  returnNote        String?
-  requestedAt        DateTime                            @default(now())
-  dispatchedAt       DateTime?
-  receivedAt         DateTime?
-  returnDispatchedAt DateTime?
-  returnReceivedAt   DateTime?
-  createdAt          DateTime                            @default(now())
-  updatedAt          DateTime                            @updatedAt
-  organization       Organization                        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  order              OpticalOrder                        @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  sourceBranch       Branch                              @relation("OpticalTransferSource", fields: [sourceBranchId], references: [id], onDelete: Restrict)
-  destinationBranch  Branch                              @relation("OpticalTransferDestination", fields: [destinationBranchId], references: [id], onDelete: Restrict)
-  requestedBy        User                                @relation("OpticalTransferRequester", fields: [requestedById], references: [id], onDelete: Restrict)
-  dispatchedBy       User?                               @relation("OpticalTransferDispatcher", fields: [dispatchedById], references: [id], onDelete: SetNull)
-  receivedBy         User?                               @relation("OpticalTransferReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
-  returnDispatchedBy User?                               @relation("OpticalTransferReturnDispatcher", fields: [returnDispatchedById], references: [id], onDelete: SetNull)
-  returnReceivedBy   User?                               @relation("OpticalTransferReturnReceiver", fields: [returnReceivedById], references: [id], onDelete: SetNull)
-  receiptDocuments   OpticalWorkflowDocument[]
+  returnHandedToName      String?
+  returnReceivedByName    String?
+  returnIdentityRef       String?
+  returnSignatureRef      String?
+  returnNote              String?
+  requestedAt             DateTime                         @default(now())
+  dispatchedAt            DateTime?
+  receivedAt              DateTime?
+  returnDispatchedAt      DateTime?
+  returnReceivedAt        DateTime?
+  createdAt               DateTime                         @default(now())
+  updatedAt               DateTime                         @updatedAt
+  organization            Organization                     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  order                   OpticalOrder                     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  sourceBranch            Branch                           @relation("OpticalTransferSource", fields: [sourceBranchId], references: [id], onDelete: Restrict)
+  destinationBranch       Branch                           @relation("OpticalTransferDestination", fields: [destinationBranchId], references: [id], onDelete: Restrict)
+  requestedBy             User                             @relation("OpticalTransferRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  dispatchedBy            User?                            @relation("OpticalTransferDispatcher", fields: [dispatchedById], references: [id], onDelete: SetNull)
+  receivedBy              User?                            @relation("OpticalTransferReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+  returnDispatchedBy      User?                            @relation("OpticalTransferReturnDispatcher", fields: [returnDispatchedById], references: [id], onDelete: SetNull)
+  returnReceivedBy        User?                            @relation("OpticalTransferReturnReceiver", fields: [returnReceivedById], references: [id], onDelete: SetNull)
+  receiptDocuments        OpticalWorkflowDocument[]
 
   @@index([organizationId, sourceBranchId, status, requestedAt])
   @@index([organizationId, destinationBranchId, status, requestedAt])
@@ -1759,28 +1817,30 @@ model OpticalOrderBranchTransfer {
 }
 
 model OpticalWorkflowDocument {
-  id             String                    @id @default(uuid()) @db.Uuid
-  organizationId String                    @db.Uuid
-  branchId       String                    @db.Uuid
-  orderId        String                    @db.Uuid
-  stageId        String?                   @db.Uuid
-  branchTransferId String?                 @db.Uuid
-  documentKey    String
-  version        Int                       @default(1)
-  category       String
-  originalName   String
-  storageKey     String                    @unique
-  mediaType      String
-  byteSize       Int
-  sha256         String
-  uploadedById   String                    @db.Uuid
-  uploadedAt     DateTime                  @default(now())
-  organization   Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch         Branch                    @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  order          OpticalOrder              @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  stage          OpticalOrderWorkflowStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
-  branchTransfer OpticalOrderBranchTransfer? @relation(fields: [branchTransferId], references: [id], onDelete: SetNull)
-  uploadedBy     User                      @relation("OpticalWorkflowDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  id               String                      @id @default(uuid()) @db.Uuid
+  organizationId   String                      @db.Uuid
+  branchId         String                      @db.Uuid
+  orderId          String                      @db.Uuid
+  stageId          String?                     @db.Uuid
+  branchTransferId String?                     @db.Uuid
+  documentKey      String
+  version          Int                         @default(1)
+  category         String
+  originalName     String
+  storageKey       String                      @unique
+  mediaType        String
+  byteSize         Int
+  sha256           String
+  uploadedById     String                      @db.Uuid
+  uploadedAt       DateTime                    @default(now())
+  organization     Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch           Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order            OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  stage            OpticalOrderWorkflowStage?  @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  branchTransfer   OpticalOrderBranchTransfer? @relation(fields: [branchTransferId], references: [id], onDelete: SetNull)
+  uploadedBy       User                        @relation("OpticalWorkflowDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  issueEvidence    OpticalOrderIssueEvidence[]
+  operationalTasks OpticalTask[]
 
   @@unique([orderId, documentKey, version])
   @@index([organizationId, branchId, orderId, category, uploadedAt])
@@ -1789,38 +1849,40 @@ model OpticalWorkflowDocument {
 }
 
 model OpticalOrderWorkflowEvent {
-  id                         String                      @id @default(uuid()) @db.Uuid
-  organizationId             String                      @db.Uuid
-  branchId                   String                      @db.Uuid
-  orderId                    String                      @db.Uuid
-  stageId                    String                      @db.Uuid
-  actorId                    String?                     @db.Uuid
-  actorEmployeeId            String?                     @db.Uuid
-  actorNameSnapshot          String
-  roleSnapshot               String?
-  action                     String
-  previousStatus             String?
-  newStatus                  String?
-  previousAssignedEmployeeId String?                     @db.Uuid
-  newAssignedEmployeeId      String?                     @db.Uuid
+  id                                   String                      @id @default(uuid()) @db.Uuid
+  organizationId                       String                      @db.Uuid
+  branchId                             String                      @db.Uuid
+  orderId                              String                      @db.Uuid
+  stageId                              String                      @db.Uuid
+  actorId                              String?                     @db.Uuid
+  actorEmployeeId                      String?                     @db.Uuid
+  actorNameSnapshot                    String
+  roleSnapshot                         String?
+  action                               String
+  previousStatus                       String?
+  newStatus                            String?
+  previousAssignedEmployeeId           String?                     @db.Uuid
+  newAssignedEmployeeId                String?                     @db.Uuid
   previousAssignedEmployeeNameSnapshot String?
-  newAssignedEmployeeNameSnapshot String?
-  previousDueAt              DateTime?
-  newDueAt                   DateTime?
-  notes                      String?
-  relatedEventId             String?                     @db.Uuid
-  createdAt                  DateTime                    @default(now())
-  organization               Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch                     Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  order                      OpticalOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  stage                      OpticalOrderWorkflowStage @relation(fields: [stageId], references: [id], onDelete: Restrict)
-  actor                      User?                       @relation("WorkflowEventActor", fields: [actorId], references: [id], onDelete: SetNull)
-  actorEmployee              Employee?                   @relation(fields: [actorEmployeeId], references: [id], onDelete: SetNull)
-  previousAssignedEmployee   Employee?                   @relation("WorkflowEventPreviousAssignee", fields: [previousAssignedEmployeeId], references: [id], onDelete: SetNull)
-  newAssignedEmployee        Employee?                   @relation("WorkflowEventNewAssignee", fields: [newAssignedEmployeeId], references: [id], onDelete: SetNull)
-  relatedEvent               OpticalOrderWorkflowEvent?  @relation("WorkflowEventCorrection", fields: [relatedEventId], references: [id], onDelete: SetNull)
-  followUpEvents             OpticalOrderWorkflowEvent[] @relation("WorkflowEventCorrection")
-  issues                     OpticalOrderIssue[]
+  newAssignedEmployeeNameSnapshot      String?
+  previousDueAt                        DateTime?
+  newDueAt                             DateTime?
+  notes                                String?
+  checklistResultsSnapshot             Json?
+  relatedEventId                       String?                     @db.Uuid
+  executionCycle                       Int                         @default(1)
+  createdAt                            DateTime                    @default(now())
+  organization                         Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch                               Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order                                OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  stage                                OpticalOrderWorkflowStage   @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  actor                                User?                       @relation("WorkflowEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmployee                        Employee?                   @relation(fields: [actorEmployeeId], references: [id], onDelete: SetNull)
+  previousAssignedEmployee             Employee?                   @relation("WorkflowEventPreviousAssignee", fields: [previousAssignedEmployeeId], references: [id], onDelete: SetNull)
+  newAssignedEmployee                  Employee?                   @relation("WorkflowEventNewAssignee", fields: [newAssignedEmployeeId], references: [id], onDelete: SetNull)
+  relatedEvent                         OpticalOrderWorkflowEvent?  @relation("WorkflowEventCorrection", fields: [relatedEventId], references: [id], onDelete: SetNull)
+  followUpEvents                       OpticalOrderWorkflowEvent[] @relation("WorkflowEventCorrection")
+  issues                               OpticalOrderIssue[]
 
   @@index([organizationId, branchId, createdAt])
   @@index([orderId, createdAt])
@@ -1829,70 +1891,197 @@ model OpticalOrderWorkflowEvent {
 }
 
 model OpticalOrderIssue {
-  id                 String                     @id @default(uuid()) @db.Uuid
-  organizationId     String                     @db.Uuid
-  branchId           String                     @db.Uuid
-  orderId            String                     @db.Uuid
-  stageId            String?                    @db.Uuid
-  linkedEventId      String?                    @db.Uuid
-  issueNumber        String                     @unique
-  category           String
-  severity           String                     @default("NORMAL")
-  status             String                     @default("OPEN")
-  description        String
-  reportedById       String                     @db.Uuid
-  assignedEmployeeId String?                    @db.Uuid
-  rootCause          String?
-  correctiveAction   String?
-  resolutionNotes    String?
-  finalReviewerId    String?                    @db.Uuid
-  dueAt              DateTime?
-  resolvedAt         DateTime?
-  createdAt          DateTime                   @default(now())
-  updatedAt          DateTime                   @updatedAt
-  organization       Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch             Branch                     @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  order              OpticalOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  stage              OpticalOrderWorkflowStage? @relation(fields: [stageId], references: [id], onDelete: Restrict)
-  linkedEvent        OpticalOrderWorkflowEvent? @relation(fields: [linkedEventId], references: [id], onDelete: SetNull)
-  reporter           User                       @relation("OpticalIssueReporter", fields: [reportedById], references: [id], onDelete: Restrict)
-  assignedEmployee   Employee?                  @relation("OpticalIssueAssignee", fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
-  finalReviewer      User?                      @relation("OpticalIssueReviewer", fields: [finalReviewerId], references: [id], onDelete: SetNull)
+  id                    String                         @id @default(uuid()) @db.Uuid
+  organizationId        String                         @db.Uuid
+  branchId              String                         @db.Uuid
+  orderId               String                         @db.Uuid
+  stageId               String?                        @db.Uuid
+  linkedEventId         String?                        @db.Uuid
+  issueNumber           String                         @unique
+  category              String
+  subcategory           String?
+  severity              String                         @default("NORMAL")
+  status                String                         @default("OPEN")
+  blockScope            String                         @default("TASK")
+  affectedResources     Json                           @default("[]")
+  affectedTaskCodes     Json                           @default("[]")
+  affectedOrderItemIds  Json                           @default("[]")
+  rootCauseCategory     String?
+  supplierReference     String?
+  customerReference     String?
+  shipmentReference     String?
+  detectionDate         DateTime                       @default(now())
+  operationalImpact     Json                           @default("{}")
+  financialImpact       Decimal?                       @db.Decimal(14, 2)
+  deliveryImpactHours   Int?
+  qualityImpact         String?
+  description           String
+  reportedById          String                         @db.Uuid
+  assignedEmployeeId    String?                        @db.Uuid
+  rootCause             String?
+  investigationFindings String?
+  correctiveAction      String?
+  correctionPerformed   String?
+  preventiveAction      String?
+  resolutionNotes       String?
+  verificationMethod    String?
+  verificationResult    String?
+  correctionSubmittedAt DateTime?
+  actualCompletionAt    DateTime?
+  verifiedAt            DateTime?
+  recurrenceOfId        String?                        @db.Uuid
+  responsibleEmployeeId String?                        @db.Uuid
+  finalReviewerId       String?                        @db.Uuid
+  dueAt                 DateTime?
+  expectedCompletionAt  DateTime?
+  resolvedAt            DateTime?
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+  organization          Organization                   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch                Branch                         @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order                 OpticalOrder                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  stage                 OpticalOrderWorkflowStage?     @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  linkedEvent           OpticalOrderWorkflowEvent?     @relation(fields: [linkedEventId], references: [id], onDelete: SetNull)
+  reporter              User                           @relation("OpticalIssueReporter", fields: [reportedById], references: [id], onDelete: Restrict)
+  assignedEmployee      Employee?                      @relation("OpticalIssueAssignee", fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  finalReviewer         User?                          @relation("OpticalIssueReviewer", fields: [finalReviewerId], references: [id], onDelete: SetNull)
+  recurrenceOf          OpticalOrderIssue?             @relation("OpticalIssueRecurrence", fields: [recurrenceOfId], references: [id], onDelete: SetNull)
+  recurrences           OpticalOrderIssue[]            @relation("OpticalIssueRecurrence")
+  responsibleEmployee   Employee?                      @relation("OpticalIssueResponsible", fields: [responsibleEmployeeId], references: [id], onDelete: SetNull)
+  correctiveActions     OpticalIssueCorrectiveAction[]
+  tasks                 OpticalTask[]
+  evidence              OpticalOrderIssueEvidence[]
+  history               OpticalOrderIssueEvent[]
 
   @@index([organizationId, branchId, status, severity])
   @@index([orderId, createdAt])
   @@index([assignedEmployeeId, status, dueAt])
+  @@index([organizationId, status, blockScope, severity])
+  @@index([recurrenceOfId, createdAt])
+}
+
+model OpticalIssueNumberSequence {
+  id        String @id @default(uuid()) @db.Uuid
+  year      Int    @unique
+  lastValue Int    @default(0)
+}
+
+model OpticalOrderIssueEvent {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  branchId       String            @db.Uuid
+  orderId        String            @db.Uuid
+  issueId        String            @db.Uuid
+  actorId        String?           @db.Uuid
+  action         String
+  fromStatus     String?
+  toStatus       String?
+  note           String?
+  metadata       Json              @default("{}")
+  createdAt      DateTime          @default(now())
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch         Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order          OpticalOrder      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  issue          OpticalOrderIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  actor          User?             @relation("OpticalIssueEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([issueId, createdAt])
+  @@index([organizationId, branchId, createdAt])
+}
+
+model OpticalIssueCorrectiveAction {
+  id                String                      @id @default(uuid()) @db.Uuid
+  organizationId    String                      @db.Uuid
+  branchId          String                      @db.Uuid
+  orderId           String                      @db.Uuid
+  issueId           String                      @db.Uuid
+  assigneeId        String?                     @db.Uuid
+  createdById       String                      @db.Uuid
+  type              String
+  title             String
+  description       String
+  status            String                      @default("OPEN")
+  dueAt             DateTime?
+  submittedAt       DateTime?
+  completedAt       DateTime?
+  completionNotes   String?
+  verificationNotes String?
+  verifiedById      String?                     @db.Uuid
+  verifiedAt        DateTime?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  organization      Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch            Branch                      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order             OpticalOrder                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  issue             OpticalOrderIssue           @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  assignee          Employee?                   @relation("OpticalIssueActionAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  creator           User                        @relation("OpticalIssueActionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  evidence          OpticalOrderIssueEvidence[]
+
+  @@index([organizationId, branchId, status, dueAt])
+  @@index([issueId, status])
+  @@index([assigneeId, status, dueAt])
+}
+
+model OpticalOrderIssueEvidence {
+  id                 String                        @id @default(uuid()) @db.Uuid
+  organizationId     String                        @db.Uuid
+  branchId           String                        @db.Uuid
+  orderId            String                        @db.Uuid
+  issueId            String                        @db.Uuid
+  documentId         String                        @db.Uuid
+  correctiveActionId String?                       @db.Uuid
+  uploadedById       String                        @db.Uuid
+  evidenceType       String
+  description        String?
+  createdAt          DateTime                      @default(now())
+  organization       Organization                  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch             Branch                        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order              OpticalOrder                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  issue              OpticalOrderIssue             @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  document           OpticalWorkflowDocument       @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  correctiveAction   OpticalIssueCorrectiveAction? @relation(fields: [correctiveActionId], references: [id], onDelete: Cascade)
+  uploadedBy         User                          @relation("OpticalIssueEvidenceUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@unique([issueId, documentId])
+  @@index([organizationId, branchId, issueId, createdAt])
 }
 
 model CustomerReturn {
-  id             String               @id @default(uuid()) @db.Uuid
-  organizationId String               @db.Uuid
-  branchId       String               @db.Uuid
-  customerId     String               @db.Uuid
-  saleId         String               @db.Uuid
-  number         String               @unique
-  type           String               @default("RETURN")
-  status         CustomerReturnStatus @default(REQUESTED)
-  reason         String
-  refundAmount   Decimal              @default(0) @db.Decimal(14, 2)
-  resolution     String?
-  createdById    String               @db.Uuid
-  reviewedById   String?              @db.Uuid
-  createdAt      DateTime             @default(now())
-  reviewedAt     DateTime?
-  completedAt    DateTime?
-  organization   Organization         @relation(fields: [organizationId], references: [id])
-  branch         Branch               @relation(fields: [branchId], references: [id])
-  customer       Customer             @relation(fields: [customerId], references: [id])
-  sale           Sale                 @relation(fields: [saleId], references: [id], onDelete: Restrict)
-  createdBy      User                 @relation("ReturnCreator", fields: [createdById], references: [id])
-  reviewedBy     User?                @relation("ReturnReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
-  items          CustomerReturnItem[]
-  creditNote     CreditNote?
+  id              String               @id @default(uuid()) @db.Uuid
+  organizationId  String               @db.Uuid
+  branchId        String               @db.Uuid
+  customerId      String               @db.Uuid
+  saleId          String               @db.Uuid
+  opticalOrderId  String?              @db.Uuid
+  handoverEventId String?              @db.Uuid
+  number          String               @unique
+  type            String               @default("RETURN")
+  status          CustomerReturnStatus @default(REQUESTED)
+  reason          String
+  refundAmount    Decimal              @default(0) @db.Decimal(14, 2)
+  resolution      String?
+  createdById     String               @db.Uuid
+  reviewedById    String?              @db.Uuid
+  createdAt       DateTime             @default(now())
+  reviewedAt      DateTime?
+  completedAt     DateTime?
+  organization    Organization         @relation(fields: [organizationId], references: [id])
+  branch          Branch               @relation(fields: [branchId], references: [id])
+  customer        Customer             @relation(fields: [customerId], references: [id])
+  sale            Sale                 @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  opticalOrder    OpticalOrder?        @relation(fields: [opticalOrderId], references: [id], onDelete: SetNull)
+  handoverEvent   OpticalCustodyEvent? @relation(fields: [handoverEventId], references: [id], onDelete: SetNull)
+  createdBy       User                 @relation("ReturnCreator", fields: [createdById], references: [id])
+  reviewedBy      User?                @relation("ReturnReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  items           CustomerReturnItem[]
+  creditNote      CreditNote?
 
   @@index([organizationId, status, createdAt])
   @@index([branchId, createdAt])
   @@index([customerId, createdAt])
+  @@index([opticalOrderId, status, createdAt])
+  @@index([handoverEventId])
 }
 
 model CreditNote {
@@ -2181,8 +2370,8 @@ model LabJob {
   createdBy                   User?                        @relation("LabJobCreator", fields: [createdById], references: [id], onDelete: SetNull)
   events                      LabJobEvent[]
   lensProcurementRequirements LensProcurementRequirement[]
-  timers                       LabTimerEntry[]
-  tasks                        OpticalTask[]
+  timers                      LabTimerEntry[]
+  tasks                       OpticalTask[]
 
   @@index([organizationId, status])
   @@index([branchId, status, dueDate])
@@ -2229,13 +2418,76 @@ model LabTimerEntry {
   @@index([employeeId, status, startedAt])
 }
 
+model OpticalTaskWorkSession {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @db.Uuid
+  branchId        String        @db.Uuid
+  orderId         String?       @db.Uuid
+  taskId          String        @db.Uuid
+  employeeId      String        @db.Uuid
+  startedById     String        @db.Uuid
+  endedById       String?       @db.Uuid
+  sessionType     String        @default("ACTIVE_WORK")
+  startedAt       DateTime      @default(now())
+  endedAt         DateTime?
+  durationSeconds Int?
+  note            String?
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch          Branch        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order           OpticalOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  task            OpticalTask   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  employee        Employee      @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  startedBy       User          @relation("TaskWorkSessionStarter", fields: [startedById], references: [id], onDelete: Restrict)
+  endedBy         User?         @relation("TaskWorkSessionEnder", fields: [endedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, branchId, taskId, startedAt])
+  @@index([employeeId, endedAt, startedAt])
+  @@index([orderId, sessionType, startedAt])
+}
+
+model OpticalOrderCostRecord {
+  id               String        @id @default(uuid()) @db.Uuid
+  organizationId   String        @db.Uuid
+  branchId         String        @db.Uuid
+  orderId          String?       @db.Uuid
+  taskId           String?       @db.Uuid
+  supplierId       String?       @db.Uuid
+  createdById      String        @db.Uuid
+  category         String
+  direction        String        @default("COST")
+  sourceType       String
+  sourceId         String
+  originalAmount   Decimal       @db.Decimal(14, 2)
+  currencyCode     String        @db.VarChar(3)
+  exchangeRate     Decimal       @default(1) @db.Decimal(14, 6)
+  baseAmount       Decimal       @db.Decimal(14, 2)
+  baseCurrencyCode String        @db.VarChar(3)
+  isEstimate       Boolean       @default(false)
+  occurredAt       DateTime      @default(now())
+  description      String
+  metadata         Json          @default("{}")
+  createdAt        DateTime      @default(now())
+  organization     Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch           Branch        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order            OpticalOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  task             OpticalTask?  @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  supplier         Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  createdBy        User          @relation("OpticalCostCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, sourceType, sourceId, category])
+  @@index([organizationId, branchId, occurredAt])
+  @@index([orderId, isEstimate, category])
+  @@index([taskId, category])
+  @@index([supplierId, occurredAt])
+}
+
 model OpticalCustodyEvent {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid
-  branchId       String       @db.Uuid
-  orderId        String       @db.Uuid
-  actorId        String       @db.Uuid
-  receiverId     String?      @db.Uuid
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  branchId       String           @db.Uuid
+  orderId        String           @db.Uuid
+  actorId        String           @db.Uuid
+  receiverId     String?          @db.Uuid
   eventType      String
   status         String
   handedToName   String?
@@ -2243,46 +2495,99 @@ model OpticalCustodyEvent {
   identityRef    String?
   signatureRef   String?
   note           String?
-  occurredAt     DateTime     @default(now())
-  createdAt      DateTime     @default(now())
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch         Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  order          OpticalOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  actor          User         @relation("CustodyActor", fields: [actorId], references: [id])
-  receiver       User?        @relation("CustodyReceiver", fields: [receiverId], references: [id])
+  occurredAt     DateTime         @default(now())
+  createdAt      DateTime         @default(now())
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch         Branch           @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order          OpticalOrder     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  returns        CustomerReturn[]
+  actor          User             @relation("CustodyActor", fields: [actorId], references: [id])
+  receiver       User?            @relation("CustodyReceiver", fields: [receiverId], references: [id])
 
   @@index([organizationId, branchId, orderId, occurredAt])
   @@index([orderId, eventType, occurredAt])
 }
 
 model OpticalTask {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid
-  branchId       String       @db.Uuid
-  assigneeId     String?      @db.Uuid
-  creatorId      String       @db.Uuid
-  orderId        String?      @db.Uuid
-  labJobId       String?      @db.Uuid
-  title          String
-  description    String?
-  type           String
-  status         String       @default("OPEN")
-  priority       String       @default("NORMAL")
-  dueAt          DateTime?
-  completedAt    DateTime?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  branch         Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  assignee       Employee?    @relation("OpticalTaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  creator        User         @relation("OpticalTaskCreator", fields: [creatorId], references: [id])
-  order          OpticalOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  labJob         LabJob?      @relation(fields: [labJobId], references: [id], onDelete: SetNull)
+  id                 String                   @id @default(uuid()) @db.Uuid
+  organizationId     String                   @db.Uuid
+  branchId           String                   @db.Uuid
+  assigneeId         String?                  @db.Uuid
+  creatorId          String                   @db.Uuid
+  orderId            String?                  @db.Uuid
+  labJobId           String?                  @db.Uuid
+  title              String
+  description        String?
+  type               String
+  status             String                   @default("OPEN")
+  priority           String                   @default("NORMAL")
+  dueAt              DateTime?
+  completedAt        DateTime?
+  triggerReason      String?
+  triggerRecordId    String?
+  context            Json?
+  relatedIssueId     String?                  @db.Uuid
+  relatedTaskId      String?                  @db.Uuid
+  approvalRequired   Boolean                  @default(false)
+  approvedById       String?                  @db.Uuid
+  approvedAt         DateTime?
+  completionNotes    String?
+  completedById      String?                  @db.Uuid
+  evidenceDocumentId String?                  @db.Uuid
+  financialImpact    Decimal?                 @db.Decimal(14, 2)
+  result             String?
+  effectiveAt        DateTime?
+  expiresAt          DateTime?
+  slaPolicyId        String?                  @db.Uuid
+  slaEscalationLevel Int                      @default(0)
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  organization       Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch             Branch                   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  assignee           Employee?                @relation("OpticalTaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  creator            User                     @relation("OpticalTaskCreator", fields: [creatorId], references: [id])
+  order              OpticalOrder?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  labJob             LabJob?                  @relation(fields: [labJobId], references: [id], onDelete: SetNull)
+  relatedIssue       OpticalOrderIssue?       @relation(fields: [relatedIssueId], references: [id], onDelete: SetNull)
+  relatedTask        OpticalTask?             @relation("OpticalTaskRework", fields: [relatedTaskId], references: [id], onDelete: SetNull)
+  followUpTasks      OpticalTask[]            @relation("OpticalTaskRework")
+  approvedBy         User?                    @relation("OpticalTaskApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  completedBy        User?                    @relation("OpticalTaskCompleter", fields: [completedById], references: [id], onDelete: SetNull)
+  evidenceDocument   OpticalWorkflowDocument? @relation(fields: [evidenceDocumentId], references: [id], onDelete: SetNull)
+  history            OpticalTaskEvent[]
+  workSessions       OpticalTaskWorkSession[]
+  costRecords        OpticalOrderCostRecord[]
+  slaPolicy          OpticalSlaPolicy?        @relation(fields: [slaPolicyId], references: [id], onDelete: SetNull)
 
   @@index([organizationId, branchId, status, dueAt])
   @@index([assigneeId, status, dueAt])
   @@index([orderId, status])
   @@index([labJobId, status])
+  @@index([relatedIssueId, status])
+  @@index([relatedTaskId, status])
+  @@index([orderId, type, triggerRecordId, status])
+  @@index([approvalRequired, status, dueAt])
+}
+
+model OpticalTaskEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  branchId       String       @db.Uuid
+  taskId         String       @db.Uuid
+  actorId        String?      @db.Uuid
+  action         String
+  fromStatus     String?
+  toStatus       String?
+  note           String?
+  metadata       Json         @default("{}")
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch         Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  task           OpticalTask  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor          User?        @relation("OpticalTaskEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([taskId, createdAt])
+  @@index([organizationId, branchId, createdAt])
 }
 
 model LensReservation {
@@ -2686,12 +2991,49 @@ model UserNotification {
   sourceId       String
   createdAt      DateTime     @default(now())
   readAt         DateTime?
+  dismissedAt    DateTime?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   branch         Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   @@unique([userId, type, sourceId])
-  @@index([organizationId, userId, readAt, createdAt])
+  @@index([organizationId, userId, dismissedAt, readAt, createdAt])
+}
+
+model NotificationPreference {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  eventType      String
+  channel        String       @default("IN_APP")
+  enabled        Boolean      @default(true)
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch         Branch?      @relation(fields: [branchId], references: [id])
+  branchId       String?      @db.Uuid
+
+  @@unique([userId, eventType, channel])
+  @@index([organizationId, eventType, enabled])
+}
+
+model OpticalSlaPolicy {
+  id                  String        @id @default(uuid()) @db.Uuid
+  organizationId      String        @db.Uuid
+  branchId            String?       @db.Uuid
+  taskType            String
+  targetMinutes       Int
+  pauseSessionTypes   Json          @default("[\"WAIT_SUPPLIER\",\"WAIT_CUSTOMER\",\"WAIT_MATERIAL\"]")
+  escalationMinutes   Json          @default("[0,60,240,480]")
+  escalationRoleCodes Json          @default("[]")
+  isActive            Boolean       @default(true)
+  updatedAt           DateTime      @updatedAt
+  createdAt           DateTime      @default(now())
+  organization        Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch              Branch?       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  tasks               OpticalTask[]
+
+  @@index([organizationId, branchId, taskType, isActive])
 }
 
 model RecurringExpense {
