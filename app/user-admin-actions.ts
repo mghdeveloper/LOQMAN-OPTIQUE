@@ -328,7 +328,10 @@ export async function createPasswordResetLinkAction(userId: string) {
   return { success: `One-time reset link created for ${target.fullName}. It expires in one hour.`, resetUrl };
 }
 
-export async function resetPasswordAction(_previous: { error?: string; success?: string }, formData: FormData) {
+export async function resetPasswordAction(
+  _previous: { error?: string; success?: string },
+  formData: FormData,
+): Promise<{ error?: string; success?: string }> {
   const parsed = z.object({
     token: z.string().min(20).max(100),
     email: z.email().max(254).transform((value) => value.toLowerCase()),
