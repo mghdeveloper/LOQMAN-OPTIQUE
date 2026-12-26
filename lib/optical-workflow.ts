@@ -86,6 +86,33 @@ export const WORKFLOW_STAGE_LABELS: Record<string, string> = {
   DELIVERED: "Delivered to customer",
 };
 
+export function getWorkflowStageCompletionLabel(code: string, isMainHubOrder = false) {
+  const labels: Record<string, string> = {
+    DOCUMENT_PREPARATION: "Complete order file and queue branch delivery",
+    FRAME_REQUEST: "Confirm frame sourced and inspected",
+    INSURANCE_PROCESSING: "Confirm insurance paperwork processed",
+    LENS_PROCUREMENT: "Confirm lenses ordered and verified",
+    ACCESSORIES: "Confirm accessories packed with order",
+    OUTBOUND_DELIVERY: "Dispatch order to main branch",
+    MAIN_BRANCH_RECEPTION: "Confirm received at main branch",
+    LENS_SPECS_FORWARD: "Send verified prescription to lens coordinator",
+    LENS_SUPPLIER_ORDER: "Place lens order with supplier",
+    LENS_VERIFICATION: "Approve lenses and queue lab work",
+    LAB_CUTTING_FITTING: "Confirm cutting and fitting complete",
+    ASSEMBLY: "Confirm assembly and send to quality check",
+    FINAL_ASSEMBLY: "Finish assembly and send to quality check",
+    FINAL_QUALITY_CONTROL: "Pass final quality check and notify sales",
+    FINAL_QC: isMainHubOrder ? "Pass quality check and notify sales" : "Pass quality check and dispatch to branch",
+    READY_FOR_CUSTOMER: "Confirm order ready for customer",
+    CUSTOMER_NOTIFICATION: "Record customer notification",
+    DELIVERED: "Confirm customer received the order",
+    CUSTOMER_DELIVERY: "Confirm customer handover and close order",
+    RETURN_DELIVERY: "Dispatch finished order to originating branch",
+    BRANCH_RECEPTION: "Confirm finished order received at branch",
+  };
+  return labels[code] ?? "Complete this workflow step";
+}
+
 export const WORKFLOW_STAGE_PLAYBOOKS: Record<string, { instructions: string; checklist: string[] }> = {
   ORDER_REGISTRATION: { instructions: "Verify the customer, branch, prescription and requested work before routing the order.", checklist: [] },
   DOCUMENT_PREPARATION: { instructions: "Prepare a complete, legible order file before sending the work forward.", checklist: ["Prescription and customer details match.", "Required insurance and warranty paperwork is present.", "Order notes explain any special customer request."] },

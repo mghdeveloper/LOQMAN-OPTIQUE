@@ -14,7 +14,7 @@ import { decrementInventoryWithBatches } from "@/lib/inventory-batches";
 import { hasPassedLaboratoryQualityCheck, type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
 import { canUpdateInsuranceRequestStatus } from "@/lib/insurance-request-workflow";
 import { recordAutomaticInsuranceTax } from "@/lib/insurance-tax";
-import { ALL_WORKFLOW_STAGE_CODES, OPTICAL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTransitionOpticalIssue, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked } from "@/lib/optical-workflow";
+import { ALL_WORKFLOW_STAGE_CODES, OPTICAL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canTransitionOpticalIssue, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked } from "@/lib/optical-workflow";
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
 import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, STAGE_CODE_TO_PERMISSION, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
@@ -1237,6 +1237,7 @@ export async function createOpticalOrderAction(input: {
   branchId: string;
   assignedEmployeeId: string;
   mainHubReceiverEmployeeId?: string;
+  paperworkInvoiceReference?: string;
   assignToCurrentEmployee?: boolean;
   prescriptionId: string;
   requiresFrame: boolean;
@@ -1262,6 +1263,7 @@ export async function createOpticalOrderAction(input: {
     branchId: z.uuid(),
     assignedEmployeeId: z.union([z.uuid(), z.literal("")]),
     mainHubReceiverEmployeeId: z.union([z.uuid(), z.literal("")]).optional(),
+    paperworkInvoiceReference: z.string().trim().max(100).optional().default(""),
     assignToCurrentEmployee: z.boolean().optional(),
     prescriptionId: z.union([z.uuid(), z.literal("")]),
     requiresFrame: z.boolean(),
@@ -1464,6 +1466,7 @@ export async function createOpticalOrderAction(input: {
         prescriptionSnapshot: prescription ? { od: prescription.od as Prisma.InputJsonValue, os: prescription.os as Prisma.InputJsonValue, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() } : Prisma.JsonNull,
         expectedAt: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
         notes: parsed.data.notes || null,
+        paperworkInvoiceReference: parsed.data.paperworkInvoiceReference || null,
         items: {
           create: lines.map(({ productId, variantId, description, quantity, unitPrice, catalogUnitPrice, isManualPrice, unitCostSnapshot }) => ({
             productId,
@@ -2426,7 +2429,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         if (stage.status !== "READY") throw new Error("Only a ready stage can be started.");
         nextStatus = "IN_PROGRESS";
       } else if (parsed.data.action === "COMPLETE" || parsed.data.action === "RECEIVE") {
-        if (parsed.data.action === "RECEIVE" ? stage.status !== "READY" : !canCompleteOpticalWorkflowStage(stage.status)) {
+        if (parsed.data.action === "RECEIVE" ? stage.status !== "READY" : !["READY", "IN_PROGRESS"].includes(stage.status)) {
           throw new Error(parsed.data.action === "RECEIVE" ? "Only a ready main-branch reception can be confirmed." : "Start this workflow step before completing it.");
         }
         const checklistItems = Array.isArray(stage.checklistSnapshot)
@@ -2632,7 +2635,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           assignedDepartmentId,
           assignedRoleId,
           dueAt: nextDueAt,
-          ...(parsed.data.action === "START" || parsed.data.action === "RECEIVE" ? { startedAt: new Date() } : {}),
+          ...(parsed.data.action === "START" || parsed.data.action === "RECEIVE" || (parsed.data.action === "COMPLETE" && stage.status === "READY") ? { startedAt: new Date() } : {}),
           ...(parsed.data.action === "REOPEN" ? { completedAt: null, startedAt: null, checklistResults: Prisma.DbNull } : {}),
           ...(["COMPLETE", "RECEIVE", "SKIP"].includes(parsed.data.action) ? { completedAt: new Date() } : {}),
           ...(["COMPLETE", "RECEIVE"].includes(parsed.data.action) ? { checklistResults: parsed.data.checklistResults as Prisma.InputJsonValue } : {}),

@@ -28,6 +28,7 @@ import { LensProcurementWorkspace, type LensProcurementRequirementOption } from 
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import type { OpticalWorkflowTemplateOption } from "@/components/optical-workflow-template-manager";
 import { getOpticalWorkspaceOrderPriority } from "@/lib/optical-workflow";
+import { getWorkflowStageCompletionLabel } from "@/lib/optical-workflow";
 import { WORKSPACE_QUEUE_META, type WorkspaceQueueKey } from "@/lib/optical-workflow-permissions";
 
 function formatPrescriptionSummary(raw: string | null): string | null {
@@ -72,6 +73,7 @@ type WorkspaceTask = {
   isClaimable: boolean;
   dueAt: string | null;
   startedAt: string | null;
+  sequence: number;
   required: boolean;
   instructions: string;
   checklist: string[];
@@ -88,6 +90,7 @@ type WorkspaceTask = {
     customer: string;
     branch: string;
     branchId: string;
+    paperworkInvoiceReference: string | null;
     isHubOrder?: boolean;
     warrantyIncluded?: boolean;
     warrantyDetails?: string | null;
@@ -574,6 +577,7 @@ export function MyWorkspace({
               {order.warrantyIncluded && <span className="status-pill status-completed"><LocalizedText>Warranty</LocalizedText>{order.warrantyExpiresAt ? ` · ${dateFormatter.format(new Date(order.warrantyExpiresAt))}` : ""}</span>}
               {order.hasManualPrice && <span className="status-pill status-rejected"><LocalizedText>Manual price</LocalizedText></span>}
               {order.expectedAt && <span><LocalizedText>Expected</LocalizedText> {dateFormatter.format(new Date(order.expectedAt))}</span>}
+              {order.paperworkInvoiceReference && <span><LocalizedText>Paperwork invoice ID</LocalizedText>: {order.paperworkInvoiceReference}</span>}
               <span><LocalizedText>steps complete</LocalizedText>: {passedSteps}/{order.workflowStages.length}</span>
               {balance > 0 && <span><LocalizedText>Balance</LocalizedText>: {balance.toFixed(2)} {baseCurrencyCode}</span>}
               {overdueSteps > 0 && <span className="summary-alert"><AlertTriangle size={13}/>{overdueSteps} <LocalizedText>Overdue steps</LocalizedText></span>}
@@ -645,7 +649,7 @@ export function MyWorkspace({
               const isInProgress = task.status === "IN_PROGRESS";
               return <section className={`my-workspace-stage is-${task.status.toLowerCase().replaceAll("_", "-")}${isOverdue ? " is-overdue" : ""}`} key={task.id}>
                 <div className="my-workspace-stage-heading">
-                  <div><h3><LocalizedText>{task.label}</LocalizedText></h3></div>
+                  <div className="my-workspace-stage-title"><span className="workflow-stage-index">{String(task.sequence).padStart(2, "0")}</span><div><h3><LocalizedText>{task.label}</LocalizedText></h3><span className="workflow-order-identifier">{order.number}</span></div></div>
                   <div className="my-workspace-stage-badges">
                     <span className={`status-pill status-${task.status.toLowerCase()}`}><LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></span>
                     <span className="status-pill status-current-assignment"><LocalizedText>{task.isClaimable ? "Available to claim" : "Assigned to you"}</LocalizedText></span>
@@ -734,15 +738,13 @@ export function MyWorkspace({
                   <label className="span-two"><LocalizedText>Handover note (optional)</LocalizedText><input name="note" maxLength={500}/></label>
                   <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm customer received order</LocalizedText></button>
                 </form>}
-                {canAct && task.code === "CUSTOMER_DELIVERY" && task.status === "READY" && <div className="my-workspace-stage-actions">
-                  <button className="secondary-button" type="button" disabled={busy} onClick={() => void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "START", notes: "" }), `#optical-order-${order.id}`)}><LocalizedText>Start handover</LocalizedText></button>
-                </div>}
-                {canAct && task.code === "CUSTOMER_DELIVERY" && isInProgress && balance === 0 && openIssues.length === 0 && <form className="my-workspace-handover" onSubmit={(event) => {
+                {canAct && task.code === "CUSTOMER_DELIVERY" && ["READY", "IN_PROGRESS"].includes(task.status) && balance === 0 && openIssues.length === 0 && <form className="my-workspace-handover" onSubmit={(event) => {
                   event.preventDefault();
                   const form = new FormData(event.currentTarget);
                   void run(() => updateOpticalOrderWorkflowStageAction({
                     stageId: task.id,
                     action: "COMPLETE",
+                    checklistResults: Object.fromEntries(task.checklist.map((item) => [item, form.get(`check-${item}`) === "on"])),
                     handedToName: String(form.get("handedToName") ?? ""),
                     receivedByName: String(form.get("receivedByName") ?? ""),
                     identityRef: String(form.get("identityRef") ?? ""),
@@ -750,13 +752,14 @@ export function MyWorkspace({
                     notes: String(form.get("note") ?? ""),
                   }), `#optical-order-${order.id}`);
                 }}>
+                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
                   <strong><LocalizedText>Confirm customer handover</LocalizedText>{order.warrantyIncluded ? <> · <LocalizedText>Include warranty card</LocalizedText></> : ""}</strong>
                   <label><LocalizedText>Released by</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2}/></label>
                   <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={order.customer} required minLength={2}/></label>
                   <label><LocalizedText>Identity reference</LocalizedText><input name="identityRef" maxLength={100}/></label>
                   <label><LocalizedText>Signed receipt reference</LocalizedText><input name="signatureRef" maxLength={200}/></label>
                   <label className="span-two"><LocalizedText>Handover & warranty note (optional)</LocalizedText><input name="note" maxLength={500}/></label>
-                  <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm customer received order</LocalizedText></button>
+                  <button className="primary-button action-button" disabled={busy}><LocalizedText>{getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
                 </form>}
                 {canAct && task.code === "MAIN_BRANCH_RECEPTION" && task.status === "READY" && <form className="my-workspace-complete-step" onSubmit={(event) => {
                   event.preventDefault();
@@ -770,8 +773,7 @@ export function MyWorkspace({
                   <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm receipt</LocalizedText></button>
                 </form>}
                 {canAct && task.code !== "DELIVERED" && task.code !== "CUSTOMER_DELIVERY" && task.code !== "MAIN_BRANCH_RECEPTION" && <div className="my-workspace-stage-actions">
-                  {task.status === "READY" && <button className="secondary-button" type="button" disabled={busy} onClick={() => void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "START", notes: "" }), `#optical-order-${order.id}`)}><LocalizedText>Start step</LocalizedText></button>}
-                  {isInProgress && <form className="my-workspace-complete-step" onSubmit={(event) => {
+                  {["READY", "IN_PROGRESS"].includes(task.status) && <form className="my-workspace-complete-step" onSubmit={(event) => {
                     event.preventDefault();
                     const form = new FormData(event.currentTarget);
                     void run(() => updateOpticalOrderWorkflowStageAction({
@@ -793,7 +795,7 @@ export function MyWorkspace({
                     {["MAIN_BRANCH_RECEPTION", "BRANCH_RECEPTION"].includes(task.code) && <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={employeeName} required minLength={2}/></label>}
                     {task.code === "LENS_SUPPLIER_ORDER" && <label><LocalizedText>Supplier order reference / invoice</LocalizedText><input name="supplierReference" maxLength={120}/></label>}
                     {["FRAME_REQUEST", "CUSTOMER_NOTIFICATION", "LENS_VERIFICATION", "FINAL_ASSEMBLY", "FINAL_QC", "BRANCH_RECEPTION"].includes(task.code) && <label><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : task.code === "LENS_VERIFICATION" ? "Lens verification notes (checked OD/OS, coating, diameter vs order)" : task.code === "FINAL_ASSEMBLY" ? "Assembly, cleaning, case & accessories note" : task.code === "FINAL_QC" ? "Final quality inspection notes" : task.code === "BRANCH_RECEPTION" ? "Arrival condition note" : "Frame work and inspection notes"}</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "FRAME_REQUEST" ? 10 : 3} required={["FRAME_REQUEST", "CUSTOMER_NOTIFICATION"].includes(task.code)} placeholder={t("Add step notes")}/></label>}
-                    <button className="primary-button action-button" disabled={busy}><LocalizedText>{task.code === "LENS_SPECS_FORWARD" ? "Forward specs to supplier coordinator" : task.code === "LENS_VERIFICATION" ? "Confirm lenses match order & queue for lab" : task.code === "FINAL_QC" ? (order.isHubOrder ? "Pass QC & send to sales" : "Pass QC & queue return delivery") : task.code === "BRANCH_RECEPTION" ? "Confirm received in good condition" : "Complete this step"}</LocalizedText></button>
+                    <button className="primary-button action-button" disabled={busy}><LocalizedText>{getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
                   </form>}
                   {isInProgress && task.code === "LENS_VERIFICATION" && <button className="text-button danger-text" type="button" disabled={busy} onClick={() => {
                     const reason = window.prompt(t("Describe lens mismatch or defect to return to supplier coordinator:"));

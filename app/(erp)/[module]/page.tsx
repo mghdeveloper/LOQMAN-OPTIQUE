@@ -1642,6 +1642,7 @@ export default async function ModulePage({ params, searchParams }: {
           paidAmount: order.sale?.paidAmount.toString() ?? order.paidAmount.toString(),
           invoiceId: order.sale?.id ?? null,
           invoiceNumber: order.sale?.number ?? null,
+          paperworkInvoiceReference: order.paperworkInvoiceReference,
           expectedAt: order.expectedAt?.toISOString() ?? null,
           createdAt: order.createdAt.toISOString(),
           branch: order.branch.name,
