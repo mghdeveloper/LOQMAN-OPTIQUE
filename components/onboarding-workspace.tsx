@@ -21,6 +21,7 @@ import {
   validateBranchAccountingAction,
   validateBranchIntegrationsAction,
 } from "@/app/onboarding-actions";
+import { openCashSessionAction } from "@/app/management-actions";
 import { useI18n } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
 
@@ -45,6 +46,7 @@ type Branch = {
   status: string;
   onboardingStatus: string;
   cashRegisterName: string;
+  cashRegisterActive: boolean;
   paymentMethods: string[];
   invoicePrefix: string;
   taxRate: string;
@@ -74,6 +76,7 @@ type Props = {
   canManageInventory: boolean;
   canManageAccounting: boolean;
   canManageBranches: boolean;
+  canManagePayments: boolean;
 };
 
 const subscribeHydration = () => () => undefined;
@@ -109,6 +112,7 @@ export function OnboardingWorkspace({
   canManageInventory,
   canManageAccounting,
   canManageBranches,
+  canManagePayments,
 }: Props) {
   const router = useRouter();
   const { locale, t } = useI18n();
@@ -176,6 +180,18 @@ export function OnboardingWorkspace({
       paymentMethods,
       invoicePrefix: String(formData.get("prefix") ?? ""),
       taxRate: String(formData.get("taxRate") ?? ""),
+    }));
+  }
+
+  async function openBranchRegister(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!branch?.cashRegisterName) return;
+    const formData = new FormData(event.currentTarget);
+    await run("open-register", () => openCashSessionAction({
+      branchId: branch.id,
+      registerName: branch.cashRegisterName,
+      openingBalance: String(formData.get("openingBalance") ?? ""),
+      notes: String(formData.get("notes") ?? ""),
     }));
   }
 
@@ -277,6 +293,20 @@ export function OnboardingWorkspace({
                       </div>
                       <button className="secondary-button action-button" disabled={busy !== ""}><Warehouse size={14}/>Save operating setup</button>
                     </form>
+
+                    {canManagePayments && <form onSubmit={openBranchRegister} className="onboarding-config-form onboarding-cash-opening-form">
+                      <h3>{t("Open branch cash register")}</h3>
+                      {branch.cashRegisterActive
+                        ? <p className="status active"><CheckCircle2 size={14}/>{t("This register is already open or awaiting close approval.")}</p>
+                        : branch.cashRegisterName
+                          ? <>
+                            <p>{branch.cashRegisterName}</p>
+                            <label>{t("Opening cash balance")}<input name="openingBalance" type="number" min="0" step="0.01" defaultValue="0" required/></label>
+                            <label>{t("Opening note")}<input name="notes" maxLength={300} placeholder={t("Optional opening note")}/></label>
+                            <button className="secondary-button action-button" disabled={busy !== ""}><BadgeCheck size={14}/>{t("Open cash register")}</button>
+                          </>
+                          : <p>{t("Save the cash register name above before opening it.")}</p>}
+                    </form>}
 
                     <div className="onboarding-validation-actions">
                       <h3>Approvals and operational checks</h3>

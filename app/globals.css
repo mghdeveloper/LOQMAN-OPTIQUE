@@ -20,17 +20,27 @@ button, input, select, textarea { font: inherit; }
 
 .erp-shell { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 .erp-shell.without-sidebar { grid-template-columns: minmax(0, 1fr); }
-.erp-sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; background: #0d2539; color: #dceaf4; padding: 18px 12px; }
-.erp-sidebar::-webkit-scrollbar { display: none; }
-.brand { display:flex; align-items:center; gap:11px; padding:8px 10px 22px; }
+.erp-sidebar { position: sticky; top: 0; height: 100vh; display:flex; flex-direction:column; overflow:hidden; background: #0d2539; color: #dceaf4; padding: 18px 12px; }
+.brand { display:flex; align-items:center; gap:11px; padding:8px 10px 22px; flex:none; }
 .brand-mark { width:38px; height:38px; border:2px solid #55c8c1; border-radius:50%; display:grid; place-items:center; color:#fff; font-weight:800; }
 .brand-name { color:white; font-size:14px; font-weight:800; letter-spacing:.04em; }
 .brand-sub { color:#8fb4c8; font-size:10px; margin-top:2px; }
-.nav-section { color:#789bae; font-size:10px; font-weight:800; letter-spacing:.12em; padding:15px 10px 7px; }
+.nav-scroll { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+.nav-scroll::-webkit-scrollbar { display:none; }
+.nav-group { margin:2px 0; }
+.nav-section-toggle { display:flex; align-items:center; justify-content:space-between; min-height:40px; padding:0 10px; color:#91adbd; cursor:pointer; font-size:10px; font-weight:800; letter-spacing:.1em; list-style:none; text-transform:uppercase; }
+.nav-section-toggle::-webkit-details-marker { display:none; }
+.nav-section-toggle:hover { color:#e4f0f5; }
+.nav-section-chevron { flex:none; transition:transform .18s ease; }
+.nav-group[open] .nav-section-chevron { transform:rotate(180deg); }
+.nav-group-links { padding-inline-start:5px; }
 .nav-link { display:flex; align-items:center; gap:10px; height:42px; padding:0 10px; border-radius:8px; color:#bfd1dc; text-decoration:none; font-size:13px; margin:2px 0; }
+.nav-guide-link { margin-top:auto; padding-top:10px; border-top:1px solid rgba(188,214,228,.16); flex:none; }
+.nav-guide-link .nav-link { color:#d5e6ef; }
 .nav-link:hover { background:#17364b; color:white; }
 .nav-link.active { background:#1d67b3; color:white; box-shadow:0 6px 16px rgba(29,103,179,.24); }
 .nav-link svg { width:17px; height:17px; }
+.nav-section-toggle:focus-visible { outline:2px solid #55c8c1; outline-offset:2px; border-radius:6px; }
 .erp-main { min-width:0; }
 .route-progress { position:fixed; inset:0 0 auto; z-index:1000; height:3px; opacity:0; pointer-events:none; transition:opacity .2s ease; }
 .route-progress.is-loading { opacity:1; }
@@ -66,6 +76,101 @@ button, input, select, textarea { font: inherit; }
   .optical-guide { padding:18px 14px 28px; }
   .optical-guide .page-heading,.optical-guide-step-heading { align-items:flex-start; flex-direction:column; }
   .optical-guide-permissions,.optical-guide-roles { grid-template-columns:1fr; }
+}
+.optical-system-guide { max-width:1320px; line-height:1.9; color:#30475a; }
+.optical-guide-hero { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; padding:26px 28px; margin-bottom:16px; border-radius:18px; background:linear-gradient(120deg,#102a43,#174a68 62%,#1d777b); color:white; box-shadow:0 14px 34px rgba(16,42,67,.16); }
+.optical-guide-hero-copy { max-width:820px; }
+.optical-guide-kicker { display:inline-flex; align-items:center; gap:7px; color:#a9e8df; font-size:12px; font-weight:800; }
+.optical-guide-hero h1 { margin:10px 0 6px; color:white; font-size:clamp(25px,3vw,36px); line-height:1.3; letter-spacing:-.03em; }
+.optical-guide-hero p { max-width:760px; margin:0; color:#d7e8f0; font-size:14px; }
+.optical-guide-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; }
+.optical-guide-chips span { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:1px solid rgba(255,255,255,.2); border-radius:999px; color:#eef9fa; background:rgba(255,255,255,.08); font-size:11px; font-weight:700; }
+.optical-guide-quick-links { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; min-width:170px; }
+.optical-guide-quick-links a,.optical-guide-footer a { color:white; text-decoration:none; font-size:12px; font-weight:800; }
+.optical-guide-quick-links a { padding:7px 10px; border:1px solid rgba(255,255,255,.23); border-radius:8px; background:rgba(255,255,255,.08); }
+.optical-guide-quick-links a:hover { background:rgba(255,255,255,.18); }
+.optical-system-guide .optical-guide-alert { display:flex; align-items:flex-start; gap:12px; padding:15px 17px; margin:0 0 16px; border:1px solid #f0d99c; border-right:4px solid #d59b35; border-radius:12px; background:#fffaf0; }
+.optical-guide-alert-icon { display:grid; place-items:center; width:34px; height:34px; flex:0 0 34px; color:#a16b0b; border-radius:9px; background:#fff0c9; }
+.optical-guide-alert strong { color:#604817; }
+.optical-guide-alert p { margin:3px 0 0; color:#705f3c; font-size:12px; }
+.optical-guide-toc { padding:17px; }
+.optical-guide-toc-heading { display:flex; align-items:center; gap:10px; margin-bottom:13px; color:#1d67b3; }
+.optical-guide-toc-heading div { display:grid; }
+.optical-guide-toc-heading strong { color:#193a53; font-size:14px; }
+.optical-guide-toc-heading small { color:#7b8c9b; font-size:11px; }
+.optical-guide-toc-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; }
+.optical-guide-toc-grid a { display:flex; align-items:center; gap:7px; min-height:35px; padding:5px 8px; border:1px solid #e8edf2; border-radius:8px; color:#38556d; background:#fbfcfd; font-size:11px; text-decoration:none; line-height:1.5; }
+.optical-guide-toc-grid a:hover { border-color:#9cc9d4; color:#155f80; background:#f0f9fa; }
+.optical-guide-toc-grid a span { color:#168f91; font-size:10px; font-weight:900; }
+.optical-guide-section { margin:0 0 11px; overflow:hidden; border:1px solid #e3eaf0; border-radius:13px; background:#fff; box-shadow:0 4px 16px rgba(25,55,80,.035); scroll-margin-top:84px; }
+.optical-guide-section > summary { display:flex; align-items:center; gap:13px; min-height:72px; padding:14px 18px; cursor:pointer; list-style:none; }
+.optical-guide-section > summary::-webkit-details-marker { display:none; }
+.optical-guide-section > summary:hover { background:#fbfdff; }
+.optical-guide-section-number { display:grid; flex:0 0 38px; width:38px; height:38px; place-items:center; border-radius:11px; color:#176c83; background:#eaf7f6; font-size:12px; font-weight:900; }
+.optical-guide-section-title { display:grid; gap:1px; min-width:0; }
+.optical-guide-section-title strong { color:#173750; font-size:15px; }
+.optical-guide-section-title small { color:#7b8c9b; font-size:11px; }
+.optical-guide-chevron { margin-right:auto; color:#7990a2; font-size:23px; line-height:1; transition:transform .18s ease; }
+.optical-guide-section[open] > summary { border-bottom:1px solid #edf1f5; background:#fcfdfe; }
+.optical-guide-section[open] .optical-guide-chevron { transform:rotate(180deg); }
+.optical-guide-section-content { padding:18px 22px 21px; color:#40596d; font-size:13px; }
+.optical-guide-section-content h3 { margin:20px 0 7px; color:#193a53; font-size:14px; }
+.optical-guide-section-content h3:first-child { margin-top:0; }
+.optical-guide-section-content p { margin:0 0 12px; }
+.optical-guide-section-content ul,.optical-guide-section-content ol { padding-right:22px; margin:7px 0 15px; }
+.optical-guide-section-content li { margin:3px 0; padding-right:2px; }
+.optical-guide-section-content strong { color:#24445c; }
+.optical-guide-stat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:11px; margin-bottom:16px; }
+.optical-guide-stat-grid article { display:grid; grid-template-columns:30px 1fr; column-gap:9px; align-items:start; padding:14px; border:1px solid #e7edf2; border-radius:11px; background:linear-gradient(140deg,#fcfdff,#f5fafb); }
+.optical-guide-stat-grid svg { grid-row:span 2; width:22px; color:#168f91; }
+.optical-guide-stat-grid strong { color:#193a53; font-size:12px; }
+.optical-guide-stat-grid span { color:#71869a; font-size:11px; line-height:1.7; }
+.optical-guide-architecture { display:grid; justify-items:center; gap:8px; margin:2px 0 19px; padding:17px; border:1px solid #deebef; border-radius:12px; background:#f4fafb; text-align:center; }
+.optical-guide-architecture div { max-width:100%; padding:9px 12px; border:1px solid #cfe1e7; border-radius:8px; color:#173750; background:white; font:600 11px/1.7 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
+.optical-guide-architecture span { color:#168f91; font:700 11px/1.5 ui-monospace,Consolas,monospace; }
+.optical-guide-table-wrap { width:100%; margin:12px 0 16px; overflow-x:auto; border:1px solid #e5ebf0; border-radius:10px; }
+.optical-guide-table { width:100%; min-width:680px; border-collapse:collapse; font-size:11px; line-height:1.75; }
+.optical-guide-table th { padding:10px 11px; color:#21445e; background:#f2f7fa; font-weight:800; text-align:right; white-space:nowrap; }
+.optical-guide-table td { padding:9px 11px; border-top:1px solid #edf1f4; color:#496176; vertical-align:top; }
+.optical-guide-table tbody tr:nth-child(even) { background:#fcfdfe; }
+.optical-guide-table tbody tr:hover { background:#f5fafb; }
+.optical-guide-table td strong { color:#23445d; }
+.optical-guide-code { display:inline-block; max-width:100%; padding:2px 5px; border:1px solid #e3ebf0; border-radius:5px; color:#25556c; background:#f6f9fb; font:600 10px/1.6 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; white-space:normal; }
+.optical-guide-evidence { padding-top:9px; margin-top:17px!important; border-top:1px dashed #dbe5eb; color:#74889a; font-size:10px; }
+.optical-guide-evidence strong { color:#4b687f; }
+.optical-guide-callout { padding:13px 15px; border:1px solid #dbeaf2; border-right:4px solid #4c9bc2; border-radius:10px; color:#264a65; background:#f0f7fb; }
+.optical-guide-callout p { margin:5px 0 0; color:#526a7d; font-size:12px; }
+.optical-guide-warning { border-color:#f1d7d4; border-right-color:#cf6258; background:#fff6f5; }
+.optical-guide-status-legend { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
+.optical-guide-status-legend span { padding:5px 8px; border-radius:999px; color:#4d667a; background:#f0f5f8; font-size:10px; }
+.optical-guide-reference-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:12px 0; }
+.optical-guide-reference-grid article { display:grid; grid-template-columns:25px 1fr; gap:2px 7px; padding:11px; border:1px solid #e6edf2; border-radius:9px; background:#fbfcfd; }
+.optical-guide-reference-grid svg { grid-row:span 2; width:19px; color:#168f91; }
+.optical-guide-reference-grid strong { color:#27475f; font-size:11px; }
+.optical-guide-reference-grid span { color:#73889a; font:10px/1.7 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; direction:ltr; text-align:left; }
+.optical-guide-footer { display:flex; align-items:center; gap:9px; padding:14px 17px; margin-top:15px; border-radius:11px; color:#d9ecf2; background:#173b55; font-size:11px; }
+.optical-guide-footer svg { flex:0 0 auto; color:#72d4c8; }
+.optical-guide-footer span { flex:1; }
+.optical-guide-footer a { white-space:nowrap; }
+@media (max-width:1100px) {
+  .optical-guide-toc-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width:720px) {
+  .optical-system-guide { padding:16px 12px 25px; }
+  .optical-guide-hero { align-items:flex-start; flex-direction:column; padding:21px 18px; }
+  .optical-guide-quick-links { justify-content:flex-start; }
+  .optical-guide-toc-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .optical-guide-section > summary { min-height:64px; padding:12px; gap:9px; }
+  .optical-guide-section-content { padding:14px 13px 17px; font-size:12px; }
+  .optical-guide-stat-grid,.optical-guide-reference-grid { grid-template-columns:1fr; }
+  .optical-guide-footer { align-items:flex-start; flex-wrap:wrap; }
+}
+@media print {
+  .optical-guide-hero { color:#102a43; background:white; border:1px solid #adbcc8; box-shadow:none; }
+  .optical-guide-hero h1,.optical-guide-hero p,.optical-guide-quick-links a { color:#102a43; }
+  .optical-guide-toc,.optical-guide-quick-links,.optical-guide-footer a { display:none; }
+  .optical-guide-section { break-inside:avoid; box-shadow:none; }
+  .optical-guide-section:not([open]) > .optical-guide-section-content { display:block!important; }
 }
 .page-heading { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:22px; }
 .page-heading h1 { margin:0; font-size:24px; color:#15324a; letter-spacing:-.02em; }
@@ -111,7 +216,7 @@ button, input, select, textarea { font: inherit; }
 .demo-note { font-size:10px; color:#9aabba; border-top:1px solid var(--line); padding-top:14px; margin-top:14px; }
 
 @media (max-width:1050px) { .erp-shell { grid-template-columns:210px minmax(0,1fr); } .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .dashboard-grid { grid-template-columns:1fr; } }
-@media (max-width:720px) { .erp-shell { grid-template-columns:1fr; } .erp-sidebar { position:static; height:auto; } .metric-grid { grid-template-columns:1fr 1fr; } .workspace { padding:18px 14px; } .topbar { padding:0 14px; } .top-search { display:none; } .login-page { grid-template-columns:1fr; } .login-brand { display:none; } }
+@media (max-width:720px) { .erp-shell { grid-template-columns:1fr; } .erp-sidebar { position:static; height:auto; overflow:visible; } .nav-scroll { flex:none; min-height:auto; overflow:visible; } .nav-guide-link { margin-top:12px; } .metric-grid { grid-template-columns:1fr 1fr; } .workspace { padding:18px 14px; } .topbar { padding:0 14px; } .top-search { display:none; } .login-page { grid-template-columns:1fr; } .login-brand { display:none; } }
 
 .invoice-filter-bar { display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin-bottom:12px; }
 .invoice-filter-bar .table-search { flex:1 1 270px; }
@@ -280,6 +385,18 @@ button, input, select, textarea { font: inherit; }
 @media (max-width:680px) { .onboarding-toast { top:76px; inset-inline-end:12px; width:calc(100vw - 24px); } }
 @media (prefers-reduced-motion:reduce) { .onboarding-toast { animation:none; } }
 .status.danger { color:#a83d35; background:#fff0ee; }
+.onboarding-cash-opening-form { border-color:#cde7dc; background:#f6fbf8; }
+.onboarding-cash-opening-form .status { display:flex; align-items:center; gap:6px; }
+.optical-sla-manager fieldset label { display:flex; align-items:center; gap:8px; }
+.optical-sla-manager input[type="checkbox"] { appearance:none; display:inline-grid; place-content:center; flex:0 0 15px; width:15px; height:15px; margin:0; border:1px solid #a9bdca; border-radius:4px; background:#fff; cursor:pointer; }
+.optical-sla-manager input[type="checkbox"]::after { content:""; width:4px; height:8px; border:solid #fff; border-width:0 2px 2px 0; transform:rotate(45deg) scale(0); transition:transform .12s ease; }
+.optical-sla-manager input[type="checkbox"]:checked { border-color:#16866d; background:#16866d; }
+.optical-sla-manager input[type="checkbox"]:checked::after { transform:rotate(45deg) scale(1); }
+.optical-sla-manager input[type="checkbox"]:focus-visible { outline:3px solid #9edcc8; outline-offset:2px; }
+.workflow-template-summary { grid-column:1/-1; margin:0; color:#62798b; font-size:11px; line-height:1.5; }
+.field-error { display:block; grid-column:1/-1; color:#b23b3b; font-size:11px; line-height:1.4; }
+.searchable-select.has-error .searchable-select-control { border-color:#c44747; box-shadow:0 0 0 2px rgba(196,71,71,.12); }
+.field input[aria-invalid="true"],.field textarea[aria-invalid="true"] { border-color:#c44747; box-shadow:0 0 0 2px rgba(196,71,71,.12); }
 .onboarding-dashboard-banner { display:flex; gap:12px; align-items:center; padding:14px 16px; margin:0 0 16px; border:1px solid #f0dfc0; border-radius:11px; background:linear-gradient(120deg,#fffaf0,#fff); color:#795b2d; }
 .onboarding-dashboard-icon { width:38px; height:38px; display:grid; place-items:center; flex:none; border-radius:10px; background:#fff0d3; color:#ae7b2c; }
 .onboarding-dashboard-banner>div:nth-child(2) { display:grid; gap:4px; margin-right:auto; }

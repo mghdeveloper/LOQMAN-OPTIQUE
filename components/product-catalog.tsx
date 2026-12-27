@@ -8,6 +8,7 @@ import { archiveProductAction, createProductVariantAction, generateProductBarcod
 import { SkuInput } from "@/components/sku-input";
 import { ProductCreator } from "@/components/product-creator";
 import { SearchableSelect } from "@/components/searchable-select";
+import { LensPricingManager, type LensPricingRuleRow, type LensPricingVersionRow } from "@/components/lens-pricing-manager";
 import { getProductFields, PRODUCT_TYPES } from "@/lib/product-catalog";
 import type { ProductMasterDataKind, ProductType } from "@prisma/client";
 
@@ -24,7 +25,7 @@ type Product = {
 const money = (value: string | number, currency = "MAD") => new Intl.NumberFormat("en", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value));
 const displayAttribute = (attribute: ProductAttribute) => attribute.masterName ?? attribute.textValue ?? attribute.numberValue ?? (attribute.booleanValue === null ? "" : attribute.booleanValue ? "Yes" : "No");
 
-export function ProductCatalog({ products, canManage, canManagePrices, canViewCosts, baseCurrencyCode, categories, brands, options, suppliers }: {
+export function ProductCatalog({ products, canManage, canManagePrices, canViewCosts, baseCurrencyCode, categories, brands, options, suppliers, lensPricingRules, lensPricingVersions }: {
   products: Product[];
   canManage: boolean;
   canManagePrices: boolean;
@@ -34,6 +35,8 @@ export function ProductCatalog({ products, canManage, canManagePrices, canViewCo
   brands: { id: string; name: string; nameAr?: string | null; nameFr?: string | null; isActive?: boolean }[];
   options: { id: string; kind: ProductMasterDataKind; name: string; nameAr: string | null; nameFr: string | null; isActive?: boolean }[];
   suppliers: { id: string; name: string }[];
+  lensPricingRules: LensPricingRuleRow[];
+  lensPricingVersions: LensPricingVersionRow[];
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -190,6 +193,16 @@ export function ProductCatalog({ products, canManage, canManagePrices, canViewCo
             const value = displayAttribute(product.attributes.find((attribute) => attribute.key === field.key) ?? { key: field.key, textValue: null, numberValue: null, booleanValue: null, masterDataId: null, masterName: null });
             return value ? <div key={field.key}><span>{field.label}</span><strong>{value}</strong></div> : null;
           })}{product.productType === "COMPLETE_PRESCRIPTION_GLASSES" && product.componentFrameProductId && <div><span>Linked frame inventory</span><strong>{product.componentFrameName ?? "Existing frame product"}</strong></div>}{product.model && <div><span>Model</span><strong>{product.model}</strong></div>}{product.manufacturer !== "—" && <div><span>Manufacturer</span><strong>{product.manufacturer}</strong></div>}{product.supplier !== "—" && <div><span>Supplier</span><strong>{product.supplier}</strong></div>}          {canViewCosts && product.productType === "COMPLETE_PRESCRIPTION_GLASSES" && <><div><span>Frame component cost</span><strong>{money(product.componentFrameCost || 0, product.currencyCode)}</strong></div><div><span>Lens component cost</span><strong>{money(product.componentLensCost || 0, product.currencyCode)}</strong></div></>}</div>
+          {canManagePrices && product.status === "ACTIVE" && product.productType === "OPHTHALMIC_LENS" && <LensPricingManager
+            rules={lensPricingRules}
+            versions={lensPricingVersions}
+            suppliers={suppliers}
+            lensProducts={[{ id: product.id, label: `${product.sku} · ${product.name}` }]}
+            baseCurrencyCode={baseCurrencyCode}
+            canManage={canManagePrices}
+            lockedProductId={product.id}
+            lockedSupplierId={product.supplierId}
+          />}
           {product.variants.length ? product.variants.map((variant) => <div className="variant-row" key={variant.id}><Layers3 size={15}/><strong>{variant.sku}</strong><span>{variant.color ?? "Color not set"} · {variant.size ?? "Size not set"}{variant.sph ? ` · SPH ${variant.sph}` : ""}{variant.cyl ? ` · CYL ${variant.cyl}` : ""}{variant.axis ? ` × ${variant.axis}` : ""}{variant.baseCurve ? ` · BC ${variant.baseCurve}` : ""}{variant.diameter ? ` · DIA ${variant.diameter}` : ""}</span><span>{variant.barcode ?? "No barcode"}</span><span>{variant.onHand} on hand</span><span>{variant.retailPrice ? money(variant.retailPrice, product.currencyCode) : money(product.retailPrice, product.currencyCode)}</span><span className={`status ${variant.status === "ACTIVE" ? "active" : "neutral"}`}>{variant.status}</span>{canManage && variant.status === "ACTIVE" && <button type="button" className="secondary-button catalog-action" disabled={busy === `barcode-${variant.id}`} onClick={() => printOrGenerate(product, variant)}><Printer size={12}/>{variant.barcode ? "Print" : "Generate"}</button>}</div>) : null}
           {!product.variants.length && <div className="empty-state">No variants configured.</div>}
         </div>}

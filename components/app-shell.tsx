@@ -8,7 +8,7 @@ import {
   ShoppingCart, Users, Eye, ClipboardList, FlaskConical, CalendarDays,
   RotateCcw, WalletCards, Landmark, UsersRound, BarChart3, Bell,
   ShieldCheck, Settings, LogOut, Warehouse, BadgeDollarSign, Target,
-  Megaphone, ShieldAlert, Workflow, Headset, FileText, BookOpen, X
+  Megaphone, ShieldAlert, Workflow, Headset, FileText, BookOpen, X, ChevronDown
 } from "lucide-react";
 import { GlobalSearch } from "@/components/global-search";
 import { logoutAction } from "@/app/actions";
@@ -18,9 +18,10 @@ import { canAccessNavigationPath, getAccessibleNavigationPaths } from "@/lib/erp
 const nav = [
   { title: "Overview", items: [["Dashboard","/dashboard",LayoutDashboard],["My Workspace","/my-workspace",Workflow],["Notifications","/notifications",Bell]] },
   { title: "Operations", items: [["Branches","/branches",Building2],["Products","/products",Package],["Warehouses","/warehouses",Warehouse],["Inventory","/inventory",Boxes],["Stock Transfers","/transfers",ArrowLeftRight],["Suppliers","/suppliers",Truck],["Purchasing","/purchasing",ShoppingCart],["Logistics","/logistics",Truck]] },
-  { title: "Optical Sales", items: [["Customers","/customers",Users],["Prescriptions","/prescriptions",Eye],["Point of Sale","/pos",ClipboardList],["Sales Dashboard","/sales-dashboard",BarChart3],["Invoice Management","/invoices",FileText],["Customer Orders","/orders",ClipboardList],["Laboratory","/laboratory",FlaskConical],["Optical Order Guide","/optical-guide",BookOpen],["Appointments","/appointments",CalendarDays],["Returns & Warranty","/returns",RotateCcw],["Insurance Requests","/insurance",ShieldCheck],["Customer Support","/customer-support",Headset]] },
+  { title: "Optical Care", items: [["Customers","/customers",Users],["Prescriptions","/prescriptions",Eye],["Appointments","/appointments",CalendarDays],["Customer Orders","/orders",ClipboardList],["Laboratory","/laboratory",FlaskConical],["Returns & Warranty","/returns",RotateCcw],["Insurance Requests","/insurance",ShieldCheck],["Customer Support","/customer-support",Headset]] },
+  { title: "Sales", items: [["Point of Sale","/pos",ClipboardList],["Sales Dashboard","/sales-dashboard",BarChart3],["Invoice Management","/invoices",FileText]] },
   { title: "Customer Engagement", items: [["Marketing & Loyalty","/marketing-loyalty",Megaphone]] },
-  { title: "Management", items: [["Finance","/finance",WalletCards],["Bank Accounts","/bank-accounts",Landmark],["Budgets","/budgets",BadgeDollarSign],["Accounting","/accounting",Landmark],["Human Resources","/hr",UsersRound],["Targets & Commissions","/targets-commissions",Target],["Reports","/reports",BarChart3]] },
+  { title: "Management & Finance", items: [["Finance","/finance",WalletCards],["Bank Accounts","/bank-accounts",Landmark],["Budgets","/budgets",BadgeDollarSign],["Accounting","/accounting",Landmark],["Human Resources","/hr",UsersRound],["Targets & Commissions","/targets-commissions",Target],["Reports","/reports",BarChart3]] },
   { title: "Administration", items: [["Initial Setup","/setup",Settings],["Users & Roles","/users",ShieldCheck],["Account Requests","/account-requests",Users],["Audit Center","/audit-center",ShieldAlert],["Workflow Center","/workflow-center",Workflow],["System Settings","/settings",Settings]] },
 ] as const;
 
@@ -69,6 +70,10 @@ function RouteProgress() {
 export function AppShell({ children, userName, roleName, permissions, roles, workspaceOnly = false }: { children: React.ReactNode; userName: string; roleName: string; permissions: string[]; roles: string[]; workspaceOnly?: boolean }) {
   const { t } = useI18n();
   const pathname = usePathname();
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(() => {
+    const activeSection = nav.find((section) => section.items.some(([, href]) => pathname === href || pathname.startsWith(`${href}/`)));
+    return new Set([activeSection?.title ?? nav[0].title]);
+  });
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [liveNotification, setLiveNotification] = useState<{ title: string; message: string; href: string } | null>(null);
   const notificationState = useRef({ initialized: false, latestId: "", latestCreatedAt: "" });
@@ -141,17 +146,40 @@ export function AppShell({ children, userName, roleName, permissions, roles, wor
       <RouteProgress/>
       {showSidebar && <aside className="erp-sidebar">
         <div className="brand"><div className="brand-mark">LO</div><div><div className="brand-name">LOQMAN OPTIQUE</div><div className="brand-sub">ENTERPRISE ERP</div></div></div>
-        {nav.map((section) => {
-          const visibleItems = section.items.filter(([, href]) => canAccessNavigationPath(href, permissionSet, roles));
-          if (!visibleItems.length) return null;
-          return (
-          <div key={section.title}>
-            <div className="nav-section">{t(section.title)}</div>
-            {visibleItems.map(([label, href, Icon]) => (
-              <Link key={href} href={href} className={`nav-link${pathname === href || pathname.startsWith(`${href}/`) ? " active" : ""}`} aria-current={pathname === href || pathname.startsWith(`${href}/`) ? "page" : undefined}><Icon size={17} /><span>{t(label)}</span></Link>
-            ))}
-          </div>
-        );})}
+        <div className="nav-scroll">
+          {nav.map((section) => {
+            const visibleItems = section.items.filter(([, href]) => canAccessNavigationPath(href, permissionSet, roles));
+            if (!visibleItems.length) return null;
+            return (
+            <details
+              className="nav-group"
+              key={section.title}
+              open={expandedSections.has(section.title)}
+              onToggle={(event) => {
+                const isOpen = event.currentTarget.open;
+                setExpandedSections((current) => {
+                  const next = new Set(current);
+                  if (isOpen) next.add(section.title);
+                  else next.delete(section.title);
+                  return next;
+                });
+              }}
+            >
+              <summary className="nav-section-toggle">
+                <span>{t(section.title)}</span>
+                <ChevronDown size={14} className="nav-section-chevron" aria-hidden="true"/>
+              </summary>
+              <div className="nav-group-links">
+                {visibleItems.map(([label, href, Icon]) => (
+                  <Link key={href} href={href} onClick={() => setExpandedSections((current) => new Set(current).add(section.title))} className={`nav-link${pathname === href || pathname.startsWith(`${href}/`) ? " active" : ""}`} aria-current={pathname === href || pathname.startsWith(`${href}/`) ? "page" : undefined}><Icon size={17} /><span>{t(label)}</span></Link>
+                ))}
+              </div>
+            </details>
+          );})}
+        </div>
+        {canAccessNavigationPath("/optical-guide", permissionSet, roles) && <div className="nav-guide-link">
+          <Link href="/optical-guide" className={`nav-link${pathname === "/optical-guide" || pathname.startsWith("/optical-guide/") ? " active" : ""}`} aria-current={pathname === "/optical-guide" ? "page" : undefined}><BookOpen size={17}/><span>{t("General Guide")}</span></Link>
+        </div>}
       </aside>}
       <main className="erp-main">
         <header className="topbar">

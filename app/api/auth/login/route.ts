@@ -23,9 +23,10 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
-      token: user.id, // session identifier token
       fullName: user.fullName,
-      email: user.email
+      email: user.email,
+    }, {
+      headers: { "Cache-Control": "no-store" },
     });
   } catch (error: unknown) {
     return NextResponse.json({ success: false, error: error instanceof Error ? error.message : "Internal server error" }, { status: 500 });

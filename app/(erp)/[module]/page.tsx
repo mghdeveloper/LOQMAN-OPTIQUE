@@ -1,6 +1,8 @@
 import { Building2, Package, UsersRound, Truck, Boxes, ArrowLeftRight, ShoppingCart, Eye, ClipboardList, FlaskConical, CalendarDays, RotateCcw, WalletCards, Landmark, BarChart3, Bell, ShieldCheck, Settings, CheckCircle2, Warehouse, BadgeDollarSign, Target, Megaphone, ShieldAlert, Workflow, Headset } from "lucide-react";
 import { requireAnyPermission, requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
+import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
+import { summarizeSaleableBatchStock } from "@/lib/inventory-batches";
 import { BranchOnboardingStatus, Prisma } from "@prisma/client";
 import { RecordCreator } from "@/components/record-creator";
 import { ModuleTable } from "@/components/module-table";
@@ -197,7 +199,7 @@ export default async function ModulePage({ params, searchParams }: {
     columns = ["SKU", "Product", "Category", "Brand", "Retail price", "Status"];
     const canManageProducts = user.roles.includes("Super Administrator") || user.permissions.has("manage_products");
     const canManagePrices = user.roles.includes("Super Administrator") || user.permissions.has("manage_prices");
-    const [data, categories, brands, options, suppliers, organization, lensPricingRules] = await Promise.all([
+    const [data, categories, brands, options, suppliers, organization, lensPricingRules, lensPricingVersions] = await Promise.all([
       prisma.product.findMany({
       where: { organizationId: user.organizationId },
       include: {
@@ -221,10 +223,24 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
       prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
       canManageProducts && canManagePrices
-        ? prisma.lensPricingRule.findMany({
-          where: { organizationId: user.organizationId },
-          include: { supplier: { select: { name: true } }, product: { select: { id: true, sku: true, name: true, productType: true, status: true } } },
-          orderBy: [{ category: "asc" }, { priority: "desc" }, { minValue: "asc" }, { label: "asc" }],
+        ? loadActiveLensPricingRules(prisma, user.organizationId, new Date(), true)
+        : Promise.resolve([]),
+      canManageProducts && canManagePrices
+        ? prisma.lensPricingMatrixVersion.findMany({
+          where: { matrix: { organizationId: user.organizationId } },
+          select: {
+            id: true,
+            matrixId: true,
+            version: true,
+            status: true,
+            currencyCode: true,
+            effectiveFrom: true,
+            effectiveTo: true,
+            matrix: { select: { name: true, productId: true, supplierId: true } },
+            _count: { select: { rules: true } },
+          },
+          orderBy: [{ matrixId: "asc" }, { version: "desc" }],
+          take: 1000,
         })
         : Promise.resolve([]),
     ]);
@@ -237,26 +253,43 @@ export default async function ModulePage({ params, searchParams }: {
         ...options.map((record) => ({ ...record, target: "option" as const })),
       ]}/>;
     }
+    const lensPricingRuleRows = lensPricingRules.map((rule) => ({
+      id: rule.id,
+      supplierId: rule.supplierId,
+      supplierName: rule.supplierName,
+      productId: rule.productId,
+      productLabel: rule.productLabel,
+      category: rule.category,
+      code: rule.code,
+      label: rule.label,
+      minValue: rule.minValue?.toString() ?? "",
+      maxValue: rule.maxValue?.toString() ?? "",
+      costAmount: rule.costAmount.toString(),
+      sellingAmount: rule.sellingAmount.toString(),
+      perEye: rule.perEye,
+      isActive: rule.isActive,
+      priority: rule.priority,
+      versionId: rule.versionId,
+      versionNumber: rule.versionNumber,
+    }));
+    const lensPricingVersionRows = lensPricingVersions.map((version) => ({
+      id: version.id,
+      matrixId: version.matrixId,
+      matrixName: version.matrix.name,
+      productId: version.matrix.productId,
+      supplierId: version.matrix.supplierId,
+      version: version.version,
+      status: version.status,
+      currencyCode: version.currencyCode,
+      effectiveFrom: version.effectiveFrom.toISOString(),
+      effectiveTo: version.effectiveTo?.toISOString() ?? null,
+      ruleCount: version._count.rules,
+    }));
     if (canManageProducts && canManagePrices) {
       productCreator = <ProductCreator categories={categories} brands={brands} options={options} suppliers={suppliers} products={data.map((record) => ({ id: record.id, name: record.name, sku: record.sku, productType: record.productType }))} baseCurrencyCode={organization.baseCurrencyCode}/>;
       productPricingManager = <LensPricingManager
-        rules={lensPricingRules.map((rule) => ({
-          id: rule.id,
-          supplierId: rule.supplierId,
-          supplierName: rule.supplier?.name ?? null,
-          productId: rule.productId,
-          productLabel: rule.product ? `${rule.product.sku} · ${rule.product.name}` : null,
-          category: rule.category,
-          code: rule.code,
-          label: rule.label,
-          minValue: rule.minValue?.toString() ?? "",
-          maxValue: rule.maxValue?.toString() ?? "",
-          costAmount: rule.costAmount.toString(),
-          sellingAmount: rule.sellingAmount.toString(),
-          perEye: rule.perEye,
-          isActive: rule.isActive,
-          priority: rule.priority,
-        }))}
+        rules={lensPricingRuleRows}
+        versions={lensPricingVersionRows}
         suppliers={suppliers}
         lensProducts={data.filter((product) => product.productType === "OPHTHALMIC_LENS" && product.status === "ACTIVE").map((product) => ({ id: product.id, label: `${product.sku} · ${product.name}` }))}
         baseCurrencyCode={organization.baseCurrencyCode}
@@ -272,6 +305,8 @@ export default async function ModulePage({ params, searchParams }: {
       brands={brands}
       options={options}
       suppliers={suppliers}
+      lensPricingRules={lensPricingRuleRows}
+      lensPricingVersions={lensPricingVersionRows}
       products={data.map((record) => ({
         id: record.id,
         sku: record.sku,
@@ -1238,11 +1273,7 @@ export default async function ModulePage({ params, searchParams }: {
           select: { id: true, customerId: true, date: true },
           orderBy: { date: "desc" }, take: 1000,
         }) : Promise.resolve([]),
-        canViewPrescriptions ? prisma.lensPricingRule.findMany({
-          where: { organizationId: user.organizationId, isActive: true },
-          select: { category: true, code: true, label: true, supplierId: true, productId: true, priority: true },
-          orderBy: [{ category: "asc" }, { priority: "desc" }, { label: "asc" }],
-        }) : Promise.resolve([]),
+        canViewPrescriptions ? loadActiveLensPricingRules(prisma, user.organizationId) : Promise.resolve([]),
       ]);
       const byBranch = (balances: { branchId: string; onHand: number; reserved: number; batches: { expiryDate: Date | null; quantityRemaining: number }[] }[]) => {
         const totals = new Map<string, { branchId: string; onHand: number; reserved: number; available: number }>();
@@ -1332,7 +1363,30 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.employee.findMany({ where: { status: "ACTIVE", branch: { organizationId: user.organizationId, OR: [branchFilter, { isMainHub: true }] } }, include: { user: { select: { fullName: true } } }, orderBy: { employeeNumber: "asc" }, take: 500 }),
       prisma.product.findMany({
         where: { organizationId: user.organizationId, status: "ACTIVE" },
-        select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true }, orderBy: { sku: "asc" } } },
+        select: {
+          id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, lensSourcingType: true, inventoryTracked: true,
+          inventory: {
+            where: { ...(user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }), warehouse: { status: "ACTIVE" } },
+            select: {
+              branchId: true, variantId: true, onHand: true, reserved: true,
+              batches: { where: { status: "ACTIVE", quantityRemaining: { gt: 0 } }, select: { expiryDate: true, quantityRemaining: true } },
+            },
+          },
+          variants: {
+            where: { status: "ACTIVE" },
+            select: {
+              id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true,
+              inventory: {
+                where: { ...(user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }), warehouse: { status: "ACTIVE" } },
+                select: {
+                  branchId: true, onHand: true, reserved: true,
+                  batches: { where: { status: "ACTIVE", quantityRemaining: { gt: 0 } }, select: { expiryDate: true, quantityRemaining: true } },
+                },
+              },
+            },
+            orderBy: { sku: "asc" },
+          },
+        },
         orderBy: { name: "asc" }, take: 500,
       }),
       prisma.opticalOrder.findMany({
@@ -1608,8 +1662,20 @@ export default async function ModulePage({ params, searchParams }: {
         purchaseCost: product.purchaseCost.toString(),
         taxRate: product.taxRate.toString(),
         productType: product.productType,
+        lensSourcingType: product.lensSourcingType,
         inventoryTracked: product.inventoryTracked,
-        variants: product.variants.map((variant) => ({ id: variant.id, sku: variant.sku, color: variant.color, size: variant.size, price: variant.retailPrice?.toString() ?? null, purchaseCost: variant.purchaseCost?.toString() ?? null })),
+        inventory: product.inventory.map((balance) => ({
+          branchId: balance.branchId, variantId: balance.variantId,
+          availableQuantity: summarizeSaleableBatchStock(balance, balance.batches).availableQuantity,
+        })),
+        variants: product.variants.map((variant) => ({
+          id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
+          price: variant.retailPrice?.toString() ?? null, purchaseCost: variant.purchaseCost?.toString() ?? null,
+          inventory: variant.inventory.map((balance) => ({
+            branchId: balance.branchId,
+            availableQuantity: summarizeSaleableBatchStock(balance, balance.batches).availableQuantity,
+          })),
+        })),
       }))}
       bankAccounts={bankAccounts}
       labWorkstations={labWorkstations}

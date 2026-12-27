@@ -4,15 +4,16 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Save, X } from "lucide-react";
 import { createRecordAction } from "@/app/actions";
+import { SearchableSelect } from "@/components/searchable-select";
 
-type CreateField = { name: string; label: string; type?: string; required?: boolean; step?: string; placeholder?: string; multiline?: boolean; defaultValue?: string };
+type CreateField = { name: string; label: string; type?: string; required?: boolean; step?: string; placeholder?: string; multiline?: boolean; defaultValue?: string; options?: { value: string; label: string }[] };
 
 const fieldSets: Record<string, CreateField[]> = {
   branches: [
     { name: "name", label: "Branch name", required: true, placeholder: "Casablanca Centre" },
     { name: "code", label: "Branch code", required: true, placeholder: "CASA-CENTRE" },
     { name: "city", label: "City", required: true, placeholder: "Casablanca" },
-    { name: "countryCode", label: "Country code", required: true, placeholder: "MA" },
+    { name: "countryCode", label: "Country code", required: true, defaultValue: "MA", options: ["MA", "FR", "ES", "DZ", "TN", "BE", "DE", "IT", "GB", "US", "CN", "TR"].map((code) => ({ value: code, label: code })) },
     { name: "address", label: "Street address", placeholder: "Street, building and district" },
     { name: "phone", label: "Branch phone", placeholder: "+212..." },
     { name: "email", label: "Branch email", type: "email", placeholder: "branch@loqmanoptique.ma" },
@@ -60,7 +61,7 @@ const fieldSets: Record<string, CreateField[]> = {
     { name: "name", label: "Supplier name", required: true, placeholder: "Supplier company" },
     { name: "legalName", label: "Legal name", placeholder: "Registered legal entity" },
     { name: "contactName", label: "Account contact", placeholder: "Primary contact person" },
-    { name: "countryCode", label: "Country code", required: true, placeholder: "MA" },
+    { name: "countryCode", label: "Country code", required: true, defaultValue: "MA", options: ["MA", "FR", "ES", "DZ", "TN", "BE", "DE", "IT", "GB", "US", "CN", "TR"].map((code) => ({ value: code, label: code })) },
     { name: "city", label: "City", placeholder: "City" },
     { name: "address", label: "Address", placeholder: "Street address" },
     { name: "email", label: "Email", type: "email", placeholder: "contact@supplier.com (optional)" },
@@ -68,7 +69,7 @@ const fieldSets: Record<string, CreateField[]> = {
     { name: "website", label: "Website", placeholder: "https://supplier.example" },
     { name: "registrationNumber", label: "Commercial registration", placeholder: "Optional" },
     { name: "taxNumber", label: "Tax number", placeholder: "Optional" },
-    { name: "currencyCode", label: "Settlement currency", required: true, placeholder: "MAD" },
+    { name: "currencyCode", label: "Settlement currency", required: true, defaultValue: "MAD", options: ["MAD", "EUR", "USD", "GBP", "CNY", "TRY"].map((code) => ({ value: code, label: code })) },
     { name: "paymentTermsDays", label: "Payment terms (days)", type: "number", required: true, placeholder: "30" },
     { name: "leadTimeDays", label: "Typical lead time (days)", type: "number", placeholder: "Optional" },
     { name: "qualityRating", label: "Product quality (1-5)", type: "number", placeholder: "Optional", step: "1" },
@@ -85,6 +86,7 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const router = useRouter();
   const fields = fieldSets[moduleName];
   if (!fields) return null;
@@ -93,6 +95,16 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
     if (busy) return;
     setOpen(false);
     setMessage("");
+    setFieldErrors({});
+  }
+
+  function clearFieldError(name: string) {
+    setFieldErrors((current) => {
+      if (!current[name]) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
   }
 
   async function submit(formData: FormData) {
@@ -104,9 +116,11 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
       if (result.error) {
         setIsError(true);
         setMessage(result.error);
+        setFieldErrors(result.fieldErrors ?? {});
       } else {
         setIsError(false);
         setMessage(result.success ?? "Record created.");
+        setFieldErrors({});
         router.refresh();
         window.setTimeout(() => { setOpen(false); }, 700);
       }
@@ -117,7 +131,7 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
 
   return (
     <>
-      <button className="primary-button action-button" onClick={() => { setOpen(true); setMessage(""); setIsError(false); }}>
+      <button className="primary-button action-button" onClick={() => { setOpen(true); setMessage(""); setIsError(false); setFieldErrors({}); }}>
         <Plus size={16}/> Add {moduleLabels[moduleName]}
       </button>
       {open && <div className="record-creator-overlay">
@@ -130,9 +144,16 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
             <div className={`record-creator-fields ${moduleName === "products" ? "product-create-fields" : ""}`}>
               {fields.map((field) => <div className="field" key={field.name}>
                 <label htmlFor={`new-${field.name}`}>{field.label}</label>
-                {field.multiline
-                  ? <textarea id={`new-${field.name}`} name={field.name} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue}/>
-                  : <input id={`new-${field.name}`} name={field.name} type={field.type ?? "text"} step={field.step} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue}/>}
+                {(() => {
+                  const fieldError = fieldErrors[field.name];
+                  const describedBy = fieldError ? `new-${field.name}-error` : undefined;
+                  return field.options
+                    ? <SearchableSelect ariaLabel={field.label} name={field.name} required={field.required} defaultValue={field.defaultValue} options={field.options} invalid={Boolean(fieldError)} onChange={() => clearFieldError(field.name)}/>
+                    : field.multiline
+                      ? <textarea id={`new-${field.name}`} name={field.name} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue} aria-invalid={Boolean(fieldError)} aria-describedby={describedBy} onChange={() => clearFieldError(field.name)}/>
+                      : <input id={`new-${field.name}`} name={field.name} type={field.type ?? "text"} step={field.step} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue} aria-invalid={Boolean(fieldError)} aria-describedby={describedBy} onChange={() => clearFieldError(field.name)}/>;
+                })()}
+                {fieldErrors[field.name] && <small className="field-error" id={`new-${field.name}-error`}>{fieldErrors[field.name]}</small>}
               </div>)}
             </div>
             {message && <p className={isError ? "form-error" : "form-success"} role={isError ? "alert" : "status"}>{message}</p>}

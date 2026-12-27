@@ -19,7 +19,7 @@ export default async function SetupPage() {
   const user = await requirePermission("manage_company_settings");
   const prisma = getPrisma();
   await ensureOrganizationSetup(user.organizationId);
-  const [organization, branches, organizationSteps, organizationUsers] = await Promise.all([
+  const [organization, branches, organizationSteps, organizationUsers, activeCashSessions] = await Promise.all([
     prisma.organization.findUniqueOrThrow({
       where: { id: user.organizationId },
       select: { name: true, code: true, baseCurrencyCode: true, setupMode: true },
@@ -58,6 +58,14 @@ export default async function SetupPage() {
       select: { id: true, key: true, title: true, status: true, requiredApproval: true, completedAt: true, blocker: true, assignedUser: { select: { id: true, fullName: true } } },
     }),
     prisma.user.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, fullName: true }, orderBy: { fullName: "asc" } }),
+    prisma.cashSession.findMany({
+      where: {
+        organizationId: user.organizationId,
+        status: { in: ["OPEN", "PENDING_APPROVAL"] },
+        branch: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
+      },
+      select: { branchId: true, registerName: true },
+    }),
   ]);
   const branchStepOrder = new Map<string, number>(BRANCH_SETUP_STEPS.map(({ key }, index): [string, number] => [key, index]));
   const organizationStepOrder = new Map<string, number>(ORGANIZATION_SETUP_STEPS.map(({ key }, index): [string, number] => [key, index]));
@@ -90,6 +98,7 @@ export default async function SetupPage() {
       status: branch.status,
       onboardingStatus: branch.onboardingStatus,
       cashRegisterName: branch.operationalConfig?.cashRegisterName ?? "",
+      cashRegisterActive: activeCashSessions.some((session) => session.branchId === branch.id && session.registerName === (branch.operationalConfig?.cashRegisterName ?? "")),
       paymentMethods,
       invoicePrefix: branch.operationalConfig?.invoicePrefix ?? "",
       taxRate,
@@ -137,6 +146,7 @@ export default async function SetupPage() {
       canManageInventory={user.roles.includes("Super Administrator") || user.permissions.has("adjust_inventory")}
       canManageAccounting={user.roles.includes("Super Administrator") || user.permissions.has("manage_accounting")}
       canManageBranches={user.roles.includes("Super Administrator") || user.permissions.has("manage_branches")}
+      canManagePayments={user.roles.includes("Super Administrator") || user.permissions.has("manage_payments")}
     />
   );
 }

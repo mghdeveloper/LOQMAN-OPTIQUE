@@ -76,7 +76,7 @@ function readEditableSettings(form: FormData) {
     description: String(form.get("description") ?? ""),
     isActive: form.get("isActive") === "on",
     isDefault: form.get("isDefault") === "on",
-    requiresFrame: form.get("requiresFrame") === "on",
+    requiresFrame: false,
     requiresInsurance: form.get("requiresInsurance") === "on",
     requiresLens: form.get("requiresLens") === "on",
     requiresAccessories: form.get("requiresAccessories") === "on",
@@ -175,6 +175,7 @@ export function OpticalWorkflowTemplateManager({
   return <details className="optical-workflow-template-manager">
     <summary><LocalizedText>Workflow templates</LocalizedText> · {templates.length}</summary>
     <p><LocalizedText>Templates affect new orders only; existing orders retain their saved workflow snapshot.</LocalizedText></p>
+    <p><LocalizedText>Frames must be reserved from the selected branch stock; frame production requests are disabled.</LocalizedText></p>
     <div className="optical-workflow-template-list">
       {templates.map((template) => <details className="optical-workflow-template-card" key={template.id}>
         <summary>
@@ -194,7 +195,6 @@ export function OpticalWorkflowTemplateManager({
           <label><LocalizedText>Name</LocalizedText><input name="name" required minLength={2} maxLength={80} defaultValue={template.name}/></label>
           <label><LocalizedText>Description</LocalizedText><input name="description" maxLength={500} defaultValue={template.description ?? ""}/></label>
           <div className="workflow-template-options">
-            <label><input type="checkbox" name="requiresFrame" defaultChecked={template.requiresFrame}/><LocalizedText>Frame production / inspection (not stock-held frames)</LocalizedText></label>
             <label><input type="checkbox" name="requiresInsurance" defaultChecked={template.requiresInsurance}/><LocalizedText>Insurance processing</LocalizedText></label>
             <label><input type="checkbox" name="requiresLens" defaultChecked={template.requiresLens}/><LocalizedText>External lens procurement / inspection (must link a real purchase)</LocalizedText></label>
             <label><input type="checkbox" name="requiresAccessories" defaultChecked={template.requiresAccessories}/><LocalizedText>Accessories availability</LocalizedText></label>
@@ -225,7 +225,6 @@ export function OpticalWorkflowTemplateManager({
       <label><LocalizedText>Name</LocalizedText><input name="name" required minLength={2} maxLength={80}/></label>
       <label><LocalizedText>Description</LocalizedText><input name="description" maxLength={500}/></label>
       <div className="workflow-template-options">
-        <label><input type="checkbox" name="requiresFrame"/><LocalizedText>Frame production / inspection (not stock-held frames)</LocalizedText></label>
         <label><input type="checkbox" name="requiresInsurance"/><LocalizedText>Insurance processing</LocalizedText></label>
         <label><input type="checkbox" name="requiresLens"/><LocalizedText>External lens procurement / inspection (must link a real purchase)</LocalizedText></label>
         <label><input type="checkbox" name="requiresAccessories"/><LocalizedText>Accessories availability</LocalizedText></label>

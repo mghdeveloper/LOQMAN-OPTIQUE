@@ -14,7 +14,7 @@ import { BRANCH_SETUP_STEPS, ORGANIZATION_SETUP_STEPS } from "@/lib/onboarding";
 import { isBranchOperational } from "@/lib/onboarding-readiness";
 import { recalculateOpticalWorkflowReadiness } from "@/lib/optical-workflow-engine";
 
-type ActionState = { error?: string; success?: string };
+type ActionState = { error?: string; success?: string; fieldErrors?: Record<string, string> };
 type LoginState = { error?: string };
 
 const loginSchema = z.object({
@@ -215,23 +215,29 @@ const modulePermissions = {
   suppliers: "manage_suppliers",
 } as const;
 
+function createFieldErrors(error: z.ZodError): Record<string, string> {
+  return Object.fromEntries(error.issues.flatMap((issue) =>
+    typeof issue.path[0] === "string" ? [[issue.path[0], issue.message]] : [],
+  ));
+}
+
 type CreateInput =
   | { module: "branches"; data: z.infer<typeof createSchemas.branches> }
   | { module: "customers"; data: z.infer<typeof createSchemas.customers> }
   | { module: "suppliers"; data: z.infer<typeof createSchemas.suppliers> };
 
-function parseCreateInput(moduleName: string, values: Record<string, string>): CreateInput | { error: string } {
+function parseCreateInput(moduleName: string, values: Record<string, string>): CreateInput | { error: string; fieldErrors?: Record<string, string> } {
   if (moduleName === "branches") {
     const result = createSchemas.branches.safeParse(values);
-    return result.success ? { module: "branches", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields." };
+    return result.success ? { module: "branches", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields.", fieldErrors: createFieldErrors(result.error) };
   }
   if (moduleName === "customers") {
     const result = createSchemas.customers.safeParse(values);
-    return result.success ? { module: "customers", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields." };
+    return result.success ? { module: "customers", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields.", fieldErrors: createFieldErrors(result.error) };
   }
   if (moduleName === "suppliers") {
     const result = createSchemas.suppliers.safeParse(values);
-    return result.success ? { module: "suppliers", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields." };
+    return result.success ? { module: "suppliers", data: result.data } : { error: result.error.issues[0]?.message ?? "Check the form fields.", fieldErrors: createFieldErrors(result.error) };
   }
   return { error: "Creating records in this module is not available yet." };
 }

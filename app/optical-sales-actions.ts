@@ -20,6 +20,7 @@ import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findA
 import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
 import { calculateLensOrderPrice } from "@/lib/lens-pricing";
+import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 import { opticalIssueBlocksStage } from "@/lib/optical-issue-impact";
 import { validateOpticalWorkflowCompletionInput } from "@/lib/optical-workflow-validation";
 import { applyInAppNotificationPreferences } from "@/lib/notification-policy";
@@ -513,7 +514,12 @@ export async function createPrescriptionLensOrderAction(input: {
       let madeToOrderPricing: ReturnType<typeof calculateLensOrderPrice> = { ok: false, error: "Not a made on demand lens.", missingCategory: "BASE_TYPE" };
       let madeToOrderCharacteristicLabels: Record<string, string | string[] | null> = {};
       if (lensMatch.match.fulfillment === "CUSTOM_MADE") {
-        const pricingRules = await tx.lensPricingRule.findMany({ where: { organizationId: user.organizationId, isActive: true } });
+        const organization = await tx.organization.findUnique({
+          where: { id: user.organizationId },
+          select: { baseCurrencyCode: true },
+        });
+        if (!organization) throw new Error("Organization not found while pricing the made on demand lenses.");
+        const pricingRules = await loadActiveLensPricingRules(tx, user.organizationId);
         const ruleLabel = (category: string, code: string) => {
           const candidates = pricingRules.filter((rule) => rule.category === category && rule.code === code
             && (!rule.productId || rule.productId === lensMatch.family.id)
@@ -537,6 +543,7 @@ export async function createPrescriptionLensOrderAction(input: {
             fittingFeeCode: parsed.data.pricingCharacteristics.fittingFeeCode || null,
             supplierId: lensMatch.family.supplierId,
             productId: lensMatch.family.id,
+            currencyCode: organization.baseCurrencyCode,
             taxRate: familyRecord.taxRate,
           },
         });
@@ -762,6 +769,36 @@ export async function createPrescriptionLensOrderAction(input: {
           events: { create: { actorId: user.id, status: orderStatus, description: "Prescription lens order confirmed after professional review and stock matching." } },
         },
       });
+      if (madeToOrderPricing.ok) {
+        const pricingCurrency = madeToOrderPricing.breakdown.appliedVersions[0]?.currencyCode;
+        if (!pricingCurrency) throw new Error("The published lens pricing rules are missing their currency configuration.");
+        await tx.lensOrderPricingSnapshot.create({
+          data: {
+            organizationId: user.organizationId,
+            opticalOrderId: created.id,
+            currencyCode: pricingCurrency,
+            createdById: user.id,
+            snapshot: {
+              schemaVersion: 1,
+              source: "CUSTOM_MADE",
+              productId: lensMatch.family.id,
+              supplierId: lensMatch.family.supplierId,
+              prescription: { right, left },
+              selection: {
+                baseTypeCode: parsed.data.pricingCharacteristics.baseTypeCode,
+                materialCode: parsed.data.pricingCharacteristics.materialCode || null,
+                indexCode: parsed.data.pricingCharacteristics.indexCode || null,
+                tintCode: parsed.data.pricingCharacteristics.tintCode || null,
+                coatingCodes: parsed.data.pricingCharacteristics.coatingCodes,
+                customOptionCodes: parsed.data.pricingCharacteristics.customOptionCodes,
+                fittingFeeCode: parsed.data.pricingCharacteristics.fittingFeeCode || null,
+              },
+              appliedVersions: madeToOrderPricing.breakdown.appliedVersions,
+              breakdown: madeToOrderPricing.breakdown,
+            },
+          },
+        });
+      }
 
       const workflowDefinitions = createOpticalWorkflowStages({
         requiresFrame: workflowTemplate?.requiresFrame ?? false,
@@ -1242,15 +1279,13 @@ export async function mergeCustomerRecordsAction(input: { targetCustomerId: stri
 }
 
 const orderLineSchema = z.object({
-  productId: z.uuid().optional(),
+  productId: z.uuid(),
   variantId: z.uuid().optional(),
   description: z.string().trim().min(2).max(160),
   quantity: z.number().int().min(1).max(100),
   unitPrice: z.string().regex(/^\d+(?:\.\d{1,2})?$/).optional(),
   manualPriceOverride: z.boolean().optional(),
 }).superRefine((item, context) => {
-  if (item.variantId && !item.productId) context.addIssue({ code: "custom", message: "Choose a base product for each variant." });
-  if (!item.productId && !item.unitPrice) context.addIssue({ code: "custom", message: "Enter a price for custom service lines." });
   if (item.manualPriceOverride && !item.unitPrice) context.addIssue({ code: "custom", message: "Enter a manual override price." });
 });
 
@@ -1263,10 +1298,6 @@ export async function createOpticalOrderAction(input: {
   paperworkInvoiceReference?: string;
   assignToCurrentEmployee?: boolean;
   prescriptionId: string;
-  requiresFrame: boolean;
-  requiresInsurance: boolean;
-  requiresLens: boolean;
-  requiresAccessories: boolean;
   workflowTemplateId?: string;
   workflowMode?: "STANDARD" | "HUB_SPOKE";
   warrantyIncluded?: boolean;
@@ -1289,10 +1320,6 @@ export async function createOpticalOrderAction(input: {
     paperworkInvoiceReference: z.string().trim().max(100).optional().default(""),
     assignToCurrentEmployee: z.boolean().optional(),
     prescriptionId: z.union([z.uuid(), z.literal("")]),
-    requiresFrame: z.boolean(),
-    requiresInsurance: z.boolean(),
-    requiresLens: z.boolean(),
-    requiresAccessories: z.boolean(),
     workflowTemplateId: z.union([z.uuid(), z.literal("")]).optional(),
     workflowMode: z.enum(["STANDARD", "HUB_SPOKE"]).optional(),
     warrantyIncluded: z.boolean().optional(),
@@ -1382,10 +1409,16 @@ export async function createOpticalOrderAction(input: {
   const productIds = [...new Set(parsed.data.items.flatMap((item) => item.productId ? [item.productId] : []))];
   const products = productIds.length ? await prisma.product.findMany({
     where: { id: { in: productIds }, organizationId: user.organizationId, status: "ACTIVE" },
-    select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true } } },
+    select: { id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, lensSourcingType: true, inventoryTracked: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true } } },
   }) : [];
   if (products.length !== productIds.length) return { error: "One or more selected catalog products are unavailable." };
   const productsById = new Map(products.map((product) => [product.id, product]));
+  if (products.some((product) => product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE")) {
+    return { error: "On-demand prescription lenses must be added through the prescription lens workflow." };
+  }
+  if (products.some((product) => ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType) && !product.inventoryTracked)) {
+    return { error: "Optical frames and sunglasses must be tracked in branch inventory before they can be ordered." };
+  }
   const allowPriceOverride = canOverrideOrderPrice(user);
   if (parsed.data.items.some((item) => item.productId && item.manualPriceOverride) && !allowPriceOverride) {
     return { error: "You do not have permission to manually override catalog prices." };
@@ -1472,10 +1505,10 @@ export async function createOpticalOrderAction(input: {
           workflowMode: resolvedWorkflowMode,
           isHubOrder,
           mainHubBranchId: mainHubBranch?.id ?? null,
-          requiresFrame: (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame,
-          requiresInsurance: (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance,
-          requiresLens: (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens,
-          requiresAccessories: (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories,
+          requiresFrame: false,
+          requiresInsurance: workflowTemplate?.requiresInsurance ?? false,
+          requiresLens: workflowTemplate?.requiresLens ?? false,
+          requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
           defaultDueDays: workflowTemplate?.defaultDueDays ?? 3,
           escalationAfterDays: workflowTemplate?.escalationAfterDays ?? 2,
           defaultDepartment: workflowTemplate?.defaultDepartment ?? null,
@@ -1506,10 +1539,10 @@ export async function createOpticalOrderAction(input: {
         events: { create: { actorId: user.id, status: "NEW", description: warrantyIncluded ? `Order created with warranty${warrantyDetails ? `: ${warrantyDetails}` : ""}.` : "Order created." } },
       },
     });
-    const requiresFrame = (workflowTemplate?.requiresFrame ?? false) || parsed.data.requiresFrame;
-    const requiresInsurance = (workflowTemplate?.requiresInsurance ?? false) || parsed.data.requiresInsurance;
-    const requiresLens = (workflowTemplate?.requiresLens ?? false) || parsed.data.requiresLens;
-    const requiresAccessories = (workflowTemplate?.requiresAccessories ?? false) || parsed.data.requiresAccessories;
+    const requiresFrame = false;
+    const requiresInsurance = workflowTemplate?.requiresInsurance ?? false;
+    const requiresLens = workflowTemplate?.requiresLens ?? false;
+    const requiresAccessories = workflowTemplate?.requiresAccessories ?? false;
     const workflowStages = resolvedWorkflowMode === "HUB_SPOKE"
       ? createHubSpokeWorkflowStages({
           isMainHubOrigin: isHubOrder,
@@ -1599,8 +1632,7 @@ export async function createOpticalOrderAction(input: {
       if (!line.productId) continue;
       const product = productsById.get(line.productId);
       if (!product?.inventoryTracked) continue;
-      const isFrame = product.productType === "OPTICAL_FRAME" || product.productType === "SUNGLASSES";
-      const reservations = await reserveOrderInventory(tx, {
+      await reserveOrderInventory(tx, {
         organizationId: user.organizationId,
         opticalOrderId: created.id,
         branchId: branch.id,
@@ -1609,18 +1641,8 @@ export async function createOpticalOrderAction(input: {
         quantity: line.quantity,
         actorId: user.id,
         expectedUnitCost: line.unitCostSnapshot,
-        skipIfInsufficient: isFrame && parsed.data.requiresFrame,
+        skipIfInsufficient: false,
       });
-      if (!reservations.length && isFrame && parsed.data.requiresFrame) {
-        await tx.opticalOrderEvent.create({
-          data: {
-            orderId: created.id,
-            actorId: user.id,
-            status: created.status,
-            description: "Frame stock was unavailable at order creation; procure or reserve a frame through the frame workflow.",
-          },
-        });
-      }
     }
     const sale = await createOpticalOrderInvoice(tx, {
       organizationId: user.organizationId,

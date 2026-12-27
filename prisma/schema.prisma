@@ -105,6 +105,12 @@ enum LensPricingCategory {
   FITTING_FEE
 }
 
+enum LensPricingVersionStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
 enum InventoryAdjustmentReason {
   OPENING_STOCK
   FROM_SUPPLIER
@@ -248,6 +254,8 @@ model Organization {
   setup                         OrganizationSetup?
   setupSteps                    SetupStep[]
   lensPricingRules              LensPricingRule[]
+  lensPricingMatrices           LensPricingMatrix[]
+  lensOrderPricingSnapshots     LensOrderPricingSnapshot[]
   payrollRuns                   PayrollRun[]
   commissionAdjustments         CommissionAdjustment[]
 }
@@ -986,6 +994,7 @@ model Product {
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensProcurementRequirements LensProcurementRequirement[]
   lensPricingRules            LensPricingRule[]
+  lensPricingMatrices         LensPricingMatrix[]
 
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
@@ -1182,6 +1191,7 @@ model Supplier {
   lensProcurementRequirements LensProcurementRequirement[]
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensPricingRules            LensPricingRule[]
+  lensPricingMatrices         LensPricingMatrix[]
   pendingSaleItems            SaleItem[]                       @relation("PendingSaleItemSupplier")
   pendingOrderItems           OpticalOrderItem[]               @relation("PendingOrderItemSupplier")
   opticalOrderCostRecords     OpticalOrderCostRecord[]
@@ -1578,6 +1588,7 @@ model OpticalOrder {
   priority                    Int                              @default(0)
   prescriptionSnapshot        Json?
   lensOrderDetails            Json?
+  lensPricingSnapshot         LensOrderPricingSnapshot?
   lensSpecifications          Json?
   workflowTemplateId          String?                          @db.Uuid
   workflowTemplateVersion     Int?
@@ -3151,9 +3162,52 @@ model CommissionPayout {
   @@index([employeeId, createdAt])
 }
 
+model LensPricingMatrix {
+  id             String                    @id @default(uuid()) @db.Uuid
+  organizationId String                    @db.Uuid
+  productId      String?                   @db.Uuid
+  supplierId     String?                   @db.Uuid
+  scopeKey       String
+  name           String
+  priority       Int                       @default(0)
+  isDefault      Boolean                   @default(false)
+  isActive       Boolean                   @default(true)
+  createdById    String?                   @db.Uuid
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  organization   Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  product        Product?                  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  supplier       Supplier?                 @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  versions       LensPricingMatrixVersion[]
+
+  @@unique([organizationId, scopeKey])
+  @@index([organizationId, isActive])
+  @@index([organizationId, productId, isActive])
+  @@index([organizationId, supplierId, isActive])
+}
+
+model LensPricingMatrixVersion {
+  id            String                   @id @default(uuid()) @db.Uuid
+  matrixId      String                   @db.Uuid
+  version       Int
+  status        LensPricingVersionStatus @default(DRAFT)
+  currencyCode  String
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  createdById   String?                  @db.Uuid
+  publishedAt   DateTime?
+  createdAt     DateTime                 @default(now())
+  matrix        LensPricingMatrix        @relation(fields: [matrixId], references: [id], onDelete: Restrict)
+  rules         LensPricingRule[]
+
+  @@unique([matrixId, version])
+  @@index([matrixId, status, effectiveFrom, effectiveTo])
+}
+
 model LensPricingRule {
   id             String              @id @default(uuid()) @db.Uuid
   organizationId String              @db.Uuid
+  versionId      String              @db.Uuid
   supplierId     String?             @db.Uuid
   productId      String?             @db.Uuid
   category       LensPricingCategory
@@ -3170,12 +3224,27 @@ model LensPricingRule {
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
   organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  version        LensPricingMatrixVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
   supplier       Supplier?           @relation(fields: [supplierId], references: [id], onDelete: Cascade)
   product        Product?            @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, category, isActive])
   @@index([organizationId, supplierId, category, isActive])
   @@index([productId, category, isActive])
+}
+
+model LensOrderPricingSnapshot {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  opticalOrderId  String       @unique @db.Uuid
+  currencyCode    String
+  snapshot        Json
+  createdById     String       @db.Uuid
+  createdAt       DateTime     @default(now())
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  opticalOrder    OpticalOrder @relation(fields: [opticalOrderId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
 }
 
 model PayrollRun {

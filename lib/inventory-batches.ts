@@ -13,6 +13,23 @@ type BatchCandidate = {
 
 const isExpired = (expiryDate: Date | null) => expiryDate !== null && expiryDate <= new Date(new Date().toISOString().slice(0, 10));
 
+export function summarizeSaleableBatchStock(
+  balance: { onHand: number; reserved: number },
+  batches: { expiryDate: Date | null; quantityRemaining: number }[],
+) {
+  const trackedQuantity = batches.reduce((sum, batch) => sum + batch.quantityRemaining, 0);
+  if (trackedQuantity > balance.onHand) throw new Error("Tracked lot quantities exceed the recorded stock balance.");
+  const untrackedQuantity = balance.onHand - trackedQuantity;
+  const saleableQuantity = untrackedQuantity + batches
+    .filter((batch) => !isExpired(batch.expiryDate))
+    .reduce((sum, batch) => sum + batch.quantityRemaining, 0);
+  return {
+    untrackedQuantity,
+    saleableQuantity,
+    availableQuantity: Math.max(0, Math.min(balance.onHand - balance.reserved, saleableQuantity - balance.reserved)),
+  };
+}
+
 export async function loadSaleableBatchStock(
   tx: Prisma.TransactionClient,
   balance: { id: string; onHand: number; reserved: number },
@@ -22,11 +39,7 @@ export async function loadSaleableBatchStock(
     orderBy: [{ expiryDate: "asc" }, { receivedAt: "asc" }],
     select: { id: true, lotNumber: true, expiryDate: true, quantityRemaining: true, unitCost: true, version: true },
   });
-  const trackedQuantity = batches.reduce((sum, batch) => sum + batch.quantityRemaining, 0);
-  if (trackedQuantity > balance.onHand) throw new Error("Tracked lot quantities exceed the recorded stock balance.");
-  const untrackedQuantity = balance.onHand - trackedQuantity;
-  const saleableQuantity = untrackedQuantity + batches.filter((batch) => !isExpired(batch.expiryDate)).reduce((sum, batch) => sum + batch.quantityRemaining, 0);
-  return { batches, untrackedQuantity, saleableQuantity, availableQuantity: Math.max(0, saleableQuantity - balance.reserved) };
+  return { batches, ...summarizeSaleableBatchStock(balance, batches) };
 }
 
 export async function decrementInventoryWithBatches(

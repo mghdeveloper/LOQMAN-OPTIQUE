@@ -43,7 +43,25 @@ export async function GET(request: Request) {
     const query = searchParams.get("q")?.trim() ?? "";
 
     const prisma = getPrisma();
-    const branchScope = user.scopeAllBranches
+    const employee = user.workspaceOnly
+      ? await prisma.employee.findFirst({
+          where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId, status: "ACTIVE" } },
+          select: { branchId: true },
+        })
+      : null;
+    if (user.workspaceOnly && !employee) {
+      return NextResponse.json({ error: "An active employee profile linked to this account is required." }, { status: 409 });
+    }
+
+    const branchScope = user.workspaceOnly
+      ? {
+          OR: [
+            { registeredBranchId: employee!.branchId },
+            { sales: { some: { branchId: employee!.branchId } } },
+            { opticalOrders: { some: { branchId: employee!.branchId } } },
+          ],
+        }
+      : user.scopeAllBranches
       ? {}
       : {
           OR: [
@@ -128,7 +146,9 @@ export async function POST(request: Request) {
       select: { id: true, branchId: true },
     });
 
-    const requestedBranchId = parsed.data.branchId || employee?.branchId || user.branchIds[0] || "";
+    const requestedBranchId = user.workspaceOnly
+      ? employee?.branchId ?? ""
+      : parsed.data.branchId || employee?.branchId || user.branchIds[0] || "";
     let branch: { id: string } | null = null;
     if (requestedBranchId) {
       branch = await prisma.branch.findFirst({

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   calculateLensOrderPrice,
   computeSpherePower,
+  findLensPricingRuleConflict,
   redactLensPricingForStaff,
   type LensPricingRuleInput,
 } from "../lib/lens-pricing";
@@ -128,4 +129,115 @@ test("staff redaction removes cost and profit values completely", () => {
   assert.equal(redacted.right.cost, null);
   assert.equal(redacted.left.cost, null);
   assert.equal(redacted.netSellingExclTax, "2080.00");
+});
+
+test("matrix priority selects one option, duplicate selections charge once, and applied versions are recorded", () => {
+  const rules: LensPricingRuleInput[] = [
+    ...baseRules,
+    {
+      id: "r-coat-high",
+      supplierId: null,
+      productId: null,
+      category: "COATING",
+      code: "AR_COAT",
+      label: "Premium anti-reflective coating",
+      minValue: null,
+      maxValue: null,
+      costAmount: "35",
+      sellingAmount: "80",
+      perEye: true,
+      isActive: true,
+      priority: 0,
+      matrixId: "matrix-high",
+      matrixName: "Premium matrix",
+      matrixPriority: 5,
+      versionId: "version-high",
+      versionNumber: 2,
+      currencyCode: "MAD",
+    },
+  ];
+  const result = calculateLensOrderPrice({
+    rules,
+    right: { sph: "-3.00", cyl: "-1.00" },
+    left: { sph: "-3.00", cyl: "-1.00" },
+    selection: { baseTypeCode: "PROGRESSIVE", coatingCodes: ["AR_COAT", "AR_COAT"] },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.breakdown.right.lines.filter((line) => line.category === "COATING").length, 1);
+  assert.equal(result.breakdown.right.selling, "870.00");
+  assert.deepEqual(result.breakdown.appliedVersions, [{
+    matrixId: "matrix-high",
+    matrixName: "Premium matrix",
+    versionId: "version-high",
+    version: 2,
+    currencyCode: "MAD",
+  }]);
+});
+
+test("equally ranked duplicate rules and mixed currencies block pricing", () => {
+  const ambiguousBase = calculateLensOrderPrice({
+    rules: [
+      ...baseRules,
+      { ...baseRules[0], id: "r-prog-duplicate", sellingAmount: "999" },
+    ],
+    right: { sph: "-3.00", cyl: "-1.00" },
+    left: { sph: "-3.00", cyl: "-1.00" },
+    selection: { baseTypeCode: "PROGRESSIVE" },
+  });
+  assert.equal(ambiguousBase.ok, false);
+  if (!ambiguousBase.ok) assert.match(ambiguousBase.error, /equally prioritized/);
+
+  const mixedCurrency = calculateLensOrderPrice({
+    rules: baseRules.map((rule) => ({
+      ...rule,
+      matrixId: `matrix-${rule.id}`,
+      matrixName: rule.label,
+      versionId: `version-${rule.id}`,
+      versionNumber: 1,
+      currencyCode: rule.category === "SPH_RANGE" ? "EUR" : "MAD",
+    })),
+    right: { sph: "-3.00", cyl: "-1.00" },
+    left: { sph: "-3.00", cyl: "-1.00" },
+    selection: { baseTypeCode: "PROGRESSIVE", materialCode: "MAT_160" },
+  });
+  assert.equal(mixedCurrency.ok, false);
+  if (!mixedCurrency.ok) assert.match(mixedCurrency.error, /different currencies/);
+});
+
+test("matrix publication rejects overlapping power ranges at the same scope and priority", () => {
+  const candidate: LensPricingRuleInput = {
+    id: "r-overlap",
+    supplierId: null,
+    productId: null,
+    category: "SPH_RANGE",
+    code: "SPH_350_500",
+    label: "Sphere 3.50-5.00",
+    minValue: "3.50",
+    maxValue: "5.00",
+    costAmount: "30",
+    sellingAmount: "75",
+    perEye: true,
+    isActive: true,
+    priority: 0,
+  };
+  assert.match(findLensPricingRuleConflict(baseRules, candidate) ?? "", /overlaps/);
+  assert.equal(findLensPricingRuleConflict(baseRules, { ...candidate, priority: 1 }), null);
+});
+
+test("tax rounds per pair line to match the optical invoice", () => {
+  const result = calculateLensOrderPrice({
+    rules: [
+      { id: "base", supplierId: null, productId: null, category: "BASE_TYPE", code: "SINGLE", label: "Single vision", minValue: null, maxValue: null, costAmount: "0.01", sellingAmount: "0.05", perEye: true, isActive: true, priority: 0 },
+      { id: "sph", supplierId: null, productId: null, category: "SPH_RANGE", code: "SPH_ZERO", label: "Zero sphere", minValue: "0", maxValue: "0", costAmount: "0", sellingAmount: "0", perEye: true, isActive: true, priority: 0 },
+    ],
+    right: { sph: "0", cyl: "0" },
+    left: { sph: "0", cyl: "0" },
+    selection: { baseTypeCode: "SINGLE", taxRate: "10" },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.breakdown.grossSelling, "0.10");
+  assert.equal(result.breakdown.taxAmount, "0.02");
+  assert.equal(result.breakdown.totalInclTax, "0.12");
 });

@@ -22,6 +22,7 @@ export function SearchableSelect({
   name,
   required = false,
   disabled = false,
+  invalid = false,
   className = "",
 }: {
   options: SearchableSelectOption[];
@@ -34,6 +35,7 @@ export function SearchableSelect({
   name?: string;
   required?: boolean;
   disabled?: boolean;
+  invalid?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -57,6 +59,18 @@ export function SearchableSelect({
   useEffect(() => {
     inputRef.current?.setCustomValidity(required && !value ? t("Choose an option from the list.") : "");
   }, [required, t, value]);
+
+  useEffect(() => {
+    const form = rootRef.current?.closest("form");
+    if (!form) return;
+    function resetSelection() {
+      if (controlledValue === undefined) setUncontrolledValue(defaultValue);
+      setQuery("");
+      setOpen(false);
+    }
+    form.addEventListener("reset", resetSelection);
+    return () => form.removeEventListener("reset", resetSelection);
+  }, [controlledValue, defaultValue]);
 
   useEffect(() => {
     if (!open) return;
@@ -101,7 +115,7 @@ export function SearchableSelect({
   }
 
   return (
-    <div ref={rootRef} className={`searchable-select ${className}`} data-open={open || undefined}>
+    <div ref={rootRef} className={`searchable-select ${className}${invalid ? " has-error" : ""}`} data-open={open || undefined}>
       {name && <input type="hidden" name={name} value={value} disabled={disabled}/>}
       <div className="searchable-select-control">
         <Search className="searchable-select-search-icon" size={15}/>
@@ -114,6 +128,7 @@ export function SearchableSelect({
           aria-controls={open ? listId : undefined}
           aria-autocomplete="list"
           aria-required={required}
+          aria-invalid={invalid || undefined}
           autoComplete="off"
           disabled={disabled}
           placeholder={t(open ? searchPlaceholder : placeholder)}

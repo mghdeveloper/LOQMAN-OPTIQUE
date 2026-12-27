@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ClipboardList, FlaskConical, Search, X } from "lucide-react";
 import { SearchableSelect } from "@/components/searchable-select";
+import { LocalizedText, useI18n } from "@/components/language-provider";
 import {
   checkLensAvailabilityAction,
   createCustomerPrescriptionAction,
@@ -23,6 +24,18 @@ type Frame = { id: string; sku: string; name: string; retailPrice: string; varia
 type Match = { availability: LensMatchResult; family: { name: string; manufacturer: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] } };
 type BankAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 type PricingRuleOption = { category: string; code: string; label: string; supplierId: string | null; productId: string | null; priority: number };
+type PricePreviewEye = { spherePower: string; selling: string; lines: { label: string; selling: string }[] };
+type LensPricePreview = {
+  total: string;
+  right: PricePreviewEye;
+  left: PricePreviewEye;
+  sharedLines: { label: string; selling: string }[];
+  grossSelling: string;
+  discountAmount: string;
+  taxRate: string;
+  taxAmount: string;
+  appliedVersions: { matrixName: string; version: number }[];
+};
 
 export function PosLensOrderForm({
   branches,
@@ -48,6 +61,7 @@ export function PosLensOrderForm({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const { locale } = useI18n();
   const [prescriptions, setPrescriptions] = useState(initialPrescriptions);
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [customerId, setCustomerId] = useState("");
@@ -63,7 +77,7 @@ export function PosLensOrderForm({
   const [failed, setFailed] = useState(false);
   const [professionalReviewConfirmed, setProfessionalReviewConfirmed] = useState(false);
   const [pricingChoices, setPricingChoices] = useState({ baseTypeCode: "", materialCode: "", indexCode: "", tintCode: "", coatingCodes: [] as string[], customOptionCodes: [] as string[], fittingFeeCode: "" });
-  const [pricedLens, setPricedLens] = useState<{ total: string; breakdown: string } | null>(null);
+  const [pricedLens, setPricedLens] = useState<LensPricePreview | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
   const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
@@ -79,7 +93,10 @@ export function PosLensOrderForm({
     });
     return [...new Map(scoped.map((rule) => [rule.code, rule])).values()];
   };
-  const formatMoney = (value: string) => new Intl.NumberFormat("en", { style: "currency", currency: currencyCode }).format(Number(value));
+  const formatMoney = (value: string) => new Intl.NumberFormat(
+    locale === "ar" ? "ar-MA" : locale === "fr" ? "fr-MA" : "en-MA",
+    { style: "currency", currency: currencyCode },
+  ).format(Number(value));
   const currentBranch = branches.find((branch) => branch.id === branchId);
   const depositMethods = currentBranch?.paymentMethods.length ? currentBranch.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
   const depositBankAccounts = bankAccounts.filter((account) => account.currencyCode === currencyCode && (account.branchId === null || account.branchId === branchId));
@@ -170,7 +187,25 @@ export function PosLensOrderForm({
         setMessage(result.error ?? "Could not calculate the made on demand lens price.");
         return;
       }
-      setPricedLens({ total: result.breakdown.totalInclTax, breakdown: "OD and OS prescription plus selected lens characteristics" });
+      setPricedLens({
+        total: result.breakdown.totalInclTax,
+        right: {
+          spherePower: result.breakdown.right.spherePower,
+          selling: result.breakdown.right.selling,
+          lines: result.breakdown.right.lines.map((line) => ({ label: line.label, selling: line.selling })),
+        },
+        left: {
+          spherePower: result.breakdown.left.spherePower,
+          selling: result.breakdown.left.selling,
+          lines: result.breakdown.left.lines.map((line) => ({ label: line.label, selling: line.selling })),
+        },
+        sharedLines: result.breakdown.sharedLines.map((line) => ({ label: line.label, selling: line.selling })),
+        grossSelling: result.breakdown.grossSelling,
+        discountAmount: result.breakdown.discountAmount,
+        taxRate: result.breakdown.taxRate,
+        taxAmount: result.breakdown.taxAmount,
+        appliedVersions: result.breakdown.appliedVersions.map((version) => ({ matrixName: version.matrixName, version: version.version })),
+      });
       setFailed(false);
     } finally { setBusy(false); }
   }
@@ -245,7 +280,18 @@ export function PosLensOrderForm({
             {pricingOptions("CUSTOM_OPTION").length > 0 && <label>Additional options<select multiple value={pricingChoices.customOptionCodes} onChange={(event) => { setPricingChoices((current) => ({ ...current, customOptionCodes: [...event.target.selectedOptions].map((option) => option.value) })); setPricedLens(null); }}>{pricingOptions("CUSTOM_OPTION").map((rule) => <option key={rule.code} value={rule.code}>{rule.label}</option>)}</select></label>}
             {pricingOptions("FITTING_FEE").length > 0 && <label>Fitting fee<SearchableSelect ariaLabel="Fitting fee" value={pricingChoices.fittingFeeCode} options={[{ value: "", label: "No fitting fee" }, ...pricingOptions("FITTING_FEE").map((rule) => ({ value: rule.code, label: rule.label }))]} onChange={(value) => { setPricingChoices((current) => ({ ...current, fittingFeeCode: value })); setPricedLens(null); }}/></label>}
             <button type="button" className="secondary-button action-button" disabled={busy || !prescriptionId || !pricingChoices.baseTypeCode} onClick={calculateCustomPrice}>Calculate lens price from prescription</button>
-            {pricedLens && <p><strong>{formatMoney(pricedLens.total)}</strong> · {pricedLens.breakdown}</p>}
+            {pricedLens && <div className="pos-lens-family-details">
+              <strong><LocalizedText>Calculated price breakdown</LocalizedText></strong>
+              {[{ label: "Right eye (OD)", data: pricedLens.right }, { label: "Left eye (OS)", data: pricedLens.left }].map(({ label, data }) => (
+                <div key={label}><b><LocalizedText>{label}</LocalizedText> · {data.spherePower} D</b>{data.lines.map((line, index) => <span key={`${line.label}-${index}`}>{line.label} · {formatMoney(line.selling)}</span>)}<span><LocalizedText>Eye total</LocalizedText> · {formatMoney(data.selling)}</span></div>
+              ))}
+              {pricedLens.sharedLines.map((line, index) => <span key={`${line.label}-${index}`}>{line.label} · {formatMoney(line.selling)}</span>)}
+              <span><LocalizedText>Subtotal</LocalizedText> · {formatMoney(pricedLens.grossSelling)}</span>
+              {Number(pricedLens.discountAmount) > 0 && <span><LocalizedText>Discount</LocalizedText> · -{formatMoney(pricedLens.discountAmount)}</span>}
+              <span><LocalizedText>Tax</LocalizedText> ({pricedLens.taxRate}%) · {formatMoney(pricedLens.taxAmount)}</span>
+              <strong><LocalizedText>Total</LocalizedText> · {formatMoney(pricedLens.total)}</strong>
+              {pricedLens.appliedVersions.map((version) => <small key={`${version.matrixName}-${version.version}`}><LocalizedText>Pricing source</LocalizedText>: {version.matrixName} · v{version.version}</small>)}
+            </div>}
           </div>}
           <label>Minimum lens diameter (mm)<input type="number" min="1" step="0.1" value={minimumDiameter} onChange={(event) => { setMinimumDiameter(event.target.value); setMatch(null); setProfessionalReviewConfirmed(false); }} required/><small>Enter the measured requirement. Unspecified stock diameter is not treated as a match.</small></label>
           <label>Frame<SearchableSelect ariaLabel="Frame" placeholder="Customer-provided frame / no frame" value={frameProductId} options={[{ value: "", label: "Customer-provided frame / no frame" }, ...frames.map((frame) => ({ value: frame.id, label: `${frame.sku} · ${frame.name}` }))]} onChange={(value) => { setFrameProductId(value); setFrameVariantId(""); }}/></label>

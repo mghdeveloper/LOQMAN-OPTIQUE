@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Prisma } from "@prisma/client";
 import { requireAnyPermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
+import { summarizeSaleableBatchStock } from "@/lib/inventory-batches";
 import { MyWorkspace } from "@/components/my-workspace";
 import { LocalizedText } from "@/components/language-provider";
 import {
@@ -167,8 +168,28 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     canCreateOrders || canManageWorkflow ? prisma.product.findMany({
       where: { organizationId: user.organizationId, status: "ACTIVE" },
       select: {
-        id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, inventoryTracked: true,
-        variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true }, orderBy: { sku: "asc" } },
+        id: true, sku: true, name: true, retailPrice: true, purchaseCost: true, taxRate: true, productType: true, lensSourcingType: true, inventoryTracked: true,
+        inventory: {
+          where: { ...(user.scopeAllBranches ? {} : { branchId: { in: scopedBranchIds } }), warehouse: { status: "ACTIVE" } },
+          select: {
+            branchId: true, variantId: true, onHand: true, reserved: true,
+            batches: { where: { status: "ACTIVE", quantityRemaining: { gt: 0 } }, select: { expiryDate: true, quantityRemaining: true } },
+          },
+        },
+        variants: {
+          where: { status: "ACTIVE" },
+          select: {
+            id: true, sku: true, color: true, size: true, retailPrice: true, purchaseCost: true,
+            inventory: {
+              where: { ...(user.scopeAllBranches ? {} : { branchId: { in: scopedBranchIds } }), warehouse: { status: "ACTIVE" } },
+              select: {
+                branchId: true, onHand: true, reserved: true,
+                batches: { where: { status: "ACTIVE", quantityRemaining: { gt: 0 } }, select: { expiryDate: true, quantityRemaining: true } },
+              },
+            },
+          },
+          orderBy: { sku: "asc" },
+        },
       },
       orderBy: { name: "asc" },
       take: 500,
@@ -687,10 +708,19 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       purchaseCost: product.purchaseCost.toString(),
       taxRate: product.taxRate.toString(),
       productType: product.productType,
+      lensSourcingType: product.lensSourcingType,
       inventoryTracked: product.inventoryTracked,
+      inventory: product.inventory.map((balance) => ({
+        branchId: balance.branchId, variantId: balance.variantId,
+        availableQuantity: summarizeSaleableBatchStock(balance, balance.batches).availableQuantity,
+      })),
       variants: product.variants.map((variant) => ({
         id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
         price: variant.retailPrice?.toString() ?? null, purchaseCost: variant.purchaseCost?.toString() ?? null,
+        inventory: variant.inventory.map((balance) => ({
+          branchId: balance.branchId,
+          availableQuantity: summarizeSaleableBatchStock(balance, balance.batches).availableQuantity,
+        })),
       })),
     }))}
     prescriptions={prescriptions}

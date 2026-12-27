@@ -26,6 +26,13 @@ export type LensPricingRuleInput = {
   perEye: boolean;
   isActive: boolean;
   priority: number;
+  matrixId?: string;
+  matrixName?: string;
+  matrixPriority?: number;
+  matrixIsDefault?: boolean;
+  versionId?: string;
+  versionNumber?: number;
+  currencyCode?: string;
 };
 
 export type LensEyePrescriptionInput = {
@@ -45,6 +52,7 @@ export type LensSelectionInput = {
   fittingFeeCode?: string | null;
   supplierId?: string | null;
   productId?: string | null;
+  currencyCode?: string;
   discountAmount?: Prisma.Decimal | number | string;
   taxRate?: Prisma.Decimal | number | string;
 };
@@ -57,6 +65,19 @@ export type PricedRuleLine = {
   scope: "PRODUCT" | "SUPPLIER" | "GLOBAL";
   cost: string;
   selling: string;
+  matrixId?: string;
+  matrixName?: string;
+  versionId?: string;
+  versionNumber?: number;
+  currencyCode?: string;
+};
+
+export type AppliedLensPricingVersion = {
+  matrixId: string;
+  matrixName: string;
+  versionId: string;
+  version: number;
+  currencyCode: string;
 };
 
 export type EyePricingBreakdown = {
@@ -84,11 +105,12 @@ export type LensPricingBreakdown = {
   taxAmount: string;
   totalInclTax: string;
   profit: string;
+  appliedVersions: AppliedLensPricingVersion[];
 };
 
 export type LensPricingResult =
   | { ok: true; breakdown: LensPricingBreakdown }
-  | { ok: false; error: string; missingCategory: LensPricingCategory; eye?: "RIGHT" | "LEFT" };
+  | { ok: false; error: string; missingCategory?: LensPricingCategory; eye?: "RIGHT" | "LEFT" };
 
 function toDec(value: Prisma.Decimal | number | string | null | undefined): Prisma.Decimal | null {
   if (value === null || value === undefined) return null;
@@ -131,13 +153,33 @@ function ruleScopeRank(
   return { rank: 1, scope: "GLOBAL" };
 }
 
+type RuleCandidate = {
+  rule: LensPricingRuleInput;
+  rank: number;
+  scope: "PRODUCT" | "SUPPLIER" | "GLOBAL";
+};
+
+function compareCandidates(a: RuleCandidate, b: RuleCandidate): number {
+  return b.rank - a.rank
+    || (b.rule.matrixPriority ?? 0) - (a.rule.matrixPriority ?? 0)
+    || Number(Boolean(b.rule.matrixIsDefault)) - Number(Boolean(a.rule.matrixIsDefault))
+    || b.rule.priority - a.rule.priority;
+}
+
+function sameCandidateRank(a: RuleCandidate, b: RuleCandidate): boolean {
+  return a.rank === b.rank
+    && (a.rule.matrixPriority ?? 0) === (b.rule.matrixPriority ?? 0)
+    && Boolean(a.rule.matrixIsDefault) === Boolean(b.rule.matrixIsDefault)
+    && a.rule.priority === b.rule.priority;
+}
+
 function pickBestCodeRule(
   rules: readonly LensPricingRuleInput[],
   category: LensPricingCategory,
   code: string,
   productId?: string | null,
   supplierId?: string | null,
-): { rule: LensPricingRuleInput; scope: "PRODUCT" | "SUPPLIER" | "GLOBAL" } | null {
+): { ok: true; rule: LensPricingRuleInput; scope: "PRODUCT" | "SUPPLIER" | "GLOBAL" } | { ok: false; reason: "MISSING" | "AMBIGUOUS" } {
   const target = code.trim().toUpperCase();
   const candidates = rules
     .filter((r) => r.category === category && r.code.trim().toUpperCase() === target)
@@ -146,8 +188,10 @@ function pickBestCodeRule(
       return scopeInfo ? { rule, ...scopeInfo } : null;
     })
     .filter((c): c is NonNullable<typeof c> => c !== null)
-    .sort((a, b) => b.rank - a.rank || b.rule.priority - a.rule.priority);
-  return candidates[0] ? { rule: candidates[0].rule, scope: candidates[0].scope } : null;
+    .sort(compareCandidates);
+  if (!candidates.length) return { ok: false, reason: "MISSING" };
+  if (candidates.length > 1 && sameCandidateRank(candidates[0], candidates[1])) return { ok: false, reason: "AMBIGUOUS" };
+  return { ok: true, rule: candidates[0].rule, scope: candidates[0].scope };
 }
 
 function pickRangeRule(
@@ -173,12 +217,9 @@ function pickRangeRule(
     .filter((c): c is NonNullable<typeof c> => c !== null);
 
   if (!matching.length) return { ok: false, reason: "MISSING" };
-  const highestRank = Math.max(...matching.map((m) => m.rank));
-  const atRank = matching.filter((m) => m.rank === highestRank);
-  const highestPriority = Math.max(...atRank.map((m) => m.rule.priority));
-  const top = atRank.filter((m) => m.rule.priority === highestPriority);
-  if (top.length > 1) return { ok: false, reason: "AMBIGUOUS" };
-  return { ok: true, rule: top[0].rule, scope: top[0].scope };
+  matching.sort(compareCandidates);
+  if (matching.length > 1 && sameCandidateRank(matching[0], matching[1])) return { ok: false, reason: "AMBIGUOUS" };
+  return { ok: true, rule: matching[0].rule, scope: matching[0].scope };
 }
 
 function lineFromRule(rule: LensPricingRuleInput, scope: "PRODUCT" | "SUPPLIER" | "GLOBAL"): PricedRuleLine {
@@ -192,6 +233,15 @@ function lineFromRule(rule: LensPricingRuleInput, scope: "PRODUCT" | "SUPPLIER" 
     scope,
     cost: cost.toFixed(2),
     selling: selling.toFixed(2),
+    ...(rule.matrixId && rule.matrixName && rule.versionId && rule.versionNumber !== undefined && rule.currencyCode
+      ? {
+          matrixId: rule.matrixId,
+          matrixName: rule.matrixName,
+          versionId: rule.versionId,
+          versionNumber: rule.versionNumber,
+          currencyCode: rule.currencyCode,
+        }
+      : {}),
   };
 }
 
@@ -202,6 +252,42 @@ function hasAnyActiveRange(
   supplierId?: string | null,
 ) {
   return rules.some((r) => r.category === category && ruleScopeRank(r, productId, supplierId) !== null);
+}
+
+function ruleScopeKey(rule: LensPricingRuleInput): string {
+  if (rule.productId) return `PRODUCT:${rule.productId}`;
+  if (rule.supplierId) return `SUPPLIER:${rule.supplierId}`;
+  return "GLOBAL";
+}
+
+export function findLensPricingRuleConflict(
+  rules: readonly LensPricingRuleInput[],
+  candidate: LensPricingRuleInput,
+): string | null {
+  if (!candidate.isActive) return null;
+  const candidates = rules.filter((rule) =>
+    rule.isActive
+    && ruleScopeKey(rule) === ruleScopeKey(candidate)
+    && rule.category === candidate.category
+    && rule.priority === candidate.priority);
+
+  if (candidate.category === "SPH_RANGE" || candidate.category === "CYL_RANGE" || candidate.category === "ADD_RANGE") {
+    const candidateMin = toDec(candidate.minValue);
+    const candidateMax = toDec(candidate.maxValue);
+    if (candidateMin === null || candidateMax === null) return "Range rules require valid minimum and maximum values.";
+    const conflict = candidates.find((rule) => {
+      const min = toDec(rule.minValue);
+      const max = toDec(rule.maxValue);
+      return min !== null && max !== null
+        && candidateMin.lessThanOrEqualTo(max)
+        && min.lessThanOrEqualTo(candidateMax);
+    });
+    return conflict ? `This range overlaps "${conflict.label}" at the same priority.` : null;
+  }
+
+  const targetCode = candidate.code.trim().toUpperCase();
+  const conflict = candidates.find((rule) => rule.code.trim().toUpperCase() === targetCode);
+  return conflict ? `A rule for "${candidate.code}" already exists at the same priority.` : null;
 }
 
 /**
@@ -219,11 +305,13 @@ export function calculateLensOrderPrice(input: {
 
   // Resolve base type (required)
   const baseMatch = pickBestCodeRule(rules, "BASE_TYPE", selection.baseTypeCode, productId, supplierId);
-  if (!baseMatch) {
+  if (!baseMatch.ok) {
     return {
       ok: false,
       missingCategory: "BASE_TYPE",
-      error: `No active base price configured for lens type "${selection.baseTypeCode}".`,
+      error: baseMatch.reason === "AMBIGUOUS"
+        ? `Multiple equally prioritized base prices match lens type "${selection.baseTypeCode}".`
+        : `No active base price configured for lens type "${selection.baseTypeCode}".`,
     };
   }
 
@@ -238,6 +326,10 @@ export function calculateLensOrderPrice(input: {
   for (const code of selection.customOptionCodes ?? []) {
     if (code.trim()) optionSelections.push({ category: "CUSTOM_OPTION", code });
   }
+  const uniqueOptions = [...new Map(optionSelections.map((option) => [
+    `${option.category}:${option.code.trim().toUpperCase()}`,
+    option,
+  ])).values()];
 
   const perEyeOptions: PricedRuleLine[] = [];
   const sharedLines: PricedRuleLine[] = [];
@@ -246,13 +338,15 @@ export function calculateLensOrderPrice(input: {
     sharedLines.push(lineFromRule(baseMatch.rule, baseMatch.scope));
   }
 
-  for (const opt of optionSelections) {
+  for (const opt of uniqueOptions) {
     const matched = pickBestCodeRule(rules, opt.category, opt.code, productId, supplierId);
-    if (!matched) {
+    if (!matched.ok) {
       return {
         ok: false,
         missingCategory: opt.category,
-        error: `No active pricing rule found for ${opt.category.replaceAll("_", " ").toLowerCase()} "${opt.code}".`,
+        error: matched.reason === "AMBIGUOUS"
+          ? `Multiple equally prioritized rules match ${opt.category.replaceAll("_", " ").toLowerCase()} "${opt.code}".`
+          : `No active pricing rule found for ${opt.category.replaceAll("_", " ").toLowerCase()} "${opt.code}".`,
       };
     }
     const line = lineFromRule(matched.rule, matched.scope);
@@ -262,11 +356,13 @@ export function calculateLensOrderPrice(input: {
 
   if (selection.fittingFeeCode) {
     const fitting = pickBestCodeRule(rules, "FITTING_FEE", selection.fittingFeeCode, productId, supplierId);
-    if (!fitting) {
+    if (!fitting.ok) {
       return {
         ok: false,
         missingCategory: "FITTING_FEE",
-        error: `No active fitting fee rule found for "${selection.fittingFeeCode}".`,
+        error: fitting.reason === "AMBIGUOUS"
+          ? `Multiple equally prioritized fitting fee rules match "${selection.fittingFeeCode}".`
+          : `No active fitting fee rule found for "${selection.fittingFeeCode}".`,
       };
     }
     const line = lineFromRule(fitting.rule, fitting.scope);
@@ -373,6 +469,15 @@ export function calculateLensOrderPrice(input: {
   const leftResult = priceEye("LEFT", input.left);
   if (!leftResult.ok) return { ok: false, error: leftResult.error, missingCategory: leftResult.missingCategory, eye: "LEFT" };
 
+  const allLines = [...rightResult.data.lines, ...leftResult.data.lines, ...sharedLines];
+  const currencies = new Set(allLines.map((line) => line.currencyCode).filter((currency): currency is string => Boolean(currency)));
+  if (currencies.size > 1) {
+    return { ok: false, error: "The selected lens rules use different currencies. Align the matrices to one currency before pricing this order." };
+  }
+  if (selection.currencyCode && allLines.some((line) => line.currencyCode !== selection.currencyCode)) {
+    return { ok: false, error: `The selected lens rules are not configured in ${selection.currencyCode}.` };
+  }
+
   const sharedCost = sharedLines.reduce((sum, line) => sum.plus(line.cost), new Prisma.Decimal(0));
   const sharedSelling = sharedLines.reduce((sum, line) => sum.plus(line.selling), new Prisma.Decimal(0));
 
@@ -389,9 +494,54 @@ export function calculateLensOrderPrice(input: {
   const discountAmount = Prisma.Decimal.min(grossSelling, Prisma.Decimal.max(0, requestedDiscount)).toDecimalPlaces(2);
   const netSellingExclTax = grossSelling.minus(discountAmount).toDecimalPlaces(2);
   const taxRate = Prisma.Decimal.max(0, toDec(selection.taxRate) ?? new Prisma.Decimal(0)).toDecimalPlaces(2);
-  const taxAmount = netSellingExclTax.mul(taxRate).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const grossParts = [
+    new Prisma.Decimal(rightResult.data.selling),
+    new Prisma.Decimal(leftResult.data.selling),
+    sharedSelling,
+  ];
+  const grossCents = grossParts.map((amount) => amount.mul(100));
+  const discountCents = discountAmount.mul(100);
+  const grossTotalCents = grossSelling.mul(100);
+  const allocatedDiscountCents = grossCents.map((amount) =>
+    grossTotalCents.greaterThan(0)
+      ? discountCents.mul(amount).div(grossTotalCents).toDecimalPlaces(0, Prisma.Decimal.ROUND_DOWN)
+      : new Prisma.Decimal(0));
+  let remainingDiscountCents = discountCents.minus(
+    allocatedDiscountCents.reduce((sum, amount) => sum.plus(amount), new Prisma.Decimal(0)),
+  );
+  const discountRemainderOrder = grossCents
+    .map((amount, index) => ({
+      index,
+      remainder: grossTotalCents.greaterThan(0)
+        ? discountCents.mul(amount).div(grossTotalCents).minus(allocatedDiscountCents[index])
+        : new Prisma.Decimal(0),
+    }))
+    .sort((a, b) => b.remainder.comparedTo(a.remainder));
+  for (const { index } of discountRemainderOrder) {
+    if (!remainingDiscountCents.greaterThan(0)) break;
+    if (allocatedDiscountCents[index].lessThan(grossCents[index])) {
+      allocatedDiscountCents[index] = allocatedDiscountCents[index].plus(1);
+      remainingDiscountCents = remainingDiscountCents.minus(1);
+    }
+  }
+  const taxAmount = grossCents.reduce((sum, amount, index) => {
+    const taxableAmount = amount.minus(allocatedDiscountCents[index]).div(100);
+    return sum.plus(taxableAmount.mul(taxRate).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
+  }, new Prisma.Decimal(0)).toDecimalPlaces(2);
   const totalInclTax = netSellingExclTax.plus(taxAmount).toDecimalPlaces(2);
   const profit = netSellingExclTax.minus(totalCost).toDecimalPlaces(2);
+  const appliedVersions = new Map<string, AppliedLensPricingVersion>();
+  for (const line of allLines) {
+    if (line.matrixId && line.matrixName && line.versionId && line.versionNumber !== undefined && line.currencyCode) {
+      appliedVersions.set(line.versionId, {
+        matrixId: line.matrixId,
+        matrixName: line.matrixName,
+        versionId: line.versionId,
+        version: line.versionNumber,
+        currencyCode: line.currencyCode,
+      });
+    }
+  }
 
   return {
     ok: true,
@@ -407,6 +557,7 @@ export function calculateLensOrderPrice(input: {
       taxAmount: taxAmount.toFixed(2),
       totalInclTax: totalInclTax.toFixed(2),
       profit: profit.toFixed(2),
+      appliedVersions: [...appliedVersions.values()],
     },
   };
 }
@@ -444,5 +595,6 @@ export function redactLensPricingForStaff(breakdown: LensPricingBreakdown) {
     taxAmount: breakdown.taxAmount,
     totalInclTax: breakdown.totalInclTax,
     profit: null,
+    appliedVersions: breakdown.appliedVersions,
   };
 }

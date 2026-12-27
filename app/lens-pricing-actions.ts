@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAnyPermission, requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
-import { calculateLensOrderPrice, redactLensPricingForStaff } from "@/lib/lens-pricing";
+import { calculateLensOrderPrice, findLensPricingRuleConflict, redactLensPricingForStaff } from "@/lib/lens-pricing";
+import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 
 const ruleSchema = z.object({
   id: z.uuid().optional(),
@@ -39,38 +40,253 @@ export async function listLensPricingRulesAction(input?: { supplierId?: string; 
   const canSeeCost = user.roles.includes("Super Administrator")
     || user.permissions.has("manage_prices")
     || user.permissions.has("view_finances");
-  const rules = await prisma.lensPricingRule.findMany({
-    where: {
-      organizationId: user.organizationId,
-      ...(input?.supplierId ? { OR: [{ supplierId: input.supplierId }, { supplierId: null }] } : {}),
-      ...(input?.productId ? { OR: [{ productId: input.productId }, { productId: null }] } : {}),
-    },
-    include: {
-      supplier: { select: { name: true } },
-      product: { select: { sku: true, name: true } },
-    },
-    orderBy: [{ category: "asc" }, { priority: "desc" }, { minValue: "asc" }, { label: "asc" }],
-  });
+  const rules = (await loadActiveLensPricingRules(prisma, user.organizationId, new Date(), true))
+    .filter((rule) =>
+      (!input?.supplierId || rule.supplierId === input.supplierId || rule.supplierId === null)
+      && (!input?.productId || rule.productId === input.productId || rule.productId === null));
   return {
     canSeeCost,
     rules: rules.map((r) => ({
       id: r.id,
       supplierId: r.supplierId,
-      supplierName: r.supplier?.name ?? null,
+      supplierName: r.supplierName,
       productId: r.productId,
-      productLabel: r.product ? `${r.product.sku} · ${r.product.name}` : null,
+      productLabel: r.productLabel,
       category: r.category,
       code: r.code,
       label: r.label,
       minValue: r.minValue?.toString() ?? "",
       maxValue: r.maxValue?.toString() ?? "",
-      costAmount: canSeeCost ? r.costAmount.toFixed(2) : null,
-      sellingAmount: r.sellingAmount.toFixed(2),
+      costAmount: canSeeCost ? new Prisma.Decimal(r.costAmount).toFixed(2) : null,
+      sellingAmount: new Prisma.Decimal(r.sellingAmount).toFixed(2),
       perEye: r.perEye,
       isActive: r.isActive,
       priority: r.priority,
+      versionId: r.versionId,
+      versionNumber: r.versionNumber,
     })),
   };
+}
+
+export async function getLensPricingMatrixVersionAction(versionId: string) {
+  const user = await requirePermission("manage_prices");
+  const parsed = z.uuid().safeParse(versionId);
+  if (!parsed.success) return { error: "Invalid pricing version ID." };
+  const prisma = getPrisma();
+  const version = await prisma.lensPricingMatrixVersion.findFirst({
+    where: { id: parsed.data, matrix: { organizationId: user.organizationId } },
+    include: {
+      matrix: {
+        include: {
+          product: { select: { sku: true, name: true } },
+          supplier: { select: { name: true } },
+        },
+      },
+      rules: {
+        orderBy: [{ category: "asc" }, { priority: "desc" }, { minValue: "asc" }, { label: "asc" }],
+        include: {
+          product: { select: { sku: true, name: true } },
+          supplier: { select: { name: true } },
+        },
+      },
+    },
+  });
+  if (!version) return { error: "Pricing version not found." };
+  return {
+    version: {
+      id: version.id,
+      matrixName: version.matrix.name,
+      number: version.version,
+      status: version.status,
+      currencyCode: version.currencyCode,
+      effectiveFrom: version.effectiveFrom.toISOString(),
+      effectiveTo: version.effectiveTo?.toISOString() ?? null,
+    },
+    rules: version.rules.map((rule) => ({
+      id: rule.id,
+      supplierId: rule.supplierId,
+      supplierName: rule.supplier?.name ?? null,
+      productId: rule.productId,
+      productLabel: rule.product ? `${rule.product.sku} · ${rule.product.name}` : null,
+      category: rule.category,
+      code: rule.code,
+      label: rule.label,
+      minValue: rule.minValue?.toString() ?? "",
+      maxValue: rule.maxValue?.toString() ?? "",
+      costAmount: rule.costAmount.toFixed(2),
+      sellingAmount: rule.sellingAmount.toFixed(2),
+      perEye: rule.perEye,
+      isActive: rule.isActive,
+      priority: rule.priority,
+      versionId: version.id,
+      versionNumber: version.version,
+    })),
+  };
+}
+
+function pricingScopeKey(productId: string | null, supplierId: string | null): string {
+  if (productId) return `PRODUCT:${productId}`;
+  if (supplierId) return `SUPPLIER:${supplierId}`;
+  return "GLOBAL";
+}
+
+async function createPublishedRuleVersion(
+  tx: Prisma.TransactionClient,
+  input: {
+    organizationId: string;
+    actorId: string;
+    productId: string | null;
+    supplierId: string | null;
+    payload?: Omit<Prisma.LensPricingRuleUncheckedCreateInput, "organizationId" | "versionId" | "createdById">;
+    replaceRuleId?: string;
+    removeRuleId?: string;
+  },
+) {
+  const now = new Date();
+  const scopeKey = pricingScopeKey(input.productId, input.supplierId);
+  const matrixSupplierId = input.productId ? null : input.supplierId;
+  const [product, supplier, organization] = await Promise.all([
+    input.productId
+      ? tx.product.findFirst({ where: { id: input.productId, organizationId: input.organizationId }, select: { sku: true, name: true } })
+      : null,
+    input.supplierId
+      ? tx.supplier.findFirst({ where: { id: input.supplierId, organizationId: input.organizationId }, select: { name: true } })
+      : null,
+    tx.organization.findUnique({ where: { id: input.organizationId }, select: { baseCurrencyCode: true } }),
+  ]);
+  if (!organization) throw new Error("Organization not found while publishing lens pricing.");
+  if (input.productId && !product) throw new Error("Selected product was not found in this organization.");
+  if (input.supplierId && !supplier) throw new Error("Selected supplier was not found in this organization.");
+
+  const matrix = await tx.lensPricingMatrix.upsert({
+    where: { organizationId_scopeKey: { organizationId: input.organizationId, scopeKey } },
+    create: {
+      organizationId: input.organizationId,
+      productId: input.productId,
+      supplierId: matrixSupplierId,
+      scopeKey,
+      name: product
+        ? `${product.sku} · ${product.name}`
+        : supplier ? `${supplier.name} lens pricing` : "Global lens pricing",
+      createdById: input.actorId,
+      updatedAt: now,
+    },
+    update: { isActive: true, updatedAt: now },
+    select: { id: true },
+  });
+  const activeVersions = await tx.lensPricingMatrixVersion.findMany({
+    where: {
+      matrixId: matrix.id,
+      status: "PUBLISHED",
+      effectiveFrom: { lte: now },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+    },
+    include: { rules: true },
+  });
+  if (activeVersions.length > 1) throw new Error("This pricing matrix has overlapping published versions. Resolve the version dates before editing it.");
+  const current = activeVersions[0] ?? null;
+  if (input.replaceRuleId || input.removeRuleId) {
+    const targetId = input.replaceRuleId ?? input.removeRuleId;
+    if (!current?.rules.some((rule) => rule.id === targetId)) {
+      throw new Error("The selected pricing rule is not in the current published matrix version.");
+    }
+  }
+  if (input.payload) {
+    const conflict = findLensPricingRuleConflict(
+      (current?.rules ?? []).filter((rule) => rule.id !== input.replaceRuleId && rule.id !== input.removeRuleId),
+      {
+      id: "candidate",
+      supplierId: input.payload.supplierId ?? input.supplierId,
+      productId: input.payload.productId ?? input.productId,
+      category: input.payload.category,
+      code: input.payload.code,
+      label: input.payload.label,
+      minValue: input.payload.minValue == null ? null : String(input.payload.minValue),
+      maxValue: input.payload.maxValue == null ? null : String(input.payload.maxValue),
+      costAmount: String(input.payload.costAmount),
+      sellingAmount: String(input.payload.sellingAmount),
+      perEye: input.payload.perEye ?? true,
+      isActive: input.payload.isActive ?? true,
+      priority: input.payload.priority ?? 0,
+      },
+    );
+    if (conflict) throw new Error(`PRICING_RULE_CONFLICT:${conflict}`);
+  }
+  const maxVersion = await tx.lensPricingMatrixVersion.aggregate({
+    where: { matrixId: matrix.id },
+    _max: { version: true },
+  });
+  const nextVersion = (maxVersion._max.version ?? 0) + 1;
+  const version = await tx.lensPricingMatrixVersion.create({
+    data: {
+      matrixId: matrix.id,
+      version: nextVersion,
+      status: "PUBLISHED",
+      currencyCode: organization.baseCurrencyCode,
+      effectiveFrom: now,
+      createdById: input.actorId,
+      publishedAt: now,
+    },
+    select: { id: true },
+  });
+  if (current) {
+    await tx.lensPricingMatrixVersion.update({ where: { id: current.id }, data: { effectiveTo: now } });
+    const retainedRules = current.rules.filter((rule) => rule.id !== input.replaceRuleId && rule.id !== input.removeRuleId);
+    if (retainedRules.length) {
+      await tx.lensPricingRule.createMany({
+        data: retainedRules.map((rule) => ({
+          organizationId: input.organizationId,
+          versionId: version.id,
+          supplierId: rule.supplierId,
+          productId: rule.productId,
+          category: rule.category,
+          code: rule.code,
+          label: rule.label,
+          minValue: rule.minValue,
+          maxValue: rule.maxValue,
+          costAmount: rule.costAmount,
+          sellingAmount: rule.sellingAmount,
+          perEye: rule.perEye,
+          isActive: rule.isActive,
+          priority: rule.priority,
+          createdById: input.actorId,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      });
+    }
+  }
+
+  const changedRule = input.payload
+    ? await tx.lensPricingRule.create({
+        data: {
+          organizationId: input.organizationId,
+          versionId: version.id,
+          supplierId: input.supplierId,
+          productId: input.productId,
+          createdById: input.actorId,
+          ...input.payload,
+        },
+        select: { id: true },
+      })
+    : null;
+  await tx.auditLog.create({
+    data: {
+      organizationId: input.organizationId,
+      actorId: input.actorId,
+      action: "lens_pricing_matrix.version_published",
+      entity: "LensPricingMatrixVersion",
+      entityId: version.id,
+      metadata: {
+        matrixId: matrix.id,
+        version: nextVersion,
+        previousVersionId: current?.id ?? null,
+        changedRuleId: changedRule?.id ?? input.removeRuleId ?? input.replaceRuleId ?? null,
+        currencyCode: organization.baseCurrencyCode,
+      },
+    },
+  });
+  return { matrixId: matrix.id, versionId: version.id, version: nextVersion, ruleId: changedRule?.id ?? null };
 }
 
 export async function saveLensPricingRuleAction(input: z.input<typeof ruleSchema>) {
@@ -79,14 +295,16 @@ export async function saveLensPricingRuleAction(input: z.input<typeof ruleSchema
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the lens pricing rule." };
   const data = parsed.data;
   const prisma = getPrisma();
-
   if (data.supplierId) {
-    const supplier = await prisma.supplier.findFirst({ where: { id: data.supplierId, organizationId: user.organizationId }, select: { id: true } });
-    if (!supplier) return { error: "Selected supplier was not found in this organization." };
+    const supplier = await prisma.supplier.findFirst({ where: { id: data.supplierId, organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true } });
+    if (!supplier) return { error: "Choose an active supplier in this organization." };
   }
   if (data.productId) {
-    const product = await prisma.product.findFirst({ where: { id: data.productId, organizationId: user.organizationId }, select: { id: true } });
-    if (!product) return { error: "Selected product was not found in this organization." };
+    const product = await prisma.product.findFirst({
+      where: { id: data.productId, organizationId: user.organizationId, status: "ACTIVE", productType: "OPHTHALMIC_LENS" },
+      select: { id: true },
+    });
+    if (!product) return { error: "Choose an active ophthalmic lens product in this organization." };
   }
 
   const isRange = ["SPH_RANGE", "CYL_RANGE", "ADD_RANGE"].includes(data.category);
@@ -105,25 +323,42 @@ export async function saveLensPricingRuleAction(input: z.input<typeof ruleSchema
     priority: data.priority,
   };
 
-  if (data.id) {
-    const existing = await prisma.lensPricingRule.findFirst({ where: { id: data.id, organizationId: user.organizationId }, select: { id: true } });
-    if (!existing) return { error: "Pricing rule not found." };
+  const existing = data.id
+    ? await prisma.lensPricingRule.findFirst({
+        where: { id: data.id, organizationId: user.organizationId },
+        select: {
+          productId: true,
+          supplierId: true,
+          version: { select: { matrix: { select: { productId: true, supplierId: true } } } },
+        },
+      })
+    : null;
+  if (data.id && !existing) return { error: "Pricing rule not found." };
+  if (existing && (existing.productId !== (data.productId || null) || existing.supplierId !== (data.supplierId || null))) {
+    return { error: "A published rule cannot be moved to another product or supplier. Add a new rule in the target matrix instead." };
+  }
+  try {
     await prisma.$transaction(async (tx) => {
-      await tx.lensPricingRule.update({ where: { id: existing.id }, data: payload });
-      await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "lens_pricing_rule.updated", entity: "LensPricingRule", entityId: existing.id, metadata: { category: data.category, code: data.code, cost: data.costAmount, selling: data.sellingAmount } },
+      await createPublishedRuleVersion(tx, {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        productId: data.productId || null,
+        supplierId: data.supplierId || null,
+        payload,
+        replaceRuleId: data.id,
       });
-    });
-  } else {
-    await prisma.$transaction(async (tx) => {
-      const created = await tx.lensPricingRule.create({
-        data: { organizationId: user.organizationId, createdById: user.id, ...payload },
-        select: { id: true },
-      });
-      await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "lens_pricing_rule.created", entity: "LensPricingRule", entityId: created.id, metadata: { category: data.category, code: data.code, cost: data.costAmount, selling: data.sellingAmount } },
-      });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("PRICING_RULE_CONFLICT:")) {
+      return { error: error.message.slice("PRICING_RULE_CONFLICT:".length) };
+    }
+    if (error instanceof Error && error.message.includes("current published matrix version")) {
+      return { error: "That pricing rule is no longer in the current version. Refresh the page and try again." };
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+      return { error: "Another pricing change was published at the same time. Refresh the matrix and try again." };
+    }
+    throw error;
   }
 
   revalidatePath("/products");
@@ -137,14 +372,30 @@ export async function deleteLensPricingRuleAction(ruleId: string) {
   const parsed = z.uuid().safeParse(ruleId);
   if (!parsed.success) return { error: "Invalid rule ID." };
   const prisma = getPrisma();
-  const existing = await prisma.lensPricingRule.findFirst({ where: { id: parsed.data, organizationId: user.organizationId }, select: { id: true, label: true } });
-  if (!existing) return { error: "Pricing rule not found." };
-  await prisma.$transaction(async (tx) => {
-    await tx.lensPricingRule.delete({ where: { id: existing.id } });
-    await tx.auditLog.create({
-      data: { organizationId: user.organizationId, actorId: user.id, action: "lens_pricing_rule.deleted", entity: "LensPricingRule", entityId: existing.id, metadata: { label: existing.label } },
-    });
+  const existing = await prisma.lensPricingRule.findFirst({
+    where: { id: parsed.data, organizationId: user.organizationId },
+    select: { id: true, label: true, version: { select: { matrix: { select: { productId: true, supplierId: true } } } } },
   });
+  if (!existing) return { error: "Pricing rule not found." };
+  try {
+    await prisma.$transaction(async (tx) => {
+      await createPublishedRuleVersion(tx, {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        productId: existing.version.matrix.productId,
+        supplierId: existing.version.matrix.supplierId,
+        removeRuleId: existing.id,
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("current published matrix version")) {
+      return { error: "That pricing rule is no longer in the current version. Refresh the page and try again." };
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+      return { error: "Another pricing change was published at the same time. Refresh the matrix and try again." };
+    }
+    throw error;
+  }
   revalidatePath("/products");
   return { success: `Deleted rule "${existing.label}".` };
 }
@@ -170,6 +421,11 @@ export async function priceLensOrderAction(input: z.input<typeof priceRequestSch
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check prescription and lens options." };
 
   const prisma = getPrisma();
+  const organization = await prisma.organization.findUnique({
+    where: { id: user.organizationId },
+    select: { baseCurrencyCode: true },
+  });
+  if (!organization) return { error: "Organization not found while calculating the lens price." };
   const prescription = await prisma.customerPrescription.findFirst({
     where: {
       id: parsed.data.prescriptionId,
@@ -189,11 +445,11 @@ export async function priceLensOrderAction(input: z.input<typeof priceRequestSch
     });
     if (!product) return { error: "Selected lens product was not found." };
   }
+  const effectiveTaxRate = parsed.data.taxRate ?? product?.taxRate.toString();
+  if (effectiveTaxRate === undefined) return { error: "Select a lens product or provide its configured tax rate before calculating tax." };
 
   const effectiveSupplierId = parsed.data.supplierId || product?.supplierId || null;
-  const rules = await prisma.lensPricingRule.findMany({
-    where: { organizationId: user.organizationId, isActive: true },
-  });
+  const rules = await loadActiveLensPricingRules(prisma, user.organizationId);
 
   const od = (prescription.od && typeof prescription.od === "object" && !Array.isArray(prescription.od) ? prescription.od : {}) as Record<string, unknown>;
   const os = (prescription.os && typeof prescription.os === "object" && !Array.isArray(prescription.os) ? prescription.os : {}) as Record<string, unknown>;
@@ -236,8 +492,9 @@ export async function priceLensOrderAction(input: z.input<typeof priceRequestSch
       fittingFeeCode: parsed.data.fittingFeeCode || null,
       supplierId: effectiveSupplierId,
       productId: product?.id ?? null,
+      currencyCode: organization.baseCurrencyCode,
       discountAmount: parsed.data.discountAmount ?? "0",
-      taxRate: parsed.data.taxRate ?? product?.taxRate.toString() ?? "20",
+      taxRate: effectiveTaxRate,
     },
   });
 

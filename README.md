@@ -58,6 +58,8 @@ Optical operations now persist supplier escalation settings, laboratory workstat
 
 PostgreSQL reservation/concurrency tests run only when `TEST_DATABASE_URL` points to a dedicated database whose name contains `test`. Without that setting, they are skipped; passing the local unit suite alone does not verify PostgreSQL concurrency or production permissions.
 
+Lens pricing rules are stored as published matrix versions. The lens-pricing migration groups and copies existing rules into version 1 without changing their amounts, using the organization's configured base currency; later edits publish a new version rather than rewriting prior rule rows. Custom-made optical orders also keep a separate price snapshot with the applied version IDs and full breakdown, so routine order reads do not automatically expose its cost data. Pricing is blocked when selected rules use inconsistent currencies or a required prescription range is uncovered. Apply the migration with `npm run db:deploy` and regenerate Prisma Client with `npm run db:generate` before starting the application.
+
 For local Docker testing:
 
 ```sh
@@ -105,11 +107,33 @@ Open `http://localhost:3000/login`.
 
 Invoice printing uses the browser print dialog (including Save as PDF); automated email delivery and a configured mail provider are not included. The local PostgreSQL database reported all 47 migrations applied during the Stage 10 review; the deployed/production target has not been checked. PostgreSQL permission, migration/backfill, upload-access, receiving and concurrency tests must pass against an isolated test database before production use; this run skipped 7 PostgreSQL tests because `TEST_DATABASE_URL` was not configured. The Stage 9 management dashboard uses bounded recent samples; its report views also cap source records. Remaining gaps include employee self-service leave requests, employee document storage, employee-attributed sales KPIs, full bank-account reconciliation, purchase returns, and transfer in-transit valuation. Finance operating-result figures are not a substitute for posted accounting statements. Do not treat production readiness as approved until the gates in [the Stage 10 verification report](./docs/stage10-verification.md) are closed.
 
+## Android My Workspace API
+
+The Android employee app uses the production origin `https://loqman-optique.onrender.com` and the versioned mobile endpoints below. The app must use HTTPS and preserve the `loqman_session` HttpOnly cookie returned by `POST /api/auth/login` with a persistent OkHttp `CookieJar`; the login response does not issue a bearer token. Sign out with `POST /api/auth/logout`. Session lifetime, organization, branch, employee, and effective permissions are determined by the server.
+
+- `GET /api/mobile/v1/me` — current user, linked active employee, home branch, allowed payment methods, roles and effective permissions.
+- `GET /api/mobile/v1/workspace?q=...` — visible workflow task cards and notifications, filtered by authenticated employee, role, permissions and branch scope.
+- `GET /api/mobile/v1/order-options` — active home-branch catalog with available stock, variants, payment methods, bank accounts, and active workflow templates.
+- `GET /api/customers?q=...` and `POST /api/customers` — search/create customers. Android should omit `branchId`; the API assigns the linked employee's branch.
+- `GET /api/prescriptions?customerId=...` and `POST /api/mobile/v1/prescriptions` — view/create prescriptions subject to prescription permissions. Prescription creation uses the employee's branch.
+- `POST /api/prescription-attachments` — upload one prescription image/PDF with multipart field `file`; pass the returned `attachmentUrl` to prescription creation. This upload requires both prescription-view and customer-edit permission.
+- `POST /api/mobile/v1/orders` and `GET /api/mobile/v1/orders/{id}` — create an idempotent order in the employee's branch and retrieve its permitted details.
+- `PATCH /api/mobile/v1/workflow/stages/{stageId}` — execute an allowed workflow action; the server validates assignment, permission, readiness, required evidence and concurrency.
+- `PATCH /api/mobile/v1/tasks/{taskId}` — approve an eligible task or record its completion, result and evidence.
+- `POST /api/mobile/v1/orders/{id}/issues` — report an order issue.
+- `POST /api/mobile/v1/orders/{id}/payments` — record an authorized invoice payment.
+- `POST /api/mobile/v1/orders/{id}/transfers` and `PATCH /api/mobile/v1/transfers/{transferId}` — request, dispatch, receive, reject, return or cancel a branch transfer; manager authorization is required.
+- `GET|POST /api/optical-orders/{id}/documents` — list/upload private order documents. Use multipart fields `documentKey`, `category`, `stageId`, and one or more `files`.
+- `POST /api/optical-order-transfers/{id}/receipt-photo` — attach an optional transfer receipt image using multipart fields `receiptType` and `photo`.
+
+Mobile API errors use `{ "error": { "code": "...", "message": "..." } }` for the new versioned routes. The app should localize known error codes and never display an untranslated server message when a translation exists. Existing customer, prescription and upload routes may still return their legacy `{ "error": "..." }` shape. Do not treat client-hidden buttons as authorization: server permission and branch checks remain authoritative. The mobile routes must be deployed before the Android app can call them in production.
+
 ## Useful commands
 
 - `npm run dev` — local development
 - `npm run typecheck` — TypeScript checks
 - `npm run lint` — ESLint
+- `npm run i18n:audit` — scan application source for untranslated UI and server messages; use `-- --strict` to fail when gaps remain
 - `npm run build` — production build
 - `npm run db:generate` — generate Prisma Client
 - `npm run db:migrate` — create/apply a development migration

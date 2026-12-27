@@ -49,13 +49,26 @@ export async function GET(request: Request) {
     }
 
     const prisma = getPrisma();
+    const employee = user.workspaceOnly
+      ? await prisma.employee.findFirst({
+          where: { userId: user.id, status: "ACTIVE", branch: { organizationId: user.organizationId, status: "ACTIVE" } },
+          select: { branchId: true },
+        })
+      : null;
+    if (user.workspaceOnly && !employee) {
+      return NextResponse.json({ error: "An active employee profile linked to this account is required." }, { status: 409 });
+    }
     const todayUtc = new Date(new Date().toISOString().slice(0, 10));
     const prescriptions = await prisma.customerPrescription.findMany({
       where: {
         customerId: parsedCustomerId.data,
         status: "ACTIVE",
         customer: { organizationId: user.organizationId },
-        ...(user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }),
+        ...(user.workspaceOnly
+          ? { branchId: employee!.branchId }
+          : user.scopeAllBranches
+            ? {}
+            : { branchId: { in: user.branchIds } }),
         OR: [{ expiresAt: null }, { expiresAt: { gte: todayUtc } }],
       },
       orderBy: { createdAt: "desc" },

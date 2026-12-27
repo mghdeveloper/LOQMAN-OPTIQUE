@@ -46,7 +46,7 @@ type OpticalTaskOption = { id: string; branchId: string; assigneeId: string | nu
 type CustodyEventOption = { id: string; orderId: string; eventType: string; status: string; handedToName: string | null; receivedByName: string | null; identityRef: string | null; occurredAt: string };
 type Customer = { id: string; label: string };
 type Employee = { id: string; label: string; branchId: string };
-type CatalogItem = { id: string; sku: string; name: string; price: string; purchaseCost: string; taxRate: string; productType: string; inventoryTracked: boolean; variants: { id: string; sku: string; color: string | null; size: string | null; price: string | null; purchaseCost: string | null }[] };
+type CatalogItem = { id: string; sku: string; name: string; price: string; purchaseCost: string; taxRate: string; productType: string; lensSourcingType: string | null; inventoryTracked: boolean; inventory: { branchId: string; variantId: string | null; availableQuantity: number }[]; variants: { id: string; sku: string; color: string | null; size: string | null; price: string | null; purchaseCost: string | null; inventory: { branchId: string; availableQuantity: number }[] }[] };
 type SupplierOption = { id: string; label: string; currencyCode: string };
 type FrameProcurement = { id: string; status: string; productId: string; variantId: string | null; quantity: number; productName: string; productSku: string; supplierName: string; purchaseOrderId: string | null; purchaseOrderItemId: string | null; purchaseOrderNumber: string | null; purchaseOrderStatus: string | null; remainingQuantity: number; stockReserved: boolean };
 type PrescriptionOption = { id: string; customerId: string; label: string };
@@ -911,6 +911,8 @@ export function OrderForm({
   const [workflowTemplateId, setWorkflowTemplateId] = useState(() => getDefaultWorkflowTemplate(workflowTemplates, currentEmployee?.branchId ?? branches[0]?.id ?? "")?.id ?? "");
   const [customerId, setCustomerId] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [submitError, setSubmitError] = useState("");
+  const [stockErrorItemId, setStockErrorItemId] = useState("");
   const [depositMethod, setDepositMethod] = useState(
     branches.find((branch) => branch.id === currentEmployee?.branchId)?.paymentMethods[0] ?? branches[0]?.paymentMethods[0] ?? "CASH",
   );
@@ -918,16 +920,11 @@ export function OrderForm({
   const [employeeId, setEmployeeId] = useState(currentEmployee?.id ?? "");
   const [mainHubReceiverEmployeeId, setMainHubReceiverEmployeeId] = useState("");
   const [prescriptionId, setPrescriptionId] = useState("");
-  const [requiresFrame, setRequiresFrame] = useState(false);
-  const [requiresInsurance, setRequiresInsurance] = useState(false);
-  const [requiresLens, setRequiresLens] = useState(false);
-  const [requiresAccessories, setRequiresAccessories] = useState(false);
   const [warrantyIncluded, setWarrantyIncluded] = useState(false);
   const [warrantyDetails, setWarrantyDetails] = useState("");
   const [warrantyExpiresAt, setWarrantyExpiresAt] = useState("");
   const [workflowMode, setWorkflowMode] = useState<"STANDARD" | "HUB_SPOKE">(hasMainHub ? "HUB_SPOKE" : "STANDARD");
   const needsMainHubReceiver = workflowMode === "HUB_SPOKE" && Boolean(mainHubBranchId) && branchId !== mainHubBranchId;
-  const selectedTemplate = workflowTemplates.find((template) => template.id === workflowTemplateId && (!template.branchId || template.branchId === branchId));
   const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }]);
   const nextKey = lines.length + 1;
   const total = lines.reduce((sum, line) => {
@@ -938,6 +935,27 @@ export function OrderForm({
     const lineBase = unitPrice * line.quantity;
     return sum + Math.round(lineBase * 100) + Math.round(lineBase * Number(product?.taxRate ?? 0));
   }, 0) / 100;
+  const linesReady = lines.every((line) => {
+    const product = products.find((entry) => entry.id === line.productId);
+    if (!product || (product.variants.length > 0 && !product.variants.some((variant) => variant.id === line.variantId))) return false;
+    const variant = product.variants.find((entry) => entry.id === line.variantId);
+    const available = variant
+      ? variant.inventory.filter((balance) => balance.branchId === branchId).reduce((sum, balance) => sum + balance.availableQuantity, 0)
+      : product.inventory.filter((balance) => balance.branchId === branchId && balance.variantId === null).reduce((sum, balance) => sum + balance.availableQuantity, 0);
+    const stockRequired = product.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType);
+    return !stockRequired || line.quantity <= available;
+  });
+  const orderableProducts = products.filter((entry) =>
+    !(entry.productType === "OPHTHALMIC_LENS" && entry.lensSourcingType === "CUSTOM_MADE") &&
+    !(["OPTICAL_FRAME", "SUNGLASSES"].includes(entry.productType) && !entry.inventoryTracked),
+  );
+  const availableStock = (product: CatalogItem, variantId: string) => {
+    const variant = product.variants.find((entry) => entry.id === variantId);
+    const balances = variant
+      ? variant.inventory.filter((balance) => balance.branchId === branchId)
+      : product.inventory.filter((balance) => balance.branchId === branchId && balance.variantId === null);
+    return balances.reduce((sum, balance) => sum + balance.availableQuantity, 0);
+  };
   function updateLine(key: number, patch: Partial<Line>) { setLines((current) => current.map((line) => line.key === key ? { ...line, ...patch } : line)); }
   return <form className="optical-order-form" onSubmit={async (event) => {
     event.preventDefault();
@@ -945,24 +963,27 @@ export function OrderForm({
     const result = await onSave({
       idempotencyKey,
       customerId, branchId, assignedEmployeeId: currentEmployee?.id ?? String(form.get("employeeId") ?? ""), assignToCurrentEmployee: Boolean(currentEmployee), prescriptionId,
-      requiresFrame, requiresInsurance, requiresLens, requiresAccessories, workflowTemplateId, workflowMode,
+      workflowTemplateId, workflowMode,
       mainHubReceiverEmployeeId: needsMainHubReceiver ? mainHubReceiverEmployeeId : "",
       paperworkInvoiceReference: String(form.get("paperworkInvoiceReference") ?? "").trim(),
       warrantyIncluded, warrantyDetails, warrantyExpiresAt,
       expectedAt: String(form.get("expectedAt") ?? ""), notes: String(form.get("notes") ?? ""),
       deposit: String(form.get("deposit") ?? "0"), depositMethod, depositBankAccountId,
       items: lines.map((line) => ({
-        productId: line.productId || undefined,
+        productId: line.productId,
         variantId: line.variantId || undefined,
-        description: line.description || products.find((product) => product.id === line.productId)?.name || "Optical item",
+        description: products.find((product) => product.id === line.productId)?.name ?? "Optical item",
         quantity: line.quantity,
         unitPrice: (!line.productId || line.manualPriceOverride) ? (line.unitPrice || undefined) : undefined,
         manualPriceOverride: Boolean(line.productId && line.manualPriceOverride),
       })),
     });
+    const stockItemId = result.error?.match(/Not enough unreserved, unexpired stock for ([0-9a-f-]+)/i)?.[1] ?? "";
+    setStockErrorItemId(stockItemId);
+    setSubmitError(stockItemId ? "Stock changed while placing the order. Check the available branch quantity." : result.error ?? "");
     if (!result.error) setIdempotencyKey(crypto.randomUUID());
   }}>
-    <div className="prescription-form-head"><div><span className="eyebrow">CUSTOMER OPTICAL ORDER</span><h3>Configure the order</h3></div><button type="button" className="text-button" onClick={onCancel}>Close</button></div>
+    <div className="prescription-form-head"><div><span className="eyebrow"><LocalizedText>CUSTOMER OPTICAL ORDER</LocalizedText></span><h3><LocalizedText>Configure the order</LocalizedText></h3></div><button type="button" className="text-button" onClick={onCancel}><LocalizedText>Close</LocalizedText></button></div>
     <div className="prescription-form-grid">
       <label><LocalizedText>Branch</LocalizedText>{currentEmployee
         ? <div className="input-field" aria-readonly="true">{branches.find((branch) => branch.id === branchId)?.label ?? currentEmployee.branchId}</div>
@@ -974,53 +995,65 @@ export function OrderForm({
           setWorkflowTemplateId(getDefaultWorkflowTemplate(workflowTemplates, value)?.id ?? "");
         }}/>}</label>
       <label><LocalizedText>Workflow template</LocalizedText>
-        <select value={workflowTemplateId} onChange={(event) => setWorkflowTemplateId(event.target.value)}>
-          <option value=""><LocalizedText>Use order-specific requirements</LocalizedText></option>
-          {workflowTemplates.filter((template) => !template.branchId || template.branchId === branchId).map((template) =>
-            <option value={template.id} key={template.id}>{template.name}{template.isDefault ? " · Default" : ""}</option>)}
-        </select>
+        <SearchableSelect ariaLabel="Workflow template" placeholder="Use the default workflow" value={workflowTemplateId} options={[{ value: "", label: t("Use the default workflow") }, ...workflowTemplates.filter((template) => !template.branchId || template.branchId === branchId).map((template) =>
+          ({ value: template.id, label: `${template.name}${template.isDefault ? ` · ${t("Default")}` : ""}` }))]} onChange={setWorkflowTemplateId}/>
       </label>
-      <label>Customer<SearchableSelect ariaLabel="Customer" searchPlaceholder="Search customers" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: customer.label }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); }}/></label>
+      <label><LocalizedText>Customer</LocalizedText><SearchableSelect ariaLabel="Customer" searchPlaceholder="Search customers" required value={customerId} options={customers.map((customer) => ({ value: customer.id, label: customer.label }))} onChange={(value) => { setCustomerId(value); setPrescriptionId(""); }}/></label>
       {currentEmployee
         ? <label><LocalizedText>Assigned employee</LocalizedText><div className="input-field" aria-readonly="true">{currentEmployee.label} · <LocalizedText>Current employee</LocalizedText></div></label>
-        : <label><LocalizedText>Assigned employee</LocalizedText><SearchableSelect ariaLabel="Assigned employee" name="employeeId" placeholder="Unassigned" value={employeeId} options={[{ value: "", label: "Unassigned" }, ...employees.filter((employee) => employee.branchId === branchId).map((employee) => ({ value: employee.id, label: employee.label }))]} onChange={setEmployeeId}/></label>}
+        : <label><LocalizedText>Assigned employee</LocalizedText><SearchableSelect ariaLabel="Assigned employee" name="employeeId" placeholder="Unassigned" value={employeeId} options={[{ value: "", label: t("Unassigned") }, ...employees.filter((employee) => employee.branchId === branchId).map((employee) => ({ value: employee.id, label: employee.label }))]} onChange={setEmployeeId}/></label>}
       {needsMainHubReceiver && <label className="span-two"><LocalizedText>Main-branch receiving employee</LocalizedText><SearchableSelect ariaLabel="Main-branch receiving employee" required value={mainHubReceiverEmployeeId} placeholder="Select the employee who will receive this order" options={(mainHubEmployees ?? []).map((employee) => ({ value: employee.id, label: employee.label }))} onChange={setMainHubReceiverEmployeeId}/><small><LocalizedText>The assigned employee will confirm arrival at the main branch. No separate Start step is needed.</LocalizedText></small></label>}
-      <label>Prescription snapshot<SearchableSelect ariaLabel="Prescription snapshot" placeholder="None selected" value={prescriptionId} options={[{ value: "", label: "None selected" }, ...prescriptions.filter((prescription) => prescription.customerId === customerId).map((prescription) => ({ value: prescription.id, label: prescription.label }))]} onChange={setPrescriptionId}/></label>
-      <label>Expected delivery<input type="date" name="expectedAt"/></label>
+      <label><LocalizedText>Prescription snapshot</LocalizedText><SearchableSelect ariaLabel="Prescription snapshot" placeholder="None selected" value={prescriptionId} options={[{ value: "", label: t("None selected") }, ...prescriptions.filter((prescription) => prescription.customerId === customerId).map((prescription) => ({ value: prescription.id, label: prescription.label }))]} onChange={setPrescriptionId}/></label>
+      <label><LocalizedText>Expected delivery</LocalizedText><input type="date" name="expectedAt"/></label>
       <label><LocalizedText>Paperwork invoice ID</LocalizedText><input name="paperworkInvoiceReference" maxLength={100} placeholder="Invoice reference on the customer paperwork"/></label>
-      <label>Deposit amount<input name="deposit" type="number" min="0" max={total.toFixed(2)} step="0.01" defaultValue="0"/></label>
-      <label>Deposit method<SearchableSelect ariaLabel="Deposit method" name="depositMethod" value={depositMethod} options={(branches.find((branch) => branch.id === branchId)?.paymentMethods.length ? branches.find((branch) => branch.id === branchId)!.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]).map((method) => ({ value: method, label: method.replaceAll("_", " ") }))} onChange={setDepositMethod}/></label>
-      {depositMethod !== "CASH" && <label>Deposit bank account<SearchableSelect ariaLabel="Deposit bank account" value={depositBankAccountId} required={depositMethod === "BANK_TRANSFER"} placeholder="Optional bank account" options={[{ value: "", label: depositMethod === "BANK_TRANSFER" ? "Select bank account" : "No bank ledger" }, ...bankAccounts.filter((account) => account.currencyCode === baseCurrencyCode && (account.branchId === null || account.branchId === branchId)).map((account) => ({ value: account.id, label: `${account.name}${account.accountLastFour ? ` ···· ${account.accountLastFour}` : ""}` }))]} onChange={setDepositBankAccountId}/></label>}
-      <label className="span-two">Order notes<textarea name="notes" rows={2}/></label>
+      <label><LocalizedText>Deposit amount</LocalizedText><input name="deposit" type="number" min="0" max={total.toFixed(2)} step="0.01" defaultValue="0"/></label>
+      <label><LocalizedText>Deposit method</LocalizedText><SearchableSelect ariaLabel="Deposit method" name="depositMethod" value={depositMethod} options={(branches.find((branch) => branch.id === branchId)?.paymentMethods.length ? branches.find((branch) => branch.id === branchId)!.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]).map((method) => ({ value: method, label: t(method.replaceAll("_", " ")) }))} onChange={setDepositMethod}/></label>
+      {depositMethod !== "CASH" && <label><LocalizedText>Deposit bank account</LocalizedText><SearchableSelect ariaLabel="Deposit bank account" value={depositBankAccountId} required={depositMethod === "BANK_TRANSFER"} placeholder="Optional bank account" options={[{ value: "", label: t(depositMethod === "BANK_TRANSFER" ? "Select bank account" : "No bank ledger") }, ...bankAccounts.filter((account) => account.currencyCode === baseCurrencyCode && (account.branchId === null || account.branchId === branchId)).map((account) => ({ value: account.id, label: `${account.name}${account.accountLastFour ? ` ···· ${account.accountLastFour}` : ""}` }))]} onChange={setDepositBankAccountId}/></label>}
+      <label className="span-two"><LocalizedText>Order notes</LocalizedText><textarea name="notes" rows={2}/></label>
     </div>
     <fieldset className="optical-workflow-requirements">
       <legend><LocalizedText>Workflow & warranty</LocalizedText></legend>
       <label><LocalizedText>Workflow mode</LocalizedText>
-        <select value={workflowMode} onChange={(event) => setWorkflowMode(event.target.value as "STANDARD" | "HUB_SPOKE")}>
-          <option value="HUB_SPOKE"><LocalizedText>Multi-branch hub workflow (delivery, main lab, assembly & QC)</LocalizedText></option>
-          <option value="STANDARD"><LocalizedText>Standard branch workflow</LocalizedText></option>
-        </select>
+        <SearchableSelect ariaLabel="Workflow mode" value={workflowMode} options={[
+          { value: "HUB_SPOKE", label: t("Multi-branch hub workflow (delivery, main lab, assembly & QC)") },
+          { value: "STANDARD", label: t("Standard branch workflow") },
+        ]} onChange={(value) => setWorkflowMode(value as "STANDARD" | "HUB_SPOKE")}/>
       </label>
-      <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresFrame || requiresFrame)} disabled={selectedTemplate?.requiresFrame} onChange={(event) => setRequiresFrame(event.target.checked)}/><LocalizedText>Frame production / inspection (not stock-held frames)</LocalizedText></label>
-      <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresInsurance || requiresInsurance)} disabled={selectedTemplate?.requiresInsurance} onChange={(event) => setRequiresInsurance(event.target.checked)}/><LocalizedText>Insurance processing</LocalizedText></label>
-      <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresLens || requiresLens)} disabled={selectedTemplate?.requiresLens} onChange={(event) => setRequiresLens(event.target.checked)}/><LocalizedText>External lens procurement / inspection (must link a real purchase)</LocalizedText></label>
-      <label><input type="checkbox" checked={Boolean(selectedTemplate?.requiresAccessories || requiresAccessories)} disabled={selectedTemplate?.requiresAccessories} onChange={(event) => setRequiresAccessories(event.target.checked)}/><LocalizedText>Accessories availability</LocalizedText></label>
+      <p className="workflow-template-summary"><LocalizedText>Workflow steps are selected automatically from the branch template. Frames must be available in this branch; on-demand prescription lenses use the prescription lens workflow.</LocalizedText></p>
       <label><input type="checkbox" checked={warrantyIncluded} onChange={(event) => setWarrantyIncluded(event.target.checked)}/><LocalizedText>Warranty included (attach warranty card in next step)</LocalizedText></label>
       {warrantyIncluded && <>
         <label><LocalizedText>Warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder="e.g. 2-year frame & coating warranty"/></label>
         <label><LocalizedText>Warranty expiry date</LocalizedText><input type="date" value={warrantyExpiresAt} onChange={(event) => setWarrantyExpiresAt(event.target.value)}/></label>
       </>}
     </fieldset>
+    {submitError && <p className="form-error" role="alert">{t(submitError)}</p>}
     <div className="order-lines-editor">{lines.map((line) => {
       const product = products.find((entry) => entry.id === line.productId);
-      const catalogUnitPrice = product?.variants.find((variant) => variant.id === line.variantId)?.price ?? product?.price ?? "";
+      const variant = product?.variants.find((entry) => entry.id === line.variantId);
+      const catalogUnitPrice = variant?.price ?? product?.price ?? "";
       const activeUnitPrice = product && !line.manualPriceOverride ? catalogUnitPrice : line.unitPrice;
+      const selectedAvailableQuantity = product ? availableStock(product, line.variantId) : 0;
+      const stockRequired = Boolean(product && (product.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType)));
+      const lineHasStock = !product || !stockRequired || (
+        (!product.variants.length || Boolean(variant)) && line.quantity <= selectedAvailableQuantity
+      );
+      const lineHasServerStockError = Boolean(product && (
+        stockErrorItemId === product.id || stockErrorItemId === variant?.id
+      ));
       return <div className="order-line-editor" key={line.key}>
-        <SearchableSelect ariaLabel="Product or service" placeholder="Custom / service" value={line.productId} options={[{ value: "", label: "Custom / manual frame or lens" }, ...products.map((entry) => ({ value: entry.id, label: `${entry.sku} · ${entry.name}` }))]} onChange={(value) => { const selected = products.find((entry) => entry.id === value); updateLine(line.key, { productId: selected?.id ?? "", variantId: "", description: selected?.name ?? "", unitPrice: selected?.price ?? "", manualPriceOverride: false }); }}/>
-        {product && <SearchableSelect ariaLabel="Product variant" placeholder="Base product" value={line.variantId} options={[{ value: "", label: "Base product" }, ...product.variants.map((variant) => ({ value: variant.id, label: `${variant.sku} · ${[variant.color, variant.size].filter(Boolean).join(" ")}` }))]} onChange={(value) => { const variant = product.variants.find((v) => v.id === value); updateLine(line.key, { variantId: value, ...(!line.manualPriceOverride ? { unitPrice: variant?.price ?? product.price } : {}) }); }}/>}
-        {!product && <input value={line.description} onChange={(event) => updateLine(line.key, { description: event.target.value })} placeholder="Manual frame / lens / service description"/>}
-        <input aria-label="Quantity" type="number" min="1" max="100" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: Number(event.target.value) || 1 })}/>
-        {!product && <input aria-label="Unit price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} placeholder="Manual unit price"/>}
+        <SearchableSelect ariaLabel="Product or service" required placeholder="Select a catalog product" invalid={!lineHasStock || lineHasServerStockError} value={line.productId} options={orderableProducts.map((entry) => ({
+          value: entry.id,
+          label: `${entry.sku} · ${entry.name}${entry.inventoryTracked ? ` · ${t("Available")}: ${entry.variants.length ? entry.variants.reduce((sum, variant) => sum + availableStock(entry, variant.id), 0) : availableStock(entry, "")}` : ""}`,
+          disabled: (entry.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(entry.productType)) &&
+            (entry.variants.length ? entry.variants.every((variant) => availableStock(entry, variant.id) <= 0) : availableStock(entry, "") <= 0),
+        }))} onChange={(value) => { setSubmitError(""); setStockErrorItemId(""); const selected = products.find((entry) => entry.id === value); updateLine(line.key, { productId: selected?.id ?? "", variantId: "", description: selected?.name ?? "", unitPrice: selected?.price ?? "", manualPriceOverride: false }); }}/>
+        {product && product.variants.length > 0 && <SearchableSelect ariaLabel="Product variant" required placeholder="Select a variant" value={line.variantId} options={product.variants.map((variant) => ({
+          value: variant.id,
+          label: `${variant.sku} · ${[variant.color, variant.size].filter(Boolean).join(" ")} · ${t("Available")}: ${availableStock(product, variant.id)}`,
+          disabled: (product.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType)) && availableStock(product, variant.id) <= 0,
+        }))} invalid={!lineHasStock || lineHasServerStockError} onChange={(value) => { setSubmitError(""); setStockErrorItemId(""); const selectedVariant = product.variants.find((candidate) => candidate.id === value); updateLine(line.key, { variantId: value, ...(!line.manualPriceOverride ? { unitPrice: selectedVariant?.price ?? product.price } : {}) }); }}/>}
+        <input aria-label="Quantity" type="number" min="1" max="100" value={line.quantity} onChange={(event) => { setSubmitError(""); setStockErrorItemId(""); updateLine(line.key, { quantity: Number(event.target.value) || 1 }); }}/>
+        {stockRequired && (!lineHasStock || lineHasServerStockError) && <small className="field-error" role="alert"><LocalizedText>{lineHasServerStockError ? "Stock changed while placing the order. Check the available branch quantity." : "Quantity exceeds available branch stock."}</LocalizedText></small>}
         {product && canOverridePrices && <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
           <input type="checkbox" checked={Boolean(line.manualPriceOverride)} onChange={(event) => updateLine(line.key, { manualPriceOverride: event.target.checked, unitPrice: event.target.checked ? catalogUnitPrice : catalogUnitPrice })}/>
           <span><LocalizedText>Manual</LocalizedText></span>
@@ -1029,9 +1062,9 @@ export function OrderForm({
         <strong>{money((Number(activeUnitPrice) || 0) * line.quantity)}</strong>
         <button type="button" className="icon-button" disabled={lines.length === 1} aria-label="Remove item" onClick={() => setLines((current) => current.filter((entry) => entry.key !== line.key))}>×</button>
       </div>;
-    })}<button type="button" className="text-button" onClick={() => setLines((current) => [...current, { key: nextKey, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }])}><Plus size={14}/>Add item or service</button></div>
-    <div className="order-form-total"><span>Order value</span><strong>{money(total)}</strong></div>
-    <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}>Cancel</button><button className="primary-button action-button" disabled={busy || !branchId || !customerId || total === 0}><Save size={15}/>{busy ? "Saving..." : needsMainHubReceiver ? t("Register order & assign main-branch receiver") : t("Register order and prepare order file")}</button></div>
+    })}<p className="workflow-template-summary"><LocalizedText>On-demand prescription lenses are created in the prescription lens workflow.</LocalizedText></p><button type="button" className="text-button" onClick={() => setLines((current) => [...current, { key: nextKey, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }])}><Plus size={14}/><LocalizedText>Add catalog item</LocalizedText></button></div>
+    <div className="order-form-total"><span><LocalizedText>Order value</LocalizedText></span><strong>{money(total)}</strong></div>
+    <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}><LocalizedText>Cancel</LocalizedText></button><button className="primary-button action-button" disabled={busy || !branchId || !customerId || total === 0 || !linesReady}><Save size={15}/>{busy ? t("Saving...") : needsMainHubReceiver ? t("Register order & assign main-branch receiver") : t("Register order and prepare order file")}</button></div>
   </form>;
 }
 
