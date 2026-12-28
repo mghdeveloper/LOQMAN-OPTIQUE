@@ -1,0 +1,798 @@
+LOQMAN OPTIQUE ENTERPRISE
+SYSTEM AND ANDROID APPLICATION ARCHITECTURE
+Documentation snapshot: 2026-12-28
+
+PURPOSE AND SCOPE
+=================
+
+This file describes the current Loqman Optique Enterprise web ERP and the
+Rise Optic Workspace Android employee app. It covers the actual route/page
+structure, core business workflows, API boundaries, data and security model,
+known operational limits, strengths, and integration gaps.
+
+The web project is the source of truth for organization data, permissions,
+pricing, taxes, stock, invoices, accounting, workflow state, and audit history.
+The Android project is an employee-facing client that authenticates to the web
+application and consumes its APIs. The Android app is not a second ERP and must
+not make final business decisions locally.
+
+This is a repository/source snapshot, not a deployment certification. A
+successful local build or test does not prove that the same code has been
+deployed to Render, that production environment variables are correct, or that
+all PostgreSQL-only concurrency tests have run.
+
+
+1. SYSTEM COMPONENTS AND TECHNICAL STRUCTURE
+=============================================
+
+WEB APPLICATION
+---------------
+
+- Framework: Next.js App Router, React, TypeScript.
+- Server rendering: Server Components are used for page data and authorization;
+  interactive workspaces use Client Components.
+- Database: PostgreSQL accessed through Prisma.
+- Application UI: shared ERP shell, localized interface, reusable workspace
+  components, responsive navigation and forms.
+- Server mutation boundary: server actions and API route handlers validate
+  input, resolve the logged-in user, enforce permission and branch scope, and
+  write audit history for sensitive operations.
+- Main source folders:
+  - app/: public, ERP, and API routes, plus server actions.
+  - components/: interactive workspace UI and common shell.
+  - lib/: authentication, permission rules, pricing, inventory, workflow,
+    accounting and reporting calculations.
+  - prisma/: database schema, versioned migrations, seed and bootstrap tools.
+  - tests/: focused unit and domain tests.
+
+Android application:
+C:\Users\marwa\AndroidStudioProjects\RiseOpticWorkspace
+
+Web application:
+D:\Webs\stores\v1\v1 global\loqman-optique
+
+ANDROID APPLICATION
+-------------------
+
+- Framework: native Android using Kotlin and Jetpack Compose with Material 3.
+- Network: Retrofit and OkHttp; API definitions are in
+  app/src/main/java/com/app/riseopticworkspace/data/api.
+- Authentication: persistent OkHttp cookie jar; login uses the web session
+  cookie. The app does not use a bearer token.
+- State: screen ViewModels expose Kotlin StateFlows; repositories convert API
+  responses into Resource success/error/loading values.
+- Local preferences: DataStore-backed language and session helpers.
+- UI theme: RiseOpticWorkspaceTheme, defined in ui/theme/Theme.kt. Use theme
+  colors/typography rather than creating a separate app palette.
+- Localized resources: values, values-ar and values-fr resource directories.
+- The app is for employee operations; its employee identity, branch, access
+  scope and permissions come from the server session and linked employee
+  profile.
+
+
+2. WEB AUTHENTICATION, ORGANIZATIONS AND ACCESS
+===============================================
+
+LOGIN AND ACCOUNT LIFECYCLE
+---------------------------
+
+- A public account request is not an active login.
+- An administrator reviews a request, assigns role and branch, and issues a
+  time-limited invitation/activation link.
+- The employee sets their password through activation before access is enabled.
+- The bootstrap-admin command creates the initial organization and first active
+  Super Administrator. It is intentionally refused once a user exists.
+- Active users authenticate with a database-backed HTTP-only session cookie.
+  The documented session duration is 12 hours.
+- Password reset links are single-use and expire after one hour. Invitation and
+  account-request response links are single-use and expire after 48 hours.
+- Logout revokes the database session. Account suspension/deactivation also
+  revokes sessions.
+- Email delivery, automatic invitation emails and account-request attachments
+  are not configured; administrators share links through an approved channel.
+
+PERMISSION MODEL
+----------------
+
+- Users belong to an organization and receive permissions through
+  organization-scoped roles, direct allow/deny overrides, and explicit branch
+  access.
+- Server-side checks are the security boundary. Hiding a sidebar link or
+  disabling a client button is not authorization.
+- A deny override removes an inherited role permission.
+- Cross-branch access requires explicit view_all_branches or Super
+  Administrator status. Branch-management permission alone does not grant
+  organization-wide data visibility.
+- Role administration cannot grant permissions the acting administrator does
+  not hold. At least one active user must retain manage_roles.
+- Custom roles start with no permissions.
+- Workspace-only accounts are redirected to /my-workspace and are restricted
+  to the linked active employee, home branch and authorized workflow operations.
+- Prescription data is sensitive, excluded from global search, permission
+  gated and access logged.
+- Cashier permissions are deliberately narrower than purchasing, stock,
+  refunds, accounting and administration permissions.
+
+ORGANIZATION AND BRANCH ISOLATION
+---------------------------------
+
+Every business query is scoped by organization and, unless the user has
+explicit broader access, by permitted branch IDs. The employee mobile APIs
+derive the active employee and branch from the signed-in session. Client-
+supplied branch IDs, role claims, totals, tax, inventory costs and permissions
+are not trusted as authoritative.
+
+Branch activation is gated by readiness validation. New branches start inactive
+and cannot use normal sales, transfer or finance operations until readiness is
+approved and the branch is activated.
+
+
+3. WEB ROUTE AND PAGE INVENTORY
+===============================
+
+PUBLIC AND ACCOUNT ROUTES
+-------------------------
+
+- /: application entry/redirect page.
+- /login: employee sign-in.
+- /account-request: submit an account request; this does not grant login.
+- /account-request/respond: respond to a request for more information.
+- /activate: accept an invitation and set a password.
+- /reset-password: consume a one-time password-reset link.
+- /unauthorized: access-denied page.
+
+SHARED ERP SHELL
+----------------
+
+ERP pages use app/(erp)/layout.tsx and components/app-shell.tsx. The shell
+provides permission-filtered grouped navigation, user and role context,
+language switching, sign-out, global search where allowed, a notification
+indicator and responsive route loading feedback.
+
+Navigation groups:
+
+- Overview: Dashboard, My Workspace, Notifications.
+- Operations: Branches, Products, Warehouses, Inventory, Stock Transfers,
+  Suppliers, Purchasing, Logistics.
+- Optical Care: Customers, Prescriptions, Appointments, Customer Orders,
+  Laboratory, Returns & Warranty, Insurance Requests, Customer Support.
+- Sales: Point of Sale, Sales Dashboard, Invoice Management.
+- Customer Engagement: Marketing & Loyalty.
+- Management & Finance: Finance, Bank Accounts, Budgets, Accounting, Human
+  Resources, Targets & Commissions, Reports.
+- Administration: Initial Setup, Users & Roles, Account Requests, Audit Center,
+  Workflow Center, System Settings.
+- General Guide is a separate link pinned at the bottom of the sidebar.
+
+The shell is navigation only; each server page and action independently checks
+authorization.
+
+DEDICATED ERP PAGES
+-------------------
+
+1. /dashboard
+   Permission: view_dashboard.
+   Organization and branch dashboard with date range and scope filters. It
+   summarizes sales, comparisons, recent transactions, stock warnings,
+   receivables/payables, cash sessions, branch readiness, purchases/transfers,
+   optical workflow issues/tasks, laboratory timers and other permitted
+   operational indicators. Finance and optical metrics are conditionally
+   omitted when the user lacks their permissions. Profit figures exclude sales
+   with unresolved pending costs from resolved-profit totals.
+
+2. /my-workspace
+   Requires an authorized sales, order, optical workflow or workflow-step
+   permission and an active employee profile linked to the account.
+   Employee-centered operational workspace: assigned workflow stages, order
+   queue/search/pagination, operational tasks, incoming transfers, issue and
+   evidence handling, payments, customer handover/custody, insurance, frame,
+   accessory and lens work, laboratory operations and optical order creation.
+   Visibility and actionable stages depend on employee, branch, role,
+   department and stage permission. Lens procurement details additionally
+   require prescription and purchasing access. The workspace refuses to load
+   customer/order data if the active employee link is missing.
+
+3. /optical-guide
+   Accessible to order/lab/workflow viewers. General operational guide
+   explaining optical order lifecycle, workflow stages, responsibilities,
+   exceptions and business process context.
+
+4. /sales-dashboard
+   Permission: view_sales. Separates invoiced sales, collected positive
+   payments, refunds/credits, payment reversals, customer advances, advance
+   allocations, open receivables, collections by method and overdue invoices.
+   These are distinct metrics and should not be treated as posted accounting
+   statements.
+
+5. /invoices
+   Permission: view_sales. Search and filter invoices; review customers,
+   branches, employees, dates, totals, payments, balances, status and optical
+   fulfillment state.
+
+6. /invoices/[id]
+   Permission: view_sales plus action-specific permissions. Displays
+   transaction lines, tax, totals, payment timeline, due state, linked optical
+   order, returns/credits, and authorized payment actions/reversals. Authorized
+   users can resolve pending supplier costs or link pending ad-hoc product
+   lines to an active catalog product. Costs and profit are permission-gated.
+
+7. /bank-accounts
+   Bank account listing and management surface; organization/branch and
+   account permissions gate access. Used by invoice payments, supplier
+   payments, cash/bank movements and finance integrations.
+
+8. /branches/[id]
+   Branch detail page with branch identity/status, manager/deputy, people,
+   warehouses, inventory, recent sales, movements, low stock and monthly
+   purchase/transfer/expense/audit snapshots. Branch tools can update branch
+   profile and manage warehouses when authorized.
+
+9. /setup
+   Permission: manage_company_settings. Organization and branch onboarding
+   checklist with live readiness blockers, assignment, approval status and
+   validation actions. Branch activation rechecks warehouse, prices, opening
+   stock, payment/register/tax/invoice settings, accounting accounts/period,
+   manager/cashier assignment and recorded validation/test-sale requirements.
+
+10. /account-requests
+    Permission: approve_account_requests. Review pending requests, request
+    information, reject or approve; approval assigns role and branch and
+    generates a one-time activation link.
+
+11. /users
+    Permission: manage_roles. Manage users, active sessions, employee/branch
+    access, roles, explicit permission overrides, invitation/reset workflows
+    and role-to-permission matrix under scope and privilege rules.
+
+12. /settings
+    Permission: manage_company_settings. Organization/system configuration
+    workspace.
+
+DYNAMIC BUSINESS MODULE ROUTE
+-----------------------------
+
+Most ERP modules share app/(erp)/[module]/page.tsx. The route applies a module-
+specific permission before loading data and selects an interactive workspace
+component for modules with specialized workflows. The following modules are
+implemented in that route:
+
+1. /branches - branch directory, branch onboarding/status, manager assignment,
+   branch summaries and creation when authorized.
+2. /products - optical product catalog, localized names/metadata, categories,
+   brands, suppliers, master data, product variants, images, archive state and
+   lens pricing matrices/version management. Pricing management needs
+   manage_prices; purchase cost visibility is separately restricted.
+3. /inventory - branch/warehouse stock, base and variant balances, ledgered
+   stock adjustment and inventory lifecycle/count tools.
+4. /warehouses - warehouse locations and inventory coverage.
+5. /transfers - inter-branch stock transfer lifecycle, approval, dispatch,
+   receipt, lot/expiry and unit-cost allocations.
+6. /suppliers - supplier records and outstanding supplier balances/statements.
+7. /purchasing - purchase requests/orders, approval/rejection, partial receipt,
+   lot/expiry details, supplier invoices and payments. Lens procurement uses
+   its separate optical procurement workflow.
+8. /customers - customer profiles, history/timeline, duplicate merging and
+   profile updates.
+9. /prescriptions - sensitive customer prescription records, revision history
+   and access auditing; view_prescriptions is required.
+10. /pos - point-of-sale checkout of catalog products and eligible custom
+    services; validates price, tax, payments and stock server-side. Supports
+    idempotency, coupons/payment splits as configured, and the ad-hoc
+    frame/sunglasses/accessory flow with a manual pre-tax price. Ad-hoc lines
+    create invoice-linked catalog-link follow-up tasks and remain pending cost
+    until accounting resolves cost.
+11. /orders - optical order workspace, prescription snapshots, workflow
+    stages, status gates, linked invoices, order details and optical tasks.
+12. /laboratory - lab jobs, production state, reservation consumption, tracking
+    and quality-control workflow.
+13. /appointments - daily/weekly/monthly customer appointment scheduling,
+    employee assignment, rescheduling and status management with overlap
+    checks.
+14. /returns - return, repair/exchange and warranty lifecycle connected to
+    original sale lines, inspection, explicit restock eligibility, credit notes
+    and refunds/store-credit accounting.
+15. /finance - operational income/expense, payables/receivables estimates,
+    supplier balances, cash register sessions and movement/reconciliation.
+16. /accounting - chart of accounts, fiscal periods, journals, posting and
+    close controls. It is not a replacement for every statutory financial
+    statement.
+17. /hr - employee profiles, branch assignments, shifts, attendance, reviewed
+    leave and performance notes. Some self-service/document/KPI capabilities
+    remain limited (see known gaps).
+18. /reports - drill-down reports for permitted sales, stock, suppliers,
+    finance, customers and lab records; filtered CSV export is bounded to the
+    most recent 2,000 source records per report.
+19. /insurance - customer insurer/policy/member paperwork requests, processing
+    and printable claim summary. Does not store insurer form scans.
+20. /notifications - in-app notices, read/dismiss state and preferences.
+21. /budgets - planned budgets, actual spend, variance and approvals.
+22. /targets-commissions - sales targets, employee/branch actuals, commission
+    calculation and separately approved payout records.
+23. /marketing-loyalty - campaign metadata, audience labels, coupons,
+    customer segments/offers and append-only loyalty point ledger.
+24. /logistics - shipment, carrier/tracking, delivery state and transport cost
+    records.
+25. /audit-center - sensitive operation, approval, finance and activity log
+    review with localized event descriptions.
+26. /workflow-center - approval rules, responsibilities, thresholds, required
+    permissions and approval sequencing.
+27. /customer-support - branch-scoped support tickets, priority, assignment,
+    internal replies, resolution notes and customer satisfaction.
+
+The module registry may include a route even where a workflow is still
+foundational. Consult its component/actions before promising deeper automation.
+Unknown module keys do not expose arbitrary data; the route falls back to a
+dashboard permission check and an unavailable message.
+
+
+4. IMPORTANT BUSINESS WORKFLOWS
+===============================
+
+PRODUCT, INVENTORY AND PURCHASING
+---------------------------------
+
+- Products belong to one organization and can have category, brand, supplier,
+  optical type, specifications, localized names, image metadata and variants.
+- A product variant can have its own SKU, price, cost and warehouse stock.
+- Inventory is branch-, warehouse- and variant-aware. Adjustments use an
+  optimistic version check, reject reserved/lot quantity violations and write
+  movement ledger records.
+- Receipts may capture lots and expiry. Depletion uses expiry-aware FIFO.
+  Expired lots can be written off through a recorded action.
+- Physical inventory counts snapshot expected quantities and reject stale
+  reconciliation, then ledger the adjustment.
+- Stock transfers have request/approval/dispatch/receipt states and preserve
+  batch, expiry and unit-cost allocations.
+- Purchase orders support approval/rejection and partial receipt. Supplier
+  invoices/payments and paged running supplier statements are separate
+  operational records.
+- Barcode generation creates an internal EAN-13 code and authenticated
+  printable Code 128 label image.
+
+POS AND INVOICE ACCOUNTING
+--------------------------
+
+- POS totals use server-side decimal arithmetic; the server validates active
+  branch/customer/product/variant, stock, price, tax, coupon and payment.
+- Duplicate request protection uses an idempotency key.
+- Sale, line, payment, stock movements and audit data are committed
+  transactionally. Stock is not deducted twice for optical-order reservations.
+- An optical order issued now creates a linked invoice. Tax is part of invoice
+  totals. Deposits update payment ledger, cash/bank movement, receivable and
+  balanced journal in the same transaction.
+- Invoice creation needs an open fiscal period and configured accounts.
+  Cash payment additionally needs an open branch cash register.
+- Later payment, reversal, return and credit operations update invoice and
+  linked order balances together.
+- Customer advances can be recorded and allocated; collections, credits,
+  refunds and reversals remain distinct.
+- A handover/delivery cannot be completed until the linked invoice is fully
+  paid and required custody/handover confirmation is recorded.
+
+OPTICAL ORDER AND LENS FLOW
+---------------------------
+
+- Orders snapshot prescription values, selected lines, price, workflow template
+  and relevant manufacturing details.
+- Stock-tracked frame/stock lenses are reserved against branch stock.
+- Finished-stock lens selection matches right and left eyes independently with
+  configured manufacturer ranges and lens attributes.
+- Custom-made lens pricing uses published versioned matrices; supported
+  categories include base type, material, index, coatings, tint, SPH/CYL/ADD
+  ranges, custom options and fitting fees.
+- Range selection and lens calculations are server-side. Uncovered required
+  ranges or inconsistent published currencies block a normal quote.
+- A manual pre-tax pair price may be used for a custom lens only when a required
+  matrix rule is missing. Supplier offer details, selected characteristics,
+  prescription and price are snapshotted. An audited pricing-matrix follow-up
+  is created, supplier cost remains pending, and profit reporting excludes the
+  unresolved sale.
+- Custom-lens supplier procurement has quote, independent approval, purchase
+  order, receipt and specification-verification steps. Supplier quote fields
+  include reference, lead time, exchange rate and processing-cost treatment.
+- Direct-to-lab receiving verifies delivered eye specifications against the
+  saved prescription/family details. Accepted/rejected deliveries are audited.
+- Optical workflow stages are template-based and can include conditional
+  checkpoints, dependencies, department/role/employee assignment, due dates,
+  timer sessions, issues and private evidence documents.
+- Readiness, production, QC, customer notification, payment and handover gates
+  prevent ordinary status changes from bypassing prerequisites.
+- Branch custody and hub/spoke workflows support transfer handover/receipt.
+- Operational reminders run separately from recurring finance reminders.
+
+AD-HOC PRODUCT ACCOUNTING
+------------------------
+
+- A seller can record an unregistered frame, sunglasses or optical accessory
+  at a manual unit selling price before tax.
+- The line has no fake product ID; it does not decrement inventory.
+- The invoice line stores an explicit product type, tax/pricing snapshot and
+  pending-cost state. It is not treated as confirmed zero-cost profit.
+- A POS_PRODUCT_CATALOG_LINK task is tied to invoice, optical order (when
+  present), and pending invoice item IDs.
+- An authorized manager links each line to an active matching product type and
+  tax rate. The follow-up cannot close until all referenced lines are linked.
+- Cost resolution is separate and restricted to finance/pricing/accounting
+  permissions. It updates invoice/order cost records, audit history and
+  resolved profit calculations.
+
+EMPLOYEE OPERATIONS
+-------------------
+
+- Employee profiles are distinct from user accounts and must be explicitly
+  linked to a login.
+- Schedules enforce overlap checks; attendance, reviewed leave and performance
+  notes are branch-scoped.
+- Workflow stage activity, operational task sessions and lab timers are
+  recorded. Current performance summaries do not necessarily represent
+  employee-attributed sales.
+
+
+5. MOBILE API SURFACE
+=====================
+
+AUTHENTICATION AND SHARED DATA
+------------------------------
+
+- POST /api/auth/login: creates the web session cookie.
+- POST /api/auth/logout: revokes the session and clears the cookie.
+- GET /api/mobile/v1/me: user, active employee, branch, role/permission data.
+- GET /api/mobile/v1/workspace?q=...: employee-visible work items and
+  notifications.
+- GET /api/mobile/v1/order-options: home branch, product stock and variants,
+  bank accounts, workflow templates, lens families and published pricing
+  options.
+- GET/POST /api/customers: search and create authorized customers.
+- GET /api/prescriptions?customerId=...: accessible active prescriptions.
+- POST /api/mobile/v1/prescriptions: create prescription.
+- POST /api/prescription-attachments: upload prescription attachment.
+
+ORDER, TASK, ISSUE, PAYMENT AND TRANSFER
+----------------------------------------
+
+- POST /api/mobile/v1/orders: ordinary optical order; supports stock catalog
+  lines, permitted catalog price override, and unregistered typed custom lines.
+- GET /api/mobile/v1/orders/{id}: permitted order, stages, issues, lab and
+  transfer detail; prescription details are omitted without authorization.
+- PATCH /api/mobile/v1/workflow/stages/{id}: stage execution.
+- PATCH /api/mobile/v1/tasks/{id}: task approval/completion and evidence.
+- POST /api/mobile/v1/orders/{id}/issues: issue report.
+- POST /api/mobile/v1/orders/{id}/payments: payment.
+- POST /api/mobile/v1/orders/{id}/transfers and PATCH
+  /api/mobile/v1/transfers/{id}: branch transfer lifecycle.
+- GET/POST /api/optical-orders/{id}/documents: private order documents.
+- POST /api/optical-order-transfers/{id}/receipt-photo: transfer receipt image.
+
+RECENT MOBILE OPTICAL/ACCOUNTING EXTENSIONS
+-------------------------------------------
+
+- POST /api/mobile/v1/lens-pricing/quote: matrix-based server quote for
+  made-to-order lenses; missing rules return a structured missing-category
+  response.
+- POST /api/mobile/v1/prescription-lens-orders: create prescription-driven
+  lens order; manual pair price is permitted only with a missing matrix rule.
+- GET /api/mobile/v1/orders/{id}/invoice: order invoice totals and line link/
+  cost-pending state, without leaking cost to ordinary sellers.
+- POST /api/mobile/v1/sale-items/{id}/catalog-link: link a pending invoice line
+  to an authorized active matching catalog product.
+- POST /api/mobile/v1/sale-items/{id}/resolve-cost: resolve pending supplier
+  cost; finance/accounting permissions required.
+- POST /api/mobile/v1/lens-pricing/rules: publish a lens matrix rule;
+  manage_prices permission required.
+
+API response notes:
+
+- New versioned mobile errors use
+  {"error":{"code":"...","message":"..."}}.
+- Some legacy customer, prescription and attachment endpoints retain
+  {"error":"..."}.
+- Mobile routes use strict validation. Do not send unknown fields or null
+  optionals. Never trust a client total or cost.
+- Existing cookie session must be retained for every request.
+- The mobile APIs must be deployed before an Android release can use newly
+  added routes in production.
+
+
+6. ANDROID APP PAGE/SCREEN INVENTORY
+====================================
+
+NAVIGATION
+----------
+
+AppNavHost uses the current session state to choose Login or Workspace as the
+start destination. Current destinations:
+
+- login
+- workspace
+- order/{orderId}
+- create_order
+- report_issue/{orderId}
+- tasks
+- transfers/{orderId}
+- profile
+
+1. LoginScreen
+   Employee email/password sign-in, client validation, localized server errors,
+   cookie-backed session. On success, navigation replaces the login route.
+
+2. WorkspaceScreen
+   Employee home/work queue. Loads GET /api/mobile/v1/me and
+   GET /api/mobile/v1/workspace. Offers search, refresh, status and priority
+   selection, tabs, workflow-stage actions, notifications, and navigation to
+   order detail, create order, tasks and profile. Data returned is already
+   scoped by the server.
+
+3. OrderDetailScreen
+   Shows permitted customer/order, amount, balance, prescription snapshot,
+   ordered lines, workflow stages/checklists, issues, lab jobs and transfers.
+   Supports refresh; stage execution; payment dialog; report issue navigation;
+   and transfer navigation. Prescription fields/contact details are subject to
+   server redaction.
+
+4. CreateOrderScreen
+   Five-step wizard:
+   - Customer: search/select or create.
+   - Prescription: select active customer prescription or enter and save a new
+     prescription; supports eye values and prescription document upload.
+   - Products: choose catalog products and quantities; client checks visible
+     stock before adding.
+   - Payment/details: expected date, deposit and notes.
+   - Review/submit: review order and submit with idempotency key.
+   It loads GET /api/mobile/v1/order-options, customer/prescription APIs and
+   POST /api/mobile/v1/orders.
+
+   Current Android screen gap: the existing wizard is not yet a full parity
+   implementation of the web optical/POS workflow. In particular, it does not
+   yet expose the new made-to-order matrix quote/order routes, the unregistered
+   product line workflow, invoice follow-up resolution, and complete payment
+   method/bank/workflow-template/warranty controls. The data model has variant
+   fields, but the current product-selection UI does not provide a complete
+   variant workflow. The web server already has the newer API routes described
+   above; Android integration remains a separate app task.
+
+5. OperationalTasksScreen
+   Lists operational tasks; captures completion notes, result and selected
+   evidence; can approve tasks when authorized. Server validates task state,
+   approvals, evidence and linked record requirements.
+
+6. ReportIssueScreen
+   Select issue category/severity, enter a description and submit against an
+   order. Server enforces order visibility and workflow scope.
+
+7. TransfersScreen
+   View/request order branch transfer and perform allowed dispatch, receive,
+   reject or other lifecycle actions. Supports transfer receipt-photo API in
+   the underlying service.
+
+8. ProfileNotificationsScreen
+   Shows signed-in employee/profile context and notifications/settings,
+   changes app language, and logs out through the server.
+
+ANDROID DATA AND ERROR FLOW
+---------------------------
+
+- ApiClient base URL is https://loqman-optique.onrender.com/.
+- PersistentCookieJar stores the authentication cookie.
+- JSON ignores unknown response keys for forward compatibility and omits
+  explicit nulls from requests.
+- BaseRepository parses standard versioned error objects and localizes known
+  error codes. Cancellation is rethrown, not converted to a normal error.
+- Repositories separate auth, workspace, customer, order, prescription and
+  transfer traffic.
+- ViewModels own loading, form state and async calls; Compose renders state.
+- Do not move stock, tax, pricing, permission, or cost authority to the app.
+
+
+7. CORE DATA DOMAINS
+====================
+
+Prisma models cover, among others:
+
+- Organization, branch, operational setup/configuration and onboarding.
+- User, session, role, permission, user-role, role-permission,
+  user-permission override and branch access.
+- Employee, department, shifts, attendance, leave and performance review.
+- Customer, timeline, prescription, prescription revisions and access logs.
+- Product, product variants, categories, brands, attributes, suppliers and
+  master data.
+- Warehouse, inventory balance, batches, movements, counts, transfer and
+  purchase-order records.
+- Sale, sale items, payment, customer credit, invoice returns/credit notes.
+- Optical order, order item, workflow stage/event, issue/evidence, task, task
+  work session, reservations, lens procurement and lens pricing snapshots.
+- Lab jobs, quality checks, appointments, insurance requests and custody.
+- Finance entries, cash sessions/movements, bank accounts, supplier invoices
+  and payments, accounts, fiscal periods, journals and ledger rows.
+- Notifications, audit logs, budgets, targets, marketing, loyalty, shipments,
+  support tickets and approval/workflow rules.
+
+Money uses decimal database values. Important creation/payment/inventory paths
+use transactions; some stock/order paths use serializable isolation and
+concurrency conflict handling. Audit records are separate from user-facing
+history where required.
+
+
+8. CONFIGURATION, OPERATIONS AND STRENGTHS
+==========================================
+
+STRENGTHS
+---------
+
+- Server-enforced permissions, branch scope and organization isolation.
+- Employee-linked workspace rather than a global mobile admin client.
+- Explicit inventory movement history, batch/expiry treatment, variant stock,
+  reservations and concurrency protections.
+- Invoice-first optical order accounting with payment, balance and handover
+  gates.
+- Prescription snapshots and audited sensitive-data access.
+- Versioned lens pricing matrix and stored order pricing snapshot.
+- Separate pending catalog-link and supplier-cost workflows; unresolved cost
+  is not represented as confirmed profit.
+- Configurable workflow templates, assignment, dependencies, checkpoints,
+  approvals, timers, issue handling and private evidence.
+- English/French/Arabic web localization and Android resources; web
+  translation-audit tooling exists.
+- Build, TypeScript checks, ESLint, tests and database migrations are
+  available through project scripts.
+- Cron reminders for recurring finance and optical workflow operate separately.
+
+DEPLOYMENT AND STORAGE
+---------------------
+
+- Web setup uses PostgreSQL and Prisma migrations; first administrator is
+  created by the bootstrap command.
+- Render deployment configuration includes a web service, PostgreSQL/test
+  options, persistent storage assumptions and separate cron services.
+- Finance cron creates due expense drafts/reminders; it does not mark expenses
+  paid automatically.
+- Optical workflow cron sends due/overdue stage reminders.
+- Private optical workflow document storage must be durable and configured per
+  deployment. Ephemeral storage is not safe for documents/images.
+- A single-container PostgreSQL deployment is described as test-only;
+  production should use managed PostgreSQL.
+- Removing the configured persistent disk can delete its database and uploaded
+  images.
+
+
+9. LIMITS, GAPS AND OPERATIONAL WARNINGS
+========================================
+
+FEATURE AND PRODUCT LIMITS
+--------------------------
+
+- The README explicitly describes this as V1 and notes that not every
+  ERP-module workflow is equally complete. A visible navigation item is not
+  proof of end-to-end automation; inspect the specific module actions before
+  relying on it.
+- Android is an employee workspace client, not feature parity with all web
+  admin, accounting and purchasing pages.
+- Android Create Order is currently less complete than the web flow. It needs
+  integration for unregistered order lines, matrix quote/order creation,
+  catalog linking, pending costs, variants, and missing order detail controls.
+- Email/SMS campaign delivery and automated customer segmentation are not
+  configured. Campaign audience labels are metadata.
+- Carrier APIs are not configured; shipment tracking is staff-entered.
+- Invoice printing relies on browser print/Save as PDF; automated email
+  delivery and a configured mail provider are not included.
+- Account-request attachments are not configured.
+- Full bank-account reconciliation is not complete.
+- Purchase returns and transfer in-transit valuation are documented as gaps.
+- Employee self-service leave requests, employee document storage and fully
+  employee-attributed sales KPIs are limited or not implemented.
+- Finance operating-result figures are not a substitute for posted accounting
+  statements.
+- Existing optical orders created before invoice linkage require separate
+  reviewed backfill; do not assume old order-payment records have already been
+  posted to cash/bank/accounting.
+- Product/order/payment financial and operational records must be validated in
+  the target deployment after migrations; local state does not establish
+  production state.
+
+KNOWN QUANTITATIVE/API BOUNDS IN CURRENT CODE
+---------------------------------------------
+
+- Generic module report exports: at most the latest 2,000 source records per
+  report.
+- Mobile order-options catalog response: up to 500 regular products and up to
+  300 lens-family products.
+- Mobile order creation: at most 30 order lines; quantity 1..100 per line.
+- POS catalog checkout supports at most 100 catalog lines and 30 custom lines;
+  quantity 1..1,000 per line.
+- Customer search endpoint returns at most 50 records.
+- Prescription search returns at most 20 active, unexpired records.
+- Workspace optical order results are paged at 50 orders per page, with a
+  bounded page index.
+- Product image metadata supports up to five optional HTTPS image URLs in the
+  documented create action.
+- Lens pricing rule selection is limited by the published versions effective
+  at the quote time; overlapping effective versions or inconsistent currencies
+  block safe calculation.
+- PostgreSQL reservation/concurrency tests only execute when
+  TEST_DATABASE_URL points to a dedicated database whose name contains
+  "test". Without it those database tests are skipped.
+
+PRODUCTION READINESS
+--------------------
+
+Before declaring a release complete, confirm:
+
+1. All committed migrations have been deployed to the intended database.
+2. Prisma Client generation matches the deployed schema.
+3. Branch onboarding and test-sale/accounting/register prerequisites pass.
+4. Persistent private storage is configured for uploads.
+5. CRON_SECRET and correct finance/optical cron URLs are configured.
+6. PostgreSQL permission, migration/backfill, upload access, receiving and
+   concurrency tests run against an isolated test database.
+7. Mobile/API changes are deployed before the Android app invokes them.
+8. Production authentication cookies, branch scope, permissions, invoice
+   balances, pending costs and handover gates are tested with representative
+   roles.
+
+
+10. USEFUL SOURCE AND OPERATIONS FILES
+======================================
+
+Web:
+- app/(erp)/layout.tsx: ERP authenticated layout and workspace-only redirect.
+- app/(erp)/[module]/page.tsx: dynamic module registry and server data loading.
+- components/app-shell.tsx: navigation, notifications, localization and shell.
+- lib/auth.ts: session, permission and scope enforcement.
+- lib/mobile-api.ts: mobile authentication, employee lookup and error shape.
+- prisma/schema.prisma: persisted domain models and relations.
+- app/actions.ts and app/optical-sales-actions.ts: business mutations.
+- lib/optical-invoice.ts: invoice pricing, creation and accounting hooks.
+- lib/lens-pricing.ts and lib/lens-pricing-matrices.ts: lens matrix calculation
+  and active published version selection.
+- lib/inventory-batches.ts and lib/lens-reservations.ts: batch-aware inventory
+  and reservation rules.
+- README.md: supported functional scope and known gaps.
+- ARCHITECTURE.md: high-level code organization.
+- API_DOCUMENTATION.md: server-action/business interface overview; some newer
+  mobile endpoints may be newer than that document.
+- PERMISSIONS.md: permission policy and operational access.
+- DATABASE_SCHEMA.md: schema guide.
+- INSTALLATION.md and DEPLOYMENT.md: local and deployment steps.
+- SECURITY.md: security practices.
+
+Android:
+- app/src/main/java/com/app/riseopticworkspace/ui/navigation/AppNavHost.kt:
+  navigation graph.
+- app/src/main/java/com/app/riseopticworkspace/data/api/ApiClient.kt:
+  base URL, JSON converter, timeouts and cookie jar.
+- app/src/main/java/com/app/riseopticworkspace/data/api/LoqmanApiService.kt:
+  Retrofit contracts currently wired into Android.
+- app/src/main/java/com/app/riseopticworkspace/data/model:
+  serialized API models.
+- app/src/main/java/com/app/riseopticworkspace/data/repository:
+  network/data boundary and error conversion.
+- app/src/main/java/com/app/riseopticworkspace/ui/screens:
+  Compose feature screens and ViewModels.
+- app/src/main/java/com/app/riseopticworkspace/ui/theme:
+  current app palette, theme and typography.
+- app/src/main/res/values, values-ar, values-fr:
+  English, Arabic and French strings.
+- app/src/test:
+  unit and serialization tests.
+
+
+11. STANDARD VALIDATION COMMANDS
+================================
+
+Web (run from the web project directory):
+
+- npm run typecheck
+- npm run lint
+- npm run i18n:audit
+- npm test
+- npm run build
+- npm run db:generate
+- npm run db:deploy
+
+Android (run from the Android project directory):
+
+- .\gradlew.bat testDebugUnitTest
+- .\gradlew.bat assembleDebug
+
+Database migration/deployment commands change persistent state. Use the
+intended environment and verified backup/rollback procedures before applying
+them.
