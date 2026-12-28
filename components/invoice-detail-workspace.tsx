@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Printer, ReceiptText, RotateCcw, Trash2, X } from "lucide-react";
 import { allocateCustomerCreditAction, recordCustomerAdvanceAction, recordInvoicePaymentAction, reverseInvoicePaymentAction, updateInvoiceDueDateAction } from "@/app/invoice-actions";
+import { linkPendingSaleItemProductAction, resolvePendingSaleItemDetailsAction } from "@/app/erp-fixes-actions";
 import { useI18n } from "@/components/language-provider";
 
 type PaymentLine = { method: string; amount: string; reference: string; bankAccountId: string };
@@ -20,6 +21,11 @@ type InvoiceItem = {
   tax: string;
   total: string;
   cost: string | null;
+  isCustomPending: boolean;
+  pendingSupplierId: string | null;
+  pendingCategory: string | null;
+  productId: string | null;
+  pendingProductType: string | null;
 };
 type InvoicePayment = {
   id: string;
@@ -46,7 +52,7 @@ function minorUnitsToAmount(value: bigint) {
   return `${value / 100n}.${String(value % 100n).padStart(2, "0")}`;
 }
 
-export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePayment, canManageCredit, paymentMethods, bankAccounts, credits, canViewCosts }: {
+export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePayment, canManageCredit, paymentMethods, bankAccounts, credits, canViewCosts, canResolvePendingCosts, canLinkPendingProducts, suppliers, catalogProducts }: {
   invoice: {
     id: string;
     number: string;
@@ -77,6 +83,10 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
   bankAccounts: BankAccount[];
   credits: CustomerCredit[];
   canViewCosts: boolean;
+  canResolvePendingCosts: boolean;
+  canLinkPendingProducts: boolean;
+  suppliers: { id: string; name: string }[];
+  catalogProducts: { id: string; name: string; sku: string; productType: string }[];
 }) {
   const { t, locale } = useI18n();
   const router = useRouter();
@@ -144,6 +154,7 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
   const addLine = () => setLines((current) => current.length >= 4 ? current : [...current, { method: paymentMethods.find((method) => !current.some((line) => line.method === method)) ?? paymentMethods[0] ?? "CASH", amount: "", reference: "", bankAccountId: "" }]);
   const amountEntered = lines.reduce((sum, line) => sum + amountToMinorUnits(line.amount), 0n);
   const outstandingMinorUnits = amountToMinorUnits(invoice.balance);
+  const showCostColumn = canViewCosts || ((canResolvePendingCosts || canLinkPendingProducts) && invoice.items.some((item) => item.isCustomPending));
 
   async function saveDueDate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -211,6 +222,45 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
     if (!result.error) router.refresh();
   }
 
+  async function resolvePendingCost(event: React.FormEvent<HTMLFormElement>, item: InvoiceItem) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await resolvePendingSaleItemDetailsAction({
+        saleItemId: item.id,
+        description: item.name,
+        unitCost: String(form.get("unitCost") ?? ""),
+        supplierId: String(form.get("supplierId") ?? ""),
+        category: item.pendingCategory ?? "LENS",
+      });
+      setMessageError(Boolean(result.error));
+      setMessage(t(result.error ?? result.success ?? "Supplier cost recorded."));
+      if (!result.error) router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function linkPendingProduct(event: React.FormEvent<HTMLFormElement>, item: InvoiceItem) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await linkPendingSaleItemProductAction({
+        saleItemId: item.id,
+        productId: String(form.get("productId") ?? ""),
+      });
+      setMessageError(Boolean(result.error));
+      setMessage(t(result.error ?? result.success ?? "Catalog product linked."));
+      if (!result.error) router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="workspace invoice-detail-workspace">
       <div className="page-heading invoice-detail-heading">
@@ -266,11 +316,39 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
       <section className="panel invoice-items-panel">
         <div className="panel-head"><h2>{t("Invoice items")}</h2><span>{invoice.items.length} {t(invoice.items.length === 1 ? "item" : "items")}</span></div>
         <div className="table-wrap"><table className="data-table">
-          <thead><tr>{["Product", "SKU", "Product type", "Quantity", "Unit price", "Discount", "Tax", "Line total", ...(canViewCosts ? ["Cost snapshot"] : [])].map((column) => <th key={column}>{t(column)}</th>)}</tr></thead>
+          <thead><tr>{["Product", "SKU", "Product type", "Quantity", "Unit price", "Discount", "Tax", "Line total", ...(showCostColumn ? ["Cost snapshot"] : [])].map((column) => <th key={column}>{t(column)}</th>)}</tr></thead>
           <tbody>{invoice.items.map((item) => <tr key={item.id}>
-            <td>{item.name}{item.variantSku && <small className="invoice-cell-detail">{item.variantSku}</small>}</td><td>{item.sku}</td><td>{t(item.productType)}</td><td>{item.quantity}</td>
+            <td>{item.name}{item.variantSku && <small className="invoice-cell-detail">{item.variantSku}</small>}{item.isCustomPending && <small className="invoice-cell-detail">{t("Supplier cost pending")}</small>}
+              {item.pendingCategory === "UNREGISTERED_PRODUCT" && !item.productId && canLinkPendingProducts && <details>
+                <summary>{t("Link catalog product")}</summary>
+                <form className="invoice-advance-form" onSubmit={(event) => void linkPendingProduct(event, item)}>
+                  <label>{t("Catalog product")}<select name="productId" required defaultValue="">
+                    <option value="">{t("Select product")}</option>
+                    {catalogProducts.filter((product) => product.productType === item.pendingProductType).map((product) => <option key={product.id} value={product.id}>{product.sku} · {product.name}</option>)}
+                  </select></label>
+                  {!catalogProducts.some((product) => product.productType === item.pendingProductType) && <Link className="text-button" href="/products">{t("No active matching product. Add it to the catalog first.")}</Link>}
+                  <button className="secondary-button action-button" type="submit" disabled={busy || !catalogProducts.some((product) => product.productType === item.pendingProductType)}>{t("Link product")}</button>
+                </form>
+              </details>}
+            </td><td>{item.sku}</td><td>{t(item.productType)}</td><td>{item.quantity}</td>
             <td>{formatMoney(item.unitPrice)}</td><td>{formatMoney(item.discount)}</td><td>{formatMoney(item.tax)}</td><td><strong>{formatMoney(item.total)}</strong></td>
-            {canViewCosts && <td>{item.cost === null ? "—" : formatMoney(item.cost)}</td>}
+            {showCostColumn && <td>{item.isCustomPending
+              ? <div>
+                <strong>{t("Supplier cost pending")}</strong>
+                <small className="invoice-cell-detail">{t("Profit is not final until the supplier cost is recorded.")}</small>
+                {canResolvePendingCosts && <details>
+                  <summary>{t("Record supplier cost")}</summary>
+                  <form className="invoice-advance-form" onSubmit={(event) => void resolvePendingCost(event, item)}>
+                    <label>{t("Supplier")}<select name="supplierId" defaultValue={item.pendingSupplierId ?? ""}>
+                      <option value="">{t("Select supplier")}</option>
+                      {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
+                    </select></label>
+                    <label>{t("Unit cost")} ({invoice.currencyCode})<input name="unitCost" required type="number" min="0" step="0.01"/></label>
+                    <button className="secondary-button action-button" type="submit" disabled={busy}>{t("Save supplier cost")}</button>
+                  </form>
+                </details>}
+              </div>
+              : !canViewCosts || item.cost === null ? "—" : formatMoney(item.cost)}</td>}
           </tr>)}</tbody>
         </table></div>
       </section>

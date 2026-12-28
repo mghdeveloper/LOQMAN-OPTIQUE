@@ -5,6 +5,7 @@ import {
   computeSpherePower,
   findLensPricingRuleConflict,
   redactLensPricingForStaff,
+  splitPairSellingPrice,
   type LensPricingRuleInput,
 } from "../lib/lens-pricing";
 
@@ -240,4 +241,18 @@ test("tax rounds per pair line to match the optical invoice", () => {
   assert.equal(result.breakdown.grossSelling, "0.10");
   assert.equal(result.breakdown.taxAmount, "0.02");
   assert.equal(result.breakdown.totalInclTax, "0.12");
+});
+
+test("manual pair selling price is split exactly across eye-specific invoice lines", () => {
+  const even = splitPairSellingPrice("120.00");
+  assert.equal(even.right.toFixed(2), "60.00");
+  assert.equal(even.left.toFixed(2), "60.00");
+
+  const oddCents = splitPairSellingPrice("120.01");
+  assert.equal(oddCents.right.plus(oddCents.left).toFixed(2), "120.01");
+  assert.equal(oddCents.right.toFixed(2), "60.00");
+  assert.equal(oddCents.left.toFixed(2), "60.01");
+
+  assert.throws(() => splitPairSellingPrice("not-a-price"));
+  assert.throws(() => splitPairSellingPrice("-1"));
 });

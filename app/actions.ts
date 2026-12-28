@@ -1581,7 +1581,15 @@ const checkoutSchema = z.object({
   branchId: z.uuid(),
   customerId: z.union([z.uuid(), z.literal("")]),
   couponCode: z.string().trim().max(30).optional().default("").transform((value) => value.toUpperCase()),
-  items: z.array(z.object({ productId: z.uuid(), variantId: z.uuid().optional(), quantity: z.number().int().min(1).max(1000) })).min(1).max(100),
+  items: z.array(z.object({ productId: z.uuid(), variantId: z.uuid().optional(), quantity: z.number().int().min(1).max(1000) })).max(100).default([]),
+  customItems: z.array(z.object({
+    description: z.string().trim().min(2).max(150),
+    productType: z.enum(["OPTICAL_FRAME", "SUNGLASSES", "OPTICAL_ACCESSORY"]),
+    quantity: z.number().int().min(1).max(1000),
+    unitPrice: z.string().max(12).regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/)
+      .transform((value) => new Prisma.Decimal(value))
+      .refine((value) => value.greaterThan(0) && value.lessThanOrEqualTo(999999999)),
+  })).max(30).default([]),
   paymentMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
   paymentAmount: z.string().max(12).regex(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/).transform((value) => new Prisma.Decimal(value)).refine((value) => value.greaterThanOrEqualTo(0) && value.lessThanOrEqualTo(999999999)),
   bankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
@@ -1593,6 +1601,9 @@ const checkoutSchema = z.object({
   })).max(4).optional(),
   idempotencyKey: z.uuid(),
 }).superRefine((data, context) => {
+  if (!data.items.length && !data.customItems.length) {
+    context.addIssue({ code: "custom", message: "Add at least one product before completing the sale." });
+  }
   const itemKeys = data.items.map((item) => `${item.productId}:${item.variantId ?? "base"}`);
   if (new Set(itemKeys).size !== itemKeys.length) {
     context.addIssue({ code: "custom", message: "Remove duplicate product or variant lines before checkout." });
@@ -1604,6 +1615,7 @@ export async function checkoutSaleAction(input: {
   customerId: string;
   couponCode?: string;
   items: { productId: string; variantId?: string; quantity: number }[];
+  customItems?: { description: string; productType: "OPTICAL_FRAME" | "SUNGLASSES" | "OPTICAL_ACCESSORY"; quantity: number; unitPrice: string }[];
   paymentMethod: string;
   paymentAmount: string;
   bankAccountId?: string;
@@ -1691,20 +1703,40 @@ export async function checkoutSaleAction(input: {
       if (products.some((product) => !product.inventoryTracked && product.productType !== "OPTICAL_SERVICE")) {
         throw new Error("Made-to-order products must be sold through a customer optical order.");
       }
+      for (const customItem of parsed.data.customItems) {
+        const existingCatalogProduct = await tx.product.findFirst({
+          where: {
+            organizationId: user.organizationId,
+            status: "ACTIVE",
+            productType: customItem.productType,
+            name: { equals: customItem.description, mode: "insensitive" },
+          },
+          select: { id: true },
+        });
+        if (existingCatalogProduct) {
+          throw new Error("This product is already registered. Select it from the catalog so inventory is checked and deducted.");
+        }
+      }
 
       const productById = new Map(products.map((product) => [product.id, product]));
       const variantById = new Map(products.flatMap((product) => product.variants.map((variant) => [variant.id, { ...variant, productId: product.id }] as const)));
-      const grossLineItems = parsed.data.items.map((item) => {
+      const catalogLineItems = parsed.data.items.map((item) => {
         const product = productById.get(item.productId);
         if (!product) throw new Error("One or more selected products are unavailable.");
         const variant = item.variantId ? variantById.get(item.variantId) : undefined;
         if (item.variantId && (!variant || variant.productId !== product.id)) throw new Error("One or more selected variants are unavailable.");
         const unitPrice = variant?.retailPrice ?? product.retailPrice;
-        const lineSubtotal = unitPrice.mul(item.quantity);
-        const taxAmount = lineSubtotal.mul(product.taxRate).div(100).toDecimalPlaces(2);
-        return { item, product, variant, unitPrice, taxAmount };
+        return { kind: "CATALOG" as const, item, product, variant, quantity: item.quantity, unitPrice, taxRate: product.taxRate };
       });
-      const grossSubtotal = grossLineItems.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.item.quantity)), new Prisma.Decimal(0));
+      const customLineItems = parsed.data.customItems.map((item) => ({
+        kind: "UNREGISTERED" as const,
+        customItem: item,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        taxRate: new Prisma.Decimal(20),
+      }));
+      const grossLineItems = [...catalogLineItems, ...customLineItems];
+      const grossSubtotal = grossLineItems.reduce((sum, line) => sum.plus(line.unitPrice.mul(line.quantity)), new Prisma.Decimal(0));
       let appliedCoupon: { id: string; discountAmount: Prisma.Decimal; usageLimit: number | null } | null = null;
       if (parsed.data.couponCode) {
         const now = new Date();
@@ -1731,14 +1763,14 @@ export async function checkoutSaleAction(input: {
       const subtotal = grossSubtotal.minus(appliedCoupon?.discountAmount ?? new Prisma.Decimal(0)).toDecimalPlaces(2);
       let remainingDiscount = appliedCoupon?.discountAmount ?? new Prisma.Decimal(0);
       const lineItems = grossLineItems.map((line, index) => {
-        const grossLineAmount = line.unitPrice.mul(line.item.quantity);
+        const grossLineAmount = line.unitPrice.mul(line.quantity);
         const discountAmount = index === grossLineItems.length - 1
           ? remainingDiscount
           : grossSubtotal.isZero()
             ? new Prisma.Decimal(0)
             : (appliedCoupon?.discountAmount ?? new Prisma.Decimal(0)).mul(grossLineAmount).div(grossSubtotal).toDecimalPlaces(2);
         remainingDiscount = remainingDiscount.minus(discountAmount);
-        const taxAmount = grossLineAmount.minus(discountAmount).mul(line.product.taxRate).div(100).toDecimalPlaces(2);
+        const taxAmount = grossLineAmount.minus(discountAmount).mul(line.taxRate).div(100).toDecimalPlaces(2);
         return { ...line, discountAmount, taxAmount };
       });
       const tax = lineItems.reduce((sum, line) => sum.plus(line.taxAmount), new Prisma.Decimal(0));
@@ -1774,18 +1806,38 @@ export async function checkoutSaleAction(input: {
           status,
           dueAt,
           items: {
-            create: lineItems.map(({ item, product, variant, unitPrice, taxAmount, discountAmount }) => ({
-              productId: product.id,
-              variantId: variant?.id ?? null,
-              descriptionSnapshot: product.name,
-              skuSnapshot: variant?.sku ?? product.sku,
-              quantity: item.quantity,
-              unitPrice,
-              taxAmount,
-              originalUnitPrice: unitPrice,
-              discountAmount,
-              unitCostSnapshot: product.inventoryTracked ? variant?.purchaseCost ?? product.purchaseCost : new Prisma.Decimal(0),
-              costSnapshot: product.inventoryTracked ? (variant?.purchaseCost ?? product.purchaseCost).mul(item.quantity) : new Prisma.Decimal(0),
+            create: lineItems.map((line) => line.kind === "UNREGISTERED" ? ({
+              productId: null,
+              variantId: null,
+              descriptionSnapshot: line.customItem.description,
+              skuSnapshot: null,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              taxAmount: line.taxAmount,
+              originalUnitPrice: line.unitPrice,
+              discountAmount: line.discountAmount,
+              unitCostSnapshot: new Prisma.Decimal(0),
+              costSnapshot: new Prisma.Decimal(0),
+              isCustomPending: true,
+              pendingCategory: "UNREGISTERED_PRODUCT",
+              pricingSnapshot: {
+                source: "POS_UNREGISTERED_PRODUCT",
+                productType: line.customItem.productType,
+                taxRate: line.taxRate.toString(),
+                unitSellingPriceBeforeTax: line.unitPrice.toFixed(2),
+              },
+            }) : ({
+              productId: line.product.id,
+              variantId: line.variant?.id ?? null,
+              descriptionSnapshot: line.product.name,
+              skuSnapshot: line.variant?.sku ?? line.product.sku,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              taxAmount: line.taxAmount,
+              originalUnitPrice: line.unitPrice,
+              discountAmount: line.discountAmount,
+              unitCostSnapshot: line.product.inventoryTracked ? line.variant?.purchaseCost ?? line.product.purchaseCost : new Prisma.Decimal(0),
+              costSnapshot: line.product.inventoryTracked ? (line.variant?.purchaseCost ?? line.product.purchaseCost).mul(line.quantity) : new Prisma.Decimal(0),
             })),
           },
         },
@@ -1811,7 +1863,9 @@ export async function checkoutSaleAction(input: {
       }
 
       let saleCost = new Prisma.Decimal(0);
-      for (const { item, product, variant } of lineItems) {
+      for (const line of lineItems) {
+        if (line.kind === "UNREGISTERED") continue;
+        const { item, product, variant } = line;
         if (!product.inventoryTracked) {
           await tx.saleItem.updateMany({
             where: { saleId: sale.id, productId: product.id, variantId: variant?.id ?? null },
@@ -1863,6 +1917,57 @@ export async function checkoutSaleAction(input: {
         saleCost = saleCost.plus(lineCost);
       }
       await tx.sale.update({ where: { id: sale.id }, data: { costAmount: saleCost.toDecimalPlaces(2) } });
+      if (parsed.data.customItems.length) {
+        const pendingItems = await tx.saleItem.findMany({
+          where: { saleId: sale.id, pendingCategory: "UNREGISTERED_PRODUCT" },
+          select: { id: true, descriptionSnapshot: true },
+          orderBy: { id: "asc" },
+        });
+        const task = await tx.opticalTask.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            creatorId: user.id,
+            title: "Link unregistered POS products to catalog",
+            description: "Link each listed invoice item to its matching catalog product. Actual supplier costs remain pending until entered.",
+            type: "POS_PRODUCT_CATALOG_LINK",
+            priority: "HIGH",
+            dueAt: new Date(Date.now() + 2 * 86400000),
+            triggerReason: "Invoice contains unregistered catalog items.",
+            triggerRecordId: sale.id,
+            context: {
+              saleId: sale.id,
+              saleNumber: sale.number,
+              saleItemIds: pendingItems.map((item) => item.id),
+              descriptions: pendingItems.map((item) => item.descriptionSnapshot ?? ""),
+            } as Prisma.InputJsonValue,
+          },
+          select: { id: true, status: true },
+        });
+        await tx.opticalTaskEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            taskId: task.id,
+            actorId: user.id,
+            action: "POS_UNREGISTERED_PRODUCT_FOLLOW_UP_CREATED",
+            toStatus: task.status,
+            note: `Linked to invoice ${sale.number}; ${pendingItems.length} product item(s) need catalog linking.`,
+            metadata: { saleId: sale.id, saleNumber: sale.number, saleItemIds: pendingItems.map((item) => item.id) },
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "sale.unregistered_product_follow_up_created",
+            entity: "OpticalTask",
+            entityId: task.id,
+            branchId: branch.id,
+            metadata: { saleId: sale.id, saleNumber: sale.number, saleItemIds: pendingItems.map((item) => item.id) },
+          },
+        });
+      }
       if (sale.customerId && balanceAmount.greaterThan(0)) {
         await tx.customer.updateMany({
           where: { id: sale.customerId, organizationId: user.organizationId },
@@ -1994,6 +2099,7 @@ export async function checkoutSaleAction(input: {
       error.message.startsWith("Select an active bank account") ||
       error.message.startsWith("The selected customer") ||
       error.message.startsWith("One or more selected products") ||
+      error.message.startsWith("This product is already registered") ||
       error.message.startsWith("Payment cannot exceed") ||
       error.message.startsWith("Coupon") ||
       error.message.startsWith("The coupon")

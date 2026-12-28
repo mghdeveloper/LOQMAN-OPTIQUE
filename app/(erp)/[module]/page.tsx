@@ -2055,7 +2055,7 @@ export default async function ModulePage({ params, searchParams }: {
       forecastThrough.setUTCHours(23, 59, 59, 999);
       forecastThrough.setUTCDate(forecastThrough.getUTCDate() + 30);
       const forecastSupplierInvoiceWhere = { ...openSupplierInvoiceWhere, dueAt: { lte: forecastThrough } };
-      const [entries, legacyExpenses, cashSessions, sales, salesCogs, purchases, bankAccounts, bankBalanceRows,
+      const [entries, legacyExpenses, cashSessions, sales, salesCogs, resolvedCostSales, pendingCostSales, purchases, bankAccounts, bankBalanceRows,
         bankFlowRows, cashFlowRows, operatingExpenseEntries, legacyExpenseTotal, otherIncomeEntries,
         receivableSummary, receivableRows, payableSummary, supplierPaymentBaseTotal, payableRows,
         financeTransfers, statementLines, unmatchedBankTransactions, forecastReceivableSummary,
@@ -2065,7 +2065,9 @@ export default async function ModulePage({ params, searchParams }: {
         prisma.expense.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, orderBy: { incurredAt: "desc" }, take: 250 }),
         prisma.cashSession.findMany({ where: { organizationId: user.organizationId, ...branchFilter, OR: [{ status: { in: ["OPEN", "PENDING_APPROVAL"] } }, ...(dateFilter ? [{ openedAt: dateFilter }] : [])] }, include: { branch: { select: { name: true } }, openedBy: { select: { fullName: true } }, movements: { orderBy: { createdAt: "asc" } } }, orderBy: { openedAt: "desc" }, take: 100 }),
         prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { total: true } }),
-        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { costAmount: true } }),
+        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { none: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { costAmount: true } }),
+        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { none: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { total: true } }),
+        prisma.sale.count({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { some: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) } }),
         prisma.supplierInvoice.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { issuedAt: dateFilter } : {}) }, _sum: { baseCurrencyTotal: true } }),
         prisma.bankAccount.findMany({ where: accessibleBankAccountWhere, include: { branch: { select: { name: true } } }, orderBy: [{ branchId: "asc" }, { name: "asc" }] }),
         prisma.bankTransaction.groupBy({ by: ["bankAccountId"], where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) }, _sum: { amount: true } }),
@@ -2144,6 +2146,7 @@ export default async function ModulePage({ params, searchParams }: {
       const zero = new Prisma.Decimal(0);
       const revenue = sales._sum.total ?? zero;
       const costOfGoodsSold = salesCogs._sum.costAmount ?? zero;
+      const resolvedSalesRevenue = resolvedCostSales._sum.total ?? zero;
       const expenseTotal = (operatingExpenseEntries._sum.amount ?? zero).plus(legacyExpenseTotal._sum.amount ?? zero);
       const incomeTotal = otherIncomeEntries._sum.amount ?? zero;
       const payableBase = calculateOutstandingBalance(payableSummary._sum.baseCurrencyTotal ?? zero, supplierPaymentBaseTotal._sum.baseCurrencyAmount ?? zero);
@@ -2281,9 +2284,10 @@ export default async function ModulePage({ params, searchParams }: {
         metrics={{
           revenue: revenue.toFixed(2),
           costOfGoodsSold: costOfGoodsSold.toFixed(2),
+          pendingCostSales,
           purchases: (purchases._sum.baseCurrencyTotal ?? zero).toFixed(2),
           expenses: expenseTotal.toFixed(2),
-          simplifiedOperatingResult: calculateSimplifiedOperatingResult({ salesRevenue: revenue, costOfGoodsSold, otherIncome: incomeTotal, operatingExpenses: expenseTotal }).toFixed(2),
+          simplifiedOperatingResult: calculateSimplifiedOperatingResult({ salesRevenue: resolvedSalesRevenue, costOfGoodsSold, otherIncome: incomeTotal, operatingExpenses: expenseTotal }).toFixed(2),
           receivables: (receivableSummary._sum.balanceAmount ?? zero).toFixed(2),
           payables: payableBase.toFixed(2),
           cashBalance: cashBalance.toFixed(2),

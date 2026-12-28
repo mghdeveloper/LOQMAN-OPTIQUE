@@ -35,9 +35,10 @@ export async function resolvePendingSaleItemDetailsAction(input: {
         ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
       },
     },
-    include: { sale: { select: { id: true, branchId: true, number: true } } },
+    include: { sale: { select: { id: true, branchId: true, number: true, opticalOrder: { select: { id: true } } } } },
   });
   if (!item) return { error: "Invoice line not found in your branch scope." };
+  if (!item.isCustomPending) return { error: "This invoice line has no pending supplier cost to resolve." };
 
   if (parsed.data.supplierId) {
     const supplier = await prisma.supplier.findFirst({
@@ -65,6 +66,40 @@ export async function resolvePendingSaleItemDetailsAction(input: {
         pendingResolvedById: user.id,
       },
     });
+    if (item.sale.opticalOrder) {
+      const orderItem = await tx.opticalOrderItem.findFirst({
+        where: {
+          orderId: item.sale.opticalOrder.id,
+          productId: item.productId,
+          description: item.descriptionSnapshot ?? undefined,
+          isCustomPending: true,
+        },
+        select: { id: true },
+      });
+      if (!orderItem) throw new Error("The linked optical order line is no longer pending.");
+      await tx.opticalOrderItem.update({
+        where: { id: orderItem.id },
+        data: {
+          unitCostSnapshot: nextUnitCost,
+          costSnapshot: nextCostSnapshot,
+          isCustomPending: false,
+          pendingSupplierId: parsed.data.supplierId || null,
+          pendingCategory: parsed.data.category,
+          pendingResolvedAt: new Date(),
+          pendingResolvedById: user.id,
+        },
+      });
+      const labJob = await tx.labJob.findFirst({
+        where: { orderId: item.sale.opticalOrder.id },
+        select: { id: true },
+      });
+      if (labJob && !costDelta.isZero()) {
+        await tx.labJob.update({
+          where: { id: labJob.id },
+          data: { cost: { increment: costDelta } },
+        });
+      }
+    }
     if (!costDelta.isZero()) {
       await tx.sale.update({
         where: { id: item.saleId },
@@ -96,6 +131,96 @@ export async function resolvePendingSaleItemDetailsAction(input: {
   revalidatePath("/finance");
   revalidatePath("/reports");
   return { success: "Pending item details saved and profit updated." };
+}
+
+export async function linkPendingSaleItemProductAction(input: { saleItemId: string; productId: string }) {
+  const user = await requireAnyPermission(["manage_products", "manage_inventory", "manage_optical_workflow"]);
+  const parsed = z.object({ saleItemId: z.uuid(), productId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { error: "Select a valid catalog product for this invoice line." };
+
+  const prisma = getPrisma();
+  const item = await prisma.saleItem.findFirst({
+    where: {
+      id: parsed.data.saleItemId,
+      sale: {
+        organizationId: user.organizationId,
+        ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      },
+    },
+    include: { sale: { select: { id: true, branchId: true, number: true, opticalOrder: { select: { id: true } } } } },
+  });
+  if (!item || item.pendingCategory !== "UNREGISTERED_PRODUCT" || item.productId) {
+    return { error: "This invoice line is not awaiting catalog linking." };
+  }
+  const snapshot = item.pricingSnapshot;
+  const expectedType = snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) && "productType" in snapshot
+    ? snapshot.productType
+    : null;
+  const expectedTaxRate = snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) && "taxRate" in snapshot
+    ? snapshot.taxRate
+    : null;
+  if ((expectedType !== "OPTICAL_FRAME" && expectedType !== "SUNGLASSES" && expectedType !== "OPTICAL_ACCESSORY")
+    || typeof expectedTaxRate !== "string") {
+    return { error: "The invoice line is missing its expected product type. Ask an administrator to review it." };
+  }
+  const product = await prisma.product.findFirst({
+    where: { id: parsed.data.productId, organizationId: user.organizationId, status: "ACTIVE", productType: expectedType },
+    select: { id: true, sku: true, productType: true, taxRate: true },
+  });
+  if (!product) return { error: "Choose an active catalog product with the same type as this invoice line." };
+  if (!product.taxRate.equals(new Prisma.Decimal(expectedTaxRate))) {
+    return { error: "The catalog product tax rate differs from the rate charged on this sale. Correct the catalog tax rate before linking it." };
+  }
+
+  const linked = await prisma.$transaction(async (tx) => {
+    const updated = await tx.saleItem.updateMany({
+      where: { id: item.id, saleId: item.saleId, productId: null, pendingCategory: "UNREGISTERED_PRODUCT" },
+      data: { productId: product.id, skuSnapshot: product.sku },
+    });
+    if (updated.count !== 1) return false;
+    if (item.sale.opticalOrder) {
+      const candidates = await tx.opticalOrderItem.findMany({
+        where: {
+          orderId: item.sale.opticalOrder.id,
+          productId: null,
+          description: item.descriptionSnapshot ?? undefined,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          isCustomPending: true,
+        },
+        select: { id: true, pricingSnapshot: true },
+      });
+      const matchingTypedItem = candidates.find((candidate) => {
+        const orderSnapshot = candidate.pricingSnapshot;
+        return orderSnapshot && typeof orderSnapshot === "object" && !Array.isArray(orderSnapshot)
+          && "productType" in orderSnapshot && orderSnapshot.productType === expectedType;
+      });
+      const orderItem = matchingTypedItem ?? (candidates.length === 1 ? candidates[0] : null);
+      if (!orderItem) throw new Error("The linked optical order line is no longer pending.");
+      await tx.opticalOrderItem.update({
+        where: { id: orderItem.id },
+        data: { productId: product.id },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "sale_item.catalog_product_linked",
+        entity: "SaleItem",
+        entityId: item.id,
+        branchId: item.sale.branchId,
+        metadata: { saleId: item.saleId, saleNumber: item.sale.number, productId: product.id, productSku: product.sku },
+      },
+    });
+    return true;
+  });
+  if (!linked) return { error: "This invoice line changed while it was being linked. Refresh and retry." };
+
+  revalidatePath(`/invoices/${item.saleId}`);
+  revalidatePath("/invoices");
+  revalidatePath("/products");
+  return { success: "Catalog product linked. Supplier cost remains pending until it is recorded." };
 }
 
 export async function updateSaleAttributionAction(input: {

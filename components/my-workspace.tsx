@@ -172,6 +172,7 @@ type WorkspaceCustomer = { id: string; label: string };
 type WorkspaceOperationalTask = {
   id: string; title: string; description: string | null; type: string; status: string; priority: string; dueAt: string | null;
   triggerReason: string | null; assignee: string | null; approvalRequired: boolean; approvedAt: string | null; activeSession: { type: string; startedAt: string } | null;
+  invoice: { id: string; number: string } | null;
   order: { id: string; number: string; customer: string; documents: { id: string; originalName: string }[] } | null; issue: { id: string; number: string; status: string } | null;
 };
 type WorkspaceOperationalOrder = { id: string; number: string; status: string; isSuspended: boolean; customer: string; branch: string };
@@ -683,11 +684,12 @@ export function MyWorkspace({
       <div className="panel-head"><div><span className="eyebrow"><LocalizedText>Triggered work</LocalizedText></span><h2 className="panel-title"><LocalizedText>Additional operational tasks</LocalizedText> · {operationalTasks.length}</h2><p><LocalizedText>Conditional tasks for rework, reinspection, exceptions, follow-up, and after-sales work.</LocalizedText></p></div></div>
       <div className="order-payment-list">
         {operationalTasks.map((task) => <article className="panel" key={task.id}>
-          <div className="panel-head"><div><strong>{task.title}</strong><p><LocalizedText>{task.type.replaceAll("_", " ")}</LocalizedText> · <LocalizedText>{task.priority}</LocalizedText> · <LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></p></div>{task.dueAt && <span className="status-pill"><LocalizedText>Due</LocalizedText> {dateFormatter.format(new Date(task.dueAt))}</span>}</div>
-          {task.triggerReason && <p><strong><LocalizedText>Generated because</LocalizedText>:</strong> {task.triggerReason}</p>}
-          {task.description && <p><strong><LocalizedText>Required work</LocalizedText>:</strong> {task.description}</p>}
+          <div className="panel-head"><div><strong>{t(task.title)}</strong><p><LocalizedText>{task.type.replaceAll("_", " ")}</LocalizedText> · <LocalizedText>{task.priority}</LocalizedText> · <LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></p></div>{task.dueAt && <span className="status-pill"><LocalizedText>Due</LocalizedText> {dateFormatter.format(new Date(task.dueAt))}</span>}</div>
+          {task.triggerReason && <p><strong><LocalizedText>Generated because</LocalizedText>:</strong> {t(task.triggerReason)}</p>}
+          {task.description && <p><strong><LocalizedText>Required work</LocalizedText>:</strong> {t(task.description)}</p>}
           <p>
             <LocalizedText>Responsible</LocalizedText>: {task.assignee ?? <LocalizedText>Unassigned</LocalizedText>}
+            {task.invoice ? <span> · <Link href={`/invoices/${task.invoice.id}`}><LocalizedText>Invoice</LocalizedText> {task.invoice.number}</Link></span> : null}
             {task.order ? <span> · <Link href={`/orders#optical-order-${task.order.id}`}><LocalizedText>Order</LocalizedText> {task.order.number} · {task.order.customer}</Link></span> : null}
             {task.issue ? <span> · <LocalizedText>Issue</LocalizedText> {task.issue.number}</span> : null}
           </p>

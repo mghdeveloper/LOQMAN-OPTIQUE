@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAnyPermission, requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
+import { opticalOrderLineSchema } from "@/lib/optical-order-line-schema";
 import { prescriptionAttachmentUrlSchema } from "@/lib/prescription-attachment";
 import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, isLensSupplierPurchaseOrderValid, matchLensAvailability, type LensMatchResult, type LensVariantCandidate, type PrescriptionEye } from "@/lib/lens-fulfillment";
 import { reserveOrderInventory } from "@/lib/lens-reservations";
@@ -19,7 +20,7 @@ import { readinessMessage, recalculateOpticalWorkflowReadiness } from "@/lib/opt
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
 import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
-import { calculateLensOrderPrice } from "@/lib/lens-pricing";
+import { calculateLensOrderPrice, splitPairSellingPrice } from "@/lib/lens-pricing";
 import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 import { opticalIssueBlocksStage } from "@/lib/optical-issue-impact";
 import { validateOpticalWorkflowCompletionInput } from "@/lib/optical-workflow-validation";
@@ -429,6 +430,7 @@ export async function createPrescriptionLensOrderAction(input: {
   prescriptionId: string;
   lensFamilyId: string;
   pricingCharacteristics: { baseTypeCode: string; materialCode: string; indexCode: string; tintCode: string; coatingCodes: string[]; customOptionCodes: string[]; fittingFeeCode: string };
+  manualPricingException?: { pairSellingPrice: string; supplierOfferDetails: string };
   frameProductId: string;
   frameVariantId: string;
   frameMeasurements: string;
@@ -440,9 +442,8 @@ export async function createPrescriptionLensOrderAction(input: {
   depositBankAccountId?: string;
   notes: string;
 }) {
-  const user = await requirePermission("create_sales");
+  const user = await requireAnyPermission(["create_sales", "workflow_step_intake"]);
   await requirePermission("view_prescriptions");
-  if (user.workspaceOnly) return { error: "Use the optical order form in My Workspace to create an order." };
   const parsed = z.object({
     idempotencyKey: z.uuid(),
     branchId: z.uuid(),
@@ -450,6 +451,10 @@ export async function createPrescriptionLensOrderAction(input: {
     prescriptionId: z.uuid(),
     lensFamilyId: z.uuid(),
     pricingCharacteristics: z.object({ baseTypeCode: z.string().trim().max(60), materialCode: z.string().trim().max(60), indexCode: z.string().trim().max(60), tintCode: z.string().trim().max(60), coatingCodes: z.array(z.string().trim().max(60)).max(20), customOptionCodes: z.array(z.string().trim().max(60)).max(20), fittingFeeCode: z.string().trim().max(60) }),
+    manualPricingException: z.object({
+      pairSellingPrice: z.string().trim().regex(/^\d+(?:\.\d{1,2})?$/).refine((value) => Number(value) > 0),
+      supplierOfferDetails: z.string().trim().max(1500),
+    }).optional(),
     frameProductId: z.union([z.uuid(), z.literal("")]),
     frameVariantId: z.union([z.uuid(), z.literal("")]),
     frameMeasurements: z.string().trim().max(800),
@@ -513,12 +518,14 @@ export async function createPrescriptionLensOrderAction(input: {
       if (!familyRecord) throw new Error("Selected lens family is no longer available.");
       let madeToOrderPricing: ReturnType<typeof calculateLensOrderPrice> = { ok: false, error: "Not a made on demand lens.", missingCategory: "BASE_TYPE" };
       let madeToOrderCharacteristicLabels: Record<string, string | string[] | null> = {};
+      let madeToOrderCurrencyCode: string | null = null;
       if (lensMatch.match.fulfillment === "CUSTOM_MADE") {
         const organization = await tx.organization.findUnique({
           where: { id: user.organizationId },
           select: { baseCurrencyCode: true },
         });
         if (!organization) throw new Error("Organization not found while pricing the made on demand lenses.");
+        madeToOrderCurrencyCode = organization.baseCurrencyCode;
         const pricingRules = await loadActiveLensPricingRules(tx, user.organizationId);
         const ruleLabel = (category: string, code: string) => {
           const candidates = pricingRules.filter((rule) => rule.category === category && rule.code === code
@@ -547,7 +554,10 @@ export async function createPrescriptionLensOrderAction(input: {
             taxRate: familyRecord.taxRate,
           },
         });
-        if (!madeToOrderPricing.ok) throw new Error(madeToOrderPricing.error);
+        if (!madeToOrderPricing.ok && !parsed.data.manualPricingException) throw new Error(madeToOrderPricing.error);
+        if (!madeToOrderPricing.ok && !madeToOrderPricing.missingCategory) {
+          throw new Error("Manual selling price is available only when a required lens pricing rule is missing.");
+        }
         madeToOrderCharacteristicLabels = {
           baseType: ruleLabel("BASE_TYPE", parsed.data.pricingCharacteristics.baseTypeCode),
           material: parsed.data.pricingCharacteristics.materialCode ? ruleLabel("MATERIAL", parsed.data.pricingCharacteristics.materialCode) : null,
@@ -569,7 +579,39 @@ export async function createPrescriptionLensOrderAction(input: {
       if (parsed.data.frameVariantId && !frameVariant) throw new Error("The selected frame variant does not belong to that frame.");
       if (frame && frame.variants.length && !frameVariant) throw new Error("Choose a specific frame variant before reserving frame stock.");
 
-      const lensLines = lensMatch.match.fulfillment === "CUSTOM_MADE" && madeToOrderPricing.ok
+      const manualPricingPending = lensMatch.match.fulfillment === "CUSTOM_MADE" && !madeToOrderPricing.ok && Boolean(parsed.data.manualPricingException);
+      const manualPairPrice = manualPricingPending
+        ? new Prisma.Decimal(parsed.data.manualPricingException!.pairSellingPrice).toDecimalPlaces(2)
+        : null;
+      const manualEyePrices = manualPairPrice ? splitPairSellingPrice(manualPairPrice) : null;
+      const missingPricingCategory = manualPricingPending && !madeToOrderPricing.ok ? madeToOrderPricing.missingCategory ?? "UNKNOWN" : null;
+      const manualPricingSnapshot: Prisma.InputJsonValue | undefined = manualPricingPending ? {
+        source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+        missingCategory: missingPricingCategory,
+        supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
+        pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
+        supplierCostStatus: "PENDING",
+        selectedCharacteristics: parsed.data.pricingCharacteristics,
+      } : undefined;
+      const lensLines = manualPricingPending && manualEyePrices
+        ? ([
+            { eye: "RIGHT" as const, price: manualEyePrices.right },
+            { eye: "LEFT" as const, price: manualEyePrices.left },
+          ]).map(({ eye, price }) => ({
+            productId: familyRecord.id,
+            variantId: null,
+            description: `${lensMatch.family.name} · ${eye === "RIGHT" ? "right eye (OD)" : "left eye (OS)"} · manual selling price · supplier cost pending`,
+            sku: null,
+            quantity: 1,
+            unitPrice: price,
+            unitCost: new Prisma.Decimal(0),
+            taxRate: familyRecord.taxRate,
+            eye,
+            isCustomPending: true,
+            pendingCategory: missingPricingCategory,
+            pricingSnapshot: manualPricingSnapshot,
+          }))
+        : lensMatch.match.fulfillment === "CUSTOM_MADE" && madeToOrderPricing.ok
         ? [...([
             { eye: "RIGHT" as const, price: madeToOrderPricing.breakdown.right.selling, cost: madeToOrderPricing.breakdown.right.cost },
             { eye: "LEFT" as const, price: madeToOrderPricing.breakdown.left.selling, cost: madeToOrderPricing.breakdown.left.cost },
@@ -623,7 +665,21 @@ export async function createPrescriptionLensOrderAction(input: {
       const processingCost = lensMatch.match.fulfillment === "FINISHED_STOCK" || lensMatch.match.fulfillment === "CUSTOM_MADE"
         ? new Prisma.Decimal(0)
         : new Prisma.Decimal(lensMatch.family.processingCost ?? "0");
-      const items = [
+      const items: Array<{
+        productId: string | null;
+        variantId: string | null;
+        description: string;
+        sku: string | null;
+        quantity: number;
+        unitPrice: Prisma.Decimal;
+        taxRate: Prisma.Decimal;
+        unitCostSnapshot: Prisma.Decimal;
+        costSnapshot: Prisma.Decimal;
+        isCustomPending?: boolean;
+        pendingSupplierId?: string | null;
+        pendingCategory?: string | null;
+        pricingSnapshot?: Prisma.InputJsonValue;
+      }> = [
         ...(frame && frameVariant ? [{
           productId: frame.id,
           variantId: frameVariant.id,
@@ -655,6 +711,10 @@ export async function createPrescriptionLensOrderAction(input: {
           taxRate: line.taxRate,
           unitCostSnapshot: line.unitCost,
           costSnapshot: line.unitCost.mul(line.quantity),
+          isCustomPending: manualPricingPending,
+          pendingSupplierId: manualPricingPending ? lensMatch.family.supplierId : null,
+          pendingCategory: manualPricingPending ? missingPricingCategory : null,
+          pricingSnapshot: manualPricingPending ? manualPricingSnapshot : undefined,
         })),
         ...(processingFee.greaterThan(0) ? [{
           productId: null,
@@ -716,6 +776,16 @@ export async function createPrescriptionLensOrderAction(input: {
             taxAmount: madeToOrderPricing.breakdown.taxAmount,
             totalInclTax: madeToOrderPricing.breakdown.totalInclTax,
           },
+        } : manualPricingPending ? {
+          characteristics: madeToOrderCharacteristicLabels,
+          characteristicCodes: parsed.data.pricingCharacteristics,
+          pricing: {
+            source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+            missingCategory: missingPricingCategory,
+            pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
+            supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
+            supplierCostStatus: "PENDING",
+          },
         } : {}),
         professionalReview: { confirmed: true, reviewedById: user.id, reviewedAt: new Date().toISOString() },
         processingFee: processingFee.toString(),
@@ -764,6 +834,10 @@ export async function createPrescriptionLensOrderAction(input: {
               unitPrice: item.unitPrice,
               unitCostSnapshot: item.unitCostSnapshot,
               costSnapshot: item.costSnapshot,
+              isCustomPending: item.isCustomPending ?? false,
+              pendingSupplierId: item.pendingSupplierId ?? null,
+              pendingCategory: item.pendingCategory ?? null,
+              pricingSnapshot: item.pricingSnapshot,
             })),
           },
           events: { create: { actorId: user.id, status: orderStatus, description: "Prescription lens order confirmed after professional review and stock matching." } },
@@ -795,6 +869,28 @@ export async function createPrescriptionLensOrderAction(input: {
               },
               appliedVersions: madeToOrderPricing.breakdown.appliedVersions,
               breakdown: madeToOrderPricing.breakdown,
+            },
+          },
+        });
+      } else if (manualPricingPending) {
+        if (!madeToOrderCurrencyCode) throw new Error("The organization currency could not be determined for the manual lens price.");
+        await tx.lensOrderPricingSnapshot.create({
+          data: {
+            organizationId: user.organizationId,
+            opticalOrderId: created.id,
+            currencyCode: madeToOrderCurrencyCode,
+            createdById: user.id,
+            snapshot: {
+              schemaVersion: 1,
+              source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+              productId: lensMatch.family.id,
+              supplierId: lensMatch.family.supplierId,
+              prescription: { right, left },
+              selection: parsed.data.pricingCharacteristics,
+              missingCategory: missingPricingCategory,
+              supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
+              pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
+              supplierCostStatus: "PENDING",
             },
           },
         });
@@ -968,11 +1064,79 @@ export async function createPrescriptionLensOrderAction(input: {
         depositBankAccountId: parsed.data.depositBankAccountId || null,
       });
       await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
+      let pricingTaskId: string | null = null;
+      if (manualPricingPending) {
+        const pendingInvoiceItems = await tx.saleItem.findMany({
+          where: { saleId: sale.id, isCustomPending: true },
+          select: { id: true, descriptionSnapshot: true },
+        });
+        const task = await tx.opticalTask.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            creatorId: user.id,
+            orderId: created.id,
+            title: `Complete lens pricing matrix and supplier cost: ${created.number}`,
+            description: `Add the missing ${missingPricingCategory} pricing rule for ${lensMatch.family.name}, confirm the supplier quote and cost, then resolve the pending invoice lens lines. The customer order and invoice have already been created at the recorded pair selling price.`,
+            type: "LENS_PRICING_MATRIX",
+            priority: "HIGH",
+            dueAt: new Date(Date.now() + 2 * 86400000),
+            triggerReason: `Lens order ${created.number} was sold using a manual pair price because its active pricing matrix did not cover ${missingPricingCategory}.`,
+            triggerRecordId: sale.id,
+            context: {
+              orderId: created.id,
+              orderNumber: created.number,
+              saleId: sale.id,
+              saleNumber: sale.number,
+              invoiceItemIds: pendingInvoiceItems.map((item) => item.id),
+              invoiceItemDescriptions: pendingInvoiceItems.map((item) => item.descriptionSnapshot),
+              productId: lensMatch.family.id,
+              productName: lensMatch.family.name,
+              supplierId: lensMatch.family.supplierId,
+              supplierName: lensMatch.family.supplierName,
+              missingCategory: missingPricingCategory,
+              prescription: { right, left },
+              selectedCharacteristics: parsed.data.pricingCharacteristics,
+              supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
+              pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
+              currencyCode: madeToOrderCurrencyCode,
+              supplierCostStatus: "PENDING",
+            } as Prisma.InputJsonValue,
+          },
+          select: { id: true, status: true },
+        });
+        pricingTaskId = task.id;
+        await tx.opticalTaskEvent.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            taskId: task.id,
+            actorId: user.id,
+            action: "LENS_MATRIX_AND_COST_FOLLOW_UP_CREATED",
+            toStatus: task.status,
+            note: `Linked invoice ${sale.number}; supplier cost and matrix rule are pending.`,
+            metadata: { orderId: created.id, saleId: sale.id, invoiceItemIds: pendingInvoiceItems.map((item) => item.id), missingCategory: missingPricingCategory },
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "optical_lens_order.manual_price_matrix_follow_up_created",
+            entity: "OpticalTask",
+            entityId: task.id,
+            branchId: branch.id,
+            orderId: created.id,
+            taskId: task.id,
+            metadata: { saleId: sale.id, saleNumber: sale.number, missingCategory: missingPricingCategory, pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2), supplierCostPending: true },
+          },
+        });
+      }
       await tx.prescriptionAccessLog.create({ data: { prescriptionId: prescription.id, actorId: user.id, action: "LENS_ORDER_CREATED" } });
       await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: customer.id, branchId: branch.id, actorId: user.id, type: "ORDER", title: `Optical lens order ${created.number} created`, description: `Lens fulfillment: ${lensMatch.match.fulfillment.replaceAll("_", " ").toLowerCase()}.` });
       await recalculateOpticalWorkflowReadiness(tx, created.id);
       await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_lens_order.created", entity: "OpticalOrder", entityId: created.id, branchId: branch.id, metadata: { fulfillment: lensMatch.match.fulfillment, labJobId: labJob.id } } });
-      return { id: created.id, number: created.number, jobNumber: labJob.number, status: orderStatus };
+      return { id: created.id, number: created.number, jobNumber: labJob.number, status: orderStatus, pricingTaskId };
     }, { isolationLevel: "Serializable" });
     revalidatePath("/orders");
     revalidatePath("/laboratory");
@@ -982,7 +1146,13 @@ export async function createPrescriptionLensOrderAction(input: {
     revalidatePath("/invoices");
     revalidatePath("/finance");
     revalidatePath("/accounting");
-    return { success: `Optical order ${result.number} and laboratory job ${result.jobNumber} created.`, orderId: result.id, orderNumber: result.number };
+    return {
+      success: result.pricingTaskId
+        ? `Optical order ${result.number} and laboratory job ${result.jobNumber} created. A pricing-matrix and supplier-cost task is linked to invoice.`
+        : `Optical order ${result.number} and laboratory job ${result.jobNumber} created.`,
+      orderId: result.id,
+      orderNumber: result.number,
+    };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Stock changed while confirming the lens order. Recheck availability and retry." };
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -1278,17 +1448,6 @@ export async function mergeCustomerRecordsAction(input: { targetCustomerId: stri
   return { success: `Customer ${duplicate.customerNumber} merged into ${target.customerNumber}; history was preserved.` };
 }
 
-const orderLineSchema = z.object({
-  productId: z.uuid(),
-  variantId: z.uuid().optional(),
-  description: z.string().trim().min(2).max(160),
-  quantity: z.number().int().min(1).max(100),
-  unitPrice: z.string().regex(/^\d+(?:\.\d{1,2})?$/).optional(),
-  manualPriceOverride: z.boolean().optional(),
-}).superRefine((item, context) => {
-  if (item.manualPriceOverride && !item.unitPrice) context.addIssue({ code: "custom", message: "Enter a manual override price." });
-});
-
 export async function createOpticalOrderAction(input: {
   idempotencyKey: string;
   customerId: string;
@@ -1308,7 +1467,7 @@ export async function createOpticalOrderAction(input: {
   deposit: string;
   depositMethod: string;
   depositBankAccountId?: string;
-  items: z.input<typeof orderLineSchema>[];
+  items: z.input<typeof opticalOrderLineSchema>[];
 }) {
   const user = await requireAnyPermission(["create_sales", "workflow_step_intake"]);
   const parsed = z.object({
@@ -1330,7 +1489,7 @@ export async function createOpticalOrderAction(input: {
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
     depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
-    items: z.array(orderLineSchema).min(1).max(30),
+    items: z.array(opticalOrderLineSchema).min(1).max(30),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the order details." };
   const prisma = getPrisma();
@@ -1443,8 +1602,17 @@ export async function createOpticalOrderAction(input: {
       unitPrice,
       catalogUnitPrice,
       isManualPrice,
-      taxRate: product?.taxRate ?? new Prisma.Decimal(0),
+      taxRate: product?.taxRate ?? new Prisma.Decimal(20),
       unitCostSnapshot,
+      productType: product?.productType ?? item.customProductType,
+      isCustomPending: !product,
+      pendingCategory: product ? null : "UNREGISTERED_PRODUCT",
+      pricingSnapshot: product ? undefined : {
+        source: "OPTICAL_ORDER_UNREGISTERED_PRODUCT",
+        productType: item.customProductType!,
+        taxRate: "20",
+        unitSellingPriceBeforeTax: unitPrice.toFixed(2),
+      },
     };
   });
   if (mappedLines.some((line) => line === null)) return { error: "Choose a valid variant for each tracked product." };
@@ -1478,6 +1646,19 @@ export async function createOpticalOrderAction(input: {
       select: { operationalConfig: { select: { paymentMethods: true } } },
     });
     if (!transactionBranch) throw new Error("Select an active customer and a branch within your access.");
+    for (const line of lines.filter((item) => !item.productId)) {
+      if (!line.productType) throw new Error("Select an unregistered product type.");
+      const duplicateProduct = await tx.product.findFirst({
+        where: {
+          organizationId: user.organizationId,
+          status: "ACTIVE",
+          productType: line.productType,
+          name: { equals: line.description, mode: "insensitive" },
+        },
+        select: { id: true },
+      });
+      if (duplicateProduct) throw new Error("This product is already registered. Select it from the catalog so branch stock is checked and reserved.");
+    }
     const transactionMethods = Array.isArray(transactionBranch.operationalConfig?.paymentMethods)
       ? transactionBranch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
       : [];
@@ -1524,16 +1705,19 @@ export async function createOpticalOrderAction(input: {
         notes: parsed.data.notes || null,
         paperworkInvoiceReference: parsed.data.paperworkInvoiceReference || null,
         items: {
-          create: lines.map(({ productId, variantId, description, quantity, unitPrice, catalogUnitPrice, isManualPrice, unitCostSnapshot }) => ({
-            productId,
-            variantId,
-            description,
-            quantity,
-            unitPrice,
-            catalogUnitPrice,
-            isManualPrice,
-            unitCostSnapshot,
-            costSnapshot: unitCostSnapshot.mul(quantity),
+          create: lines.map((line) => ({
+            productId: line.productId,
+            variantId: line.variantId,
+            description: line.description,
+            quantity: line.quantity,
+            unitPrice: line.unitPrice,
+            catalogUnitPrice: line.catalogUnitPrice,
+            isManualPrice: line.isManualPrice,
+            unitCostSnapshot: line.unitCostSnapshot,
+            costSnapshot: line.unitCostSnapshot.mul(line.quantity),
+            isCustomPending: line.isCustomPending ?? false,
+            pendingCategory: line.pendingCategory ?? null,
+            pricingSnapshot: line.pricingSnapshot,
           })),
         },
         events: { create: { actorId: user.id, status: "NEW", description: warrantyIncluded ? `Order created with warranty${warrantyDetails ? `: ${warrantyDetails}` : ""}.` : "Order created." } },
@@ -1661,6 +1845,49 @@ export async function createOpticalOrderAction(input: {
       depositBankAccountId: parsed.data.depositBankAccountId || null,
     });
     await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
+    const pendingCatalogItems = await tx.saleItem.findMany({
+      where: { saleId: sale.id, pendingCategory: "UNREGISTERED_PRODUCT" },
+      select: { id: true },
+    });
+    if (pendingCatalogItems.length) {
+      const task = await tx.opticalTask.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          creatorId: user.id,
+          orderId: created.id,
+          title: "Link unregistered POS products to catalog",
+          description: "Link each listed invoice item to its matching catalog product. Actual supplier costs remain pending until entered.",
+          type: "POS_PRODUCT_CATALOG_LINK",
+          priority: "HIGH",
+          dueAt: new Date(Date.now() + 2 * 86400000),
+          triggerReason: "Invoice contains unregistered catalog items.",
+          triggerRecordId: sale.id,
+          context: {
+            source: "OPTICAL_ORDER",
+            saleId: sale.id,
+            saleNumber: sale.number,
+            orderId: created.id,
+            orderNumber: created.number,
+            saleItemIds: pendingCatalogItems.map((item) => item.id),
+          },
+        },
+        select: { id: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_order.catalog_link_task_created",
+          entity: "OpticalTask",
+          entityId: task.id,
+          branchId: branch.id,
+          orderId: created.id,
+          taskId: task.id,
+          metadata: { saleId: sale.id, saleNumber: sale.number, saleItemIds: pendingCatalogItems.map((item) => item.id) },
+        },
+      });
+    }
     if (requiresInsurance) {
       await recordAutomaticInsuranceTax(tx, {
         organizationId: user.organizationId,
@@ -5241,6 +5468,114 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         const correctiveTask = await tx.opticalTask.findFirst({ where: { id: task.relatedTaskId, organizationId: user.organizationId }, select: { completedById: true } });
         if (correctiveTask?.completedById === user.id) throw new Error("The employee who performed the corrective work cannot perform its quality reinspection.");
       }
+      if (task.type === "LENS_PRICING_MATRIX") {
+        const context = task.context && typeof task.context === "object" && !Array.isArray(task.context)
+          ? task.context
+          : null;
+        const contextString = (key: string) => context && typeof context[key] === "string" ? context[key] : "";
+        const saleId = contextString("saleId");
+        const orderId = contextString("orderId");
+        const productId = contextString("productId");
+        const invoiceItemIds = context && Array.isArray(context.invoiceItemIds)
+          ? context.invoiceItemIds.filter((value): value is string => typeof value === "string")
+          : [];
+        if (!context || !saleId || !orderId || !productId || !invoiceItemIds.length) {
+          throw new Error("The lens pricing follow-up is missing its invoice or pricing details. Ask an administrator to review it.");
+        }
+        const pendingInvoiceItems = await tx.saleItem.count({
+          where: { id: { in: invoiceItemIds }, saleId, isCustomPending: true },
+        });
+        const pendingOrderItems = await tx.opticalOrderItem.count({
+          where: { orderId, productId, isCustomPending: true },
+        });
+        if (pendingInvoiceItems || pendingOrderItems) {
+          throw new Error("Resolve every linked invoice supplier cost before completing this lens pricing task.");
+        }
+        const eyeInput = (value: Prisma.JsonValue | undefined) => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+          const eye = value as Prisma.JsonObject;
+          const sph = eye.sph;
+          const cyl = eye.cyl;
+          const validNumber = (candidate: Prisma.JsonValue | undefined): candidate is string | number => typeof candidate === "string" || typeof candidate === "number";
+          if (!validNumber(sph) || !validNumber(cyl)) return null;
+          const axis = eye.axis;
+          const add = eye.add;
+          return {
+            sph,
+            cyl,
+            ...(validNumber(axis) || axis === null ? { axis } : {}),
+            ...(validNumber(add) || add === null ? { add } : {}),
+          };
+        };
+        const characteristics = context.selectedCharacteristics;
+        const right = eyeInput(context.prescription && typeof context.prescription === "object" && !Array.isArray(context.prescription)
+          ? context.prescription.right
+          : undefined);
+        const left = eyeInput(context.prescription && typeof context.prescription === "object" && !Array.isArray(context.prescription)
+          ? context.prescription.left
+          : undefined);
+        if (!characteristics || typeof characteristics !== "object" || Array.isArray(characteristics) || !right || !left) {
+          throw new Error("The lens pricing follow-up is missing saved prescription details. Ask an administrator to review it.");
+        }
+        const selected = characteristics as Prisma.JsonObject;
+        const baseTypeCode = typeof selected.baseTypeCode === "string" ? selected.baseTypeCode : "";
+        if (!baseTypeCode) throw new Error("The saved lens selection is incomplete. Ask an administrator to review it.");
+        const product = await tx.product.findFirst({
+          where: { id: productId, organizationId: user.organizationId },
+          select: { taxRate: true },
+        });
+        if (!product) throw new Error("The lens product linked to this pricing task is no longer available.");
+        const pricingRules = await loadActiveLensPricingRules(tx, user.organizationId);
+        const priced = calculateLensOrderPrice({
+          rules: pricingRules,
+          right,
+          left,
+          selection: {
+            baseTypeCode,
+            materialCode: typeof selected.materialCode === "string" ? selected.materialCode : null,
+            indexCode: typeof selected.indexCode === "string" ? selected.indexCode : null,
+            tintCode: typeof selected.tintCode === "string" ? selected.tintCode : null,
+            coatingCodes: Array.isArray(selected.coatingCodes) ? selected.coatingCodes.filter((value): value is string => typeof value === "string") : [],
+            customOptionCodes: Array.isArray(selected.customOptionCodes) ? selected.customOptionCodes.filter((value): value is string => typeof value === "string") : [],
+            fittingFeeCode: typeof selected.fittingFeeCode === "string" ? selected.fittingFeeCode : null,
+            supplierId: contextString("supplierId") || null,
+            productId,
+            currencyCode: contextString("currencyCode"),
+            taxRate: product.taxRate,
+          },
+        });
+        if (!priced.ok) {
+          throw new Error(`Add an active pricing matrix rule that covers the saved lens selection before completing this task. ${priced.error}`);
+        }
+      }
+      if (task.type === "POS_PRODUCT_CATALOG_LINK") {
+        const context = task.context && typeof task.context === "object" && !Array.isArray(task.context)
+          ? task.context
+          : null;
+        const saleId = context && typeof context.saleId === "string" ? context.saleId : "";
+        const saleItemIds = context && Array.isArray(context.saleItemIds)
+          ? context.saleItemIds.filter((value): value is string => typeof value === "string")
+          : [];
+        if (!saleId || !saleItemIds.length) {
+          throw new Error("The POS catalog follow-up is missing its invoice item details. Ask an administrator to review it.");
+        }
+        const saleItems = await tx.saleItem.findMany({
+          where: { id: { in: saleItemIds }, saleId },
+          select: { productId: true, pricingSnapshot: true, product: { select: { status: true, productType: true } } },
+        });
+        const allItemsLinked = saleItems.length === saleItemIds.length && saleItems.every((item) => {
+          const expectedType = item.pricingSnapshot && typeof item.pricingSnapshot === "object" && !Array.isArray(item.pricingSnapshot)
+            ? item.pricingSnapshot.productType
+            : null;
+          return item.productId
+            && item.product?.status === "ACTIVE"
+            && item.product.productType === expectedType
+            && ["OPTICAL_FRAME", "SUNGLASSES", "OPTICAL_ACCESSORY"].includes(item.product.productType);
+        });
+        if (!allItemsLinked) {
+          throw new Error("Link every listed invoice item to an active catalog product of the recorded type before completing this task.");
+        }
+      }
       const evidence = parsed.data.evidenceDocumentId ? await tx.opticalWorkflowDocument.findFirst({ where: { id: parsed.data.evidenceDocumentId, organizationId: user.organizationId, orderId: task.orderId ?? undefined }, select: { id: true } }) : null;
       if (parsed.data.evidenceDocumentId && !evidence) throw new Error("Task evidence must be an uploaded document linked to its order.");
       if (["REWORK", "QUALITY_REINSPECTION", "MATERIAL_EXCEPTION", "RETURN_WARRANTY"].includes(task.type) && !evidence) throw new Error("This operational task requires supporting evidence before completion.");
@@ -5295,7 +5630,7 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
     }, { isolationLevel: "Serializable" });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return { error: "Task changed concurrently. Refresh and retry." };
-    if (error instanceof Error && /Task not found|Only the assigned|needs approval|cannot perform its quality reinspection|evidence must be|requires supporting evidence|Record a passing|Record whether the customer follow-up|Complete the linked return|Task changed concurrently/.test(error.message)) return { error: error.message };
+    if (error instanceof Error && /Task not found|Only the assigned|needs approval|cannot perform its quality reinspection|evidence must be|requires supporting evidence|Record a passing|Record whether the customer follow-up|Complete the linked return|Task changed concurrently|lens pricing follow-up|linked invoice supplier cost|saved prescription details|saved lens selection|lens product linked|active pricing matrix rule|POS catalog follow-up|Link every listed invoice item/.test(error.message)) return { error: error.message };
     throw error;
   }
   revalidatePath("/laboratory"); revalidatePath("/orders"); revalidatePath("/hr"); revalidatePath("/my-workspace");

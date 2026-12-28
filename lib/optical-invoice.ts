@@ -10,6 +10,10 @@ export type OpticalInvoiceLineInput = {
   unitPrice: Prisma.Decimal;
   taxRate: Prisma.Decimal;
   unitCostSnapshot: Prisma.Decimal;
+  isCustomPending?: boolean;
+  pendingSupplierId?: string | null;
+  pendingCategory?: string | null;
+  pricingSnapshot?: Prisma.InputJsonValue;
 };
 
 export function priceOpticalInvoiceLines(lines: OpticalInvoiceLineInput[]) {
@@ -83,6 +87,10 @@ export async function createOpticalOrderInvoice(tx: Prisma.TransactionClient, in
           discountAmount: new Prisma.Decimal(0),
           unitCostSnapshot: item.unitCostSnapshot,
           costSnapshot: item.costSnapshot,
+          isCustomPending: item.isCustomPending ?? false,
+          pendingSupplierId: item.pendingSupplierId ?? null,
+          pendingCategory: item.pendingCategory ?? null,
+          pricingSnapshot: item.pricingSnapshot,
         })),
       },
     },

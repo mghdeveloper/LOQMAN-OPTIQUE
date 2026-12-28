@@ -681,6 +681,9 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       dueAt: task.dueAt?.toISOString() ?? null, triggerReason: task.triggerReason, assignee: task.assignee?.user?.fullName ?? task.assignee?.fullName ?? null,
       activeSession: task.workSessions[0] ? { type: task.workSessions[0].sessionType, startedAt: task.workSessions[0].startedAt.toISOString() } : null,
       approvalRequired: task.approvalRequired, approvedAt: task.approvedAt?.toISOString() ?? null,
+      invoice: task.type === "POS_PRODUCT_CATALOG_LINK" && readString(readRecord(task.context), "saleId")
+        ? { id: readString(readRecord(task.context), "saleId"), number: readString(readRecord(task.context), "saleNumber") }
+        : null,
       order: task.order ? { id: task.order.id, number: task.order.number, customer: task.order.customer.fullName, documents: task.order.workflowDocuments } : null,
       issue: task.relatedIssue ? { id: task.relatedIssue.id, number: task.relatedIssue.issueNumber, status: task.relatedIssue.status } : null,
     }))}

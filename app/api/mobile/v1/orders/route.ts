@@ -3,15 +3,7 @@ import { z } from "zod";
 import { createOpticalOrderAction } from "@/app/optical-sales-actions";
 import { getCurrentUser } from "@/lib/auth";
 import { getActiveMobileEmployee, mobileApiError, mobilePermissionError, readMobileJson } from "@/lib/mobile-api";
-
-const orderLineSchema = z.object({
-  productId: z.uuid(),
-  variantId: z.uuid().optional(),
-  description: z.string().trim().min(2).max(160),
-  quantity: z.number().int().min(1).max(100),
-  unitPrice: z.string().regex(/^\d+(?:\.\d{1,2})?$/).optional(),
-  manualPriceOverride: z.boolean().optional(),
-});
+import { opticalOrderLineSchema } from "@/lib/optical-order-line-schema";
 
 const createOrderSchema = z.object({
   idempotencyKey: z.uuid(),
@@ -29,7 +21,7 @@ const createOrderSchema = z.object({
   deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
   depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
   depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
-  items: z.array(orderLineSchema).min(1).max(30),
+  items: z.array(opticalOrderLineSchema).min(1).max(30),
 }).strict();
 
 export async function POST(request: Request) {

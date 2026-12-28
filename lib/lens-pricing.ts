@@ -136,6 +136,18 @@ export function computeSpherePower(
   return Prisma.Decimal.max(s.abs(), s.plus(c).abs()).toDecimalPlaces(2);
 }
 
+export function splitPairSellingPrice(
+  amount: Prisma.Decimal | number | string,
+): { right: Prisma.Decimal; left: Prisma.Decimal } {
+  const total = toDec(amount);
+  if (total === null || total.lessThan(0)) {
+    throw new Error("Pair selling price must be a non-negative amount.");
+  }
+  const roundedTotal = total.toDecimalPlaces(2);
+  const right = roundedTotal.div(2).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+  return { right, left: roundedTotal.minus(right).toDecimalPlaces(2) };
+}
+
 function ruleScopeRank(
   rule: LensPricingRuleInput,
   productId?: string | null,

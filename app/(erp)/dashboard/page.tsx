@@ -12,7 +12,15 @@ import { LocalizedText } from "@/components/language-provider";
 
 export const instant = false;
 
-type SalesTotals = { count: number; total: Prisma.Decimal; net: Prisma.Decimal; cost: Prisma.Decimal };
+type SalesTotals = {
+  count: number;
+  total: Prisma.Decimal;
+  net: Prisma.Decimal;
+  cost: Prisma.Decimal;
+  resolvedNet: Prisma.Decimal;
+  resolvedCost: Prisma.Decimal;
+  pendingCostSales: number;
+};
 
 const zero = () => new Prisma.Decimal(0);
 const money = (amount: Prisma.Decimal | number, currency: string) =>
@@ -103,15 +111,27 @@ export default async function DashboardPage({ searchParams }: {
     AND s."createdAt" < ${range.end}
   `;
   const aggregateSales = async (range: DashboardDateRange): Promise<SalesTotals> => {
-    if (!scopedBranchIds.length) return { count: 0, total: zero(), net: zero(), cost: zero() };
-    const rows = await prisma.$queryRaw<{ count: number; total: Prisma.Decimal; net: Prisma.Decimal; cost: Prisma.Decimal }[]>(Prisma.sql`
+    if (!scopedBranchIds.length) return { count: 0, total: zero(), net: zero(), cost: zero(), resolvedNet: zero(), resolvedCost: zero(), pendingCostSales: 0 };
+    const rows = await prisma.$queryRaw<{ count: number; total: Prisma.Decimal; net: Prisma.Decimal; cost: Prisma.Decimal; resolvedNet: Prisma.Decimal; resolvedCost: Prisma.Decimal; pendingCostSales: number }[]>(Prisma.sql`
       SELECT COUNT(*)::int AS count,
         COALESCE(SUM(s."total" * s."exchangeRate"), 0)::numeric AS total,
         COALESCE(SUM(s."subtotal" * s."exchangeRate"), 0)::numeric AS net,
-        COALESCE(SUM(s."costAmount" * s."exchangeRate"), 0)::numeric AS cost
+        COALESCE(SUM(s."costAmount" * s."exchangeRate"), 0)::numeric AS cost,
+        COALESCE(SUM(CASE WHEN NOT EXISTS (
+          SELECT 1 FROM "SaleItem" pending
+          WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
+        ) THEN s."subtotal" * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedNet",
+        COALESCE(SUM(CASE WHEN NOT EXISTS (
+          SELECT 1 FROM "SaleItem" pending
+          WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
+        ) THEN s."costAmount" * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedCost",
+        COUNT(*) FILTER (WHERE EXISTS (
+          SELECT 1 FROM "SaleItem" pending
+          WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
+        ))::int AS "pendingCostSales"
       FROM "Sale" s WHERE ${salesWhere(range)}
     `);
-    return rows[0] ?? { count: 0, total: zero(), net: zero(), cost: zero() };
+    return rows[0] ?? { count: 0, total: zero(), net: zero(), cost: zero(), resolvedNet: zero(), resolvedCost: zero(), pendingCostSales: 0 };
   };
 
   const [currentSales, previousSales, operationalBranches, allBranchCount, pendingBranchReviews, activeEmployees, productCount, recentSales, lowStockRows, receivableRows, payableRows, overduePayables, pendingPurchaseOrders, pendingTransfers, lateOpticalOrders, inventoryVariances, ledgerRows, customerCounts, openCashSessions, bankAccounts, openOpticalTasks, runningLabTimers, unresolvedCustodyEvents, openOpticalIssues, overdueWorkflowStages, unassignedWorkflowStages] = await Promise.all([
@@ -439,8 +459,8 @@ export default async function DashboardPage({ searchParams }: {
     return { name: new Intl.DateTimeFormat("en", { month: "long" }).format(date), value: row?.total.toNumber() ?? 0 };
   });
   const netSalesChange = percentChange(currentSales.net, previousSales.net);
-  const grossProfit = currentSales.net.minus(currentSales.cost);
-  const previousGrossProfit = previousSales.net.minus(previousSales.cost);
+  const grossProfit = currentSales.resolvedNet.minus(currentSales.resolvedCost);
+  const previousGrossProfit = previousSales.resolvedNet.minus(previousSales.resolvedCost);
   const grossProfitChange = percentChange(grossProfit, previousGrossProfit);
   const averageOrder = currentSales.count ? currentSales.total.div(currentSales.count) : zero();
   const previousAverageOrder = previousSales.count ? previousSales.total.div(previousSales.count) : zero();
@@ -469,7 +489,8 @@ export default async function DashboardPage({ searchParams }: {
   const metrics: { label: string; value: string; comparison: number | null; foot: string; icon: typeof DollarSign; href: string; sparkline?: [number, number] }[] = [
     { label: "Sales total (incl. tax)", value: money(currentSales.total, organization.baseCurrencyCode), comparison: percentChange(currentSales.total, previousSales.total), foot: categoryFilter ? `${currentSales.count} full invoices containing the selected category` : `${currentSales.count} sales in selected period`, icon: DollarSign, href: "/pos", sparkline: [previousSales.total.toNumber(), currentSales.total.toNumber()] },
     { label: "Net revenue", value: money(currentSales.net, organization.baseCurrencyCode), comparison: netSalesChange, foot: categoryFilter ? "Net sales for invoices containing the selected category" : "After discounts and recorded returns; before tax", icon: TrendingUp, href: "/reports", sparkline: [previousSales.net.toNumber(), currentSales.net.toNumber()] },
-    { label: "Gross profit estimate", value: money(grossProfit, organization.baseCurrencyCode), comparison: grossProfitChange, foot: categoryFilter ? "Full-invoice estimate for matching sales; not net profit" : "Less recorded product cost; return cost adjustments may differ", icon: BadgeDollarSign, href: "/reports", sparkline: [previousGrossProfit.toNumber(), grossProfit.toNumber()] },
+    { label: "Gross profit estimate", value: money(grossProfit, organization.baseCurrencyCode), comparison: grossProfitChange, foot: currentSales.pendingCostSales ? "Excludes sales with unresolved supplier costs" : categoryFilter ? "Full-invoice estimate for matching sales; not net profit" : "Less recorded product cost; return cost adjustments may differ", icon: BadgeDollarSign, href: "/reports", sparkline: [previousGrossProfit.toNumber(), grossProfit.toNumber()] },
+    ...(currentSales.pendingCostSales ? [{ label: "Sales with pending supplier costs", value: String(currentSales.pendingCostSales), comparison: null, foot: "Record supplier costs before these sales contribute to profit", icon: CircleAlert, href: "/invoices" }] : []),
     { label: "Total sales", value: String(currentSales.count), comparison: percentChange(new Prisma.Decimal(currentSales.count), new Prisma.Decimal(previousSales.count)), foot: "Non-cancelled, non-refunded invoices in selected period", icon: ShoppingBag, href: "/pos", sparkline: [previousSales.count, currentSales.count] },
     { label: "Average order value", value: money(averageOrder, organization.baseCurrencyCode), comparison: percentChange(averageOrder, previousAverageOrder), foot: categoryFilter ? "Average full-invoice value for matching sales" : "Revenue divided by recorded sales", icon: ShoppingBag, href: "/pos", sparkline: [previousAverageOrder.toNumber(), averageOrder.toNumber()] },
     { label: "Total customers", value: String(totalCustomers), comparison: null, foot: "Active customers registered or served in scope", icon: UsersRound, href: "/customers" },

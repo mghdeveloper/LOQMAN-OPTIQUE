@@ -77,6 +77,33 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
   const canViewCosts = user.roles.includes("Super Administrator")
     || user.permissions.has("view_finances")
     || user.permissions.has("manage_accounting");
+  const canResolvePendingCosts = user.roles.includes("Super Administrator")
+    || user.permissions.has("view_finances")
+    || user.permissions.has("manage_prices")
+    || user.permissions.has("manage_accounting");
+  const canLinkPendingProducts = user.roles.includes("Super Administrator")
+    || user.permissions.has("manage_products")
+    || user.permissions.has("manage_inventory")
+    || user.permissions.has("manage_optical_workflow");
+  const pendingCostSuppliers = canResolvePendingCosts
+    ? await prisma.supplier.findMany({
+        where: { organizationId: user.organizationId, status: "ACTIVE" },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      })
+    : [];
+  const pendingLinkProducts = canLinkPendingProducts
+    ? await prisma.product.findMany({
+        where: {
+          organizationId: user.organizationId,
+          status: "ACTIVE",
+          productType: { in: ["OPTICAL_FRAME", "SUNGLASSES", "OPTICAL_ACCESSORY"] },
+        },
+        select: { id: true, name: true, sku: true, productType: true },
+        orderBy: { name: "asc" },
+        take: 500,
+      })
+    : [];
   const paymentMethods = Array.isArray(sale.branch.operationalConfig?.paymentMethods)
     ? sale.branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
     : [];
@@ -92,6 +119,10 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
     canReversePayment={user.roles.includes("Super Administrator") || user.permissions.has("manage_payments")}
     canManageCredit={canManageCredit}
     canViewCosts={canViewCosts}
+    canResolvePendingCosts={canResolvePendingCosts}
+    canLinkPendingProducts={canLinkPendingProducts}
+    suppliers={pendingCostSuppliers}
+    catalogProducts={pendingLinkProducts}
     paymentMethods={paymentMethods}
     bankAccounts={bankAccounts}
     credits={credits.map((credit) => ({
@@ -127,19 +158,28 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
       total: sale.total.toString(),
       paid: sale.paidAmount.toString(),
       balance: sale.balanceAmount.toString(),
-      items: sale.items.map((item) => ({
-        id: item.id,
-        name: item.descriptionSnapshot ?? item.product?.name ?? "Custom service",
-        sku: item.skuSnapshot ?? item.product?.sku ?? "",
-        productType: item.product?.productType ?? "OPTICAL_SERVICE",
-        variantSku: item.variant?.sku ?? null,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice.toString(),
-        discount: item.discountAmount.toString(),
-        tax: item.taxAmount.toString(),
-        total: item.unitPrice.mul(item.quantity).minus(item.discountAmount).plus(item.taxAmount).toFixed(2),
-        cost: canViewCosts ? item.costSnapshot.toString() : null,
-      })),
+      items: sale.items.map((item) => {
+        const pendingProductType = item.pricingSnapshot && typeof item.pricingSnapshot === "object" && !Array.isArray(item.pricingSnapshot)
+          && typeof item.pricingSnapshot.productType === "string" ? item.pricingSnapshot.productType : null;
+        return {
+          id: item.id,
+          name: item.descriptionSnapshot ?? item.product?.name ?? "Custom service",
+          sku: item.skuSnapshot ?? item.product?.sku ?? "",
+          productType: item.product?.productType ?? pendingProductType ?? "OPTICAL_SERVICE",
+          variantSku: item.variant?.sku ?? null,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice.toString(),
+          discount: item.discountAmount.toString(),
+          tax: item.taxAmount.toString(),
+          total: item.unitPrice.mul(item.quantity).minus(item.discountAmount).plus(item.taxAmount).toFixed(2),
+          cost: canViewCosts ? item.costSnapshot.toString() : null,
+          isCustomPending: item.isCustomPending,
+          pendingSupplierId: item.pendingSupplierId,
+          pendingCategory: item.pendingCategory,
+          productId: item.productId,
+          pendingProductType,
+        };
+      }),
       payments: sale.payments.map((payment) => ({
         id: payment.id,
         method: payment.method,
