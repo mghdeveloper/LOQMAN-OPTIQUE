@@ -86,7 +86,25 @@ type WorkflowEvent = { id: string; action: string; actorName: string; role: stri
 type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null };
 type WorkflowStage = { id: string; code: string; label: string; status: string; effectiveState?: string; readinessReasons?: string[]; dependencyRules?: { id: string; explanation: string; state?: string; mandatory: boolean; overridePermissions: string[] }[]; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; instructions: string; checklist: string[]; checklistResults: Record<string, boolean>; events: WorkflowEvent[] };
 type WorkflowIssue = { id: string; issueNumber: string; category: string; subcategory: string | null; severity: string; status: string; blockScope: string; affectedResources: unknown; affectedTaskCodes: unknown; supplierReference: string | null; customerReference: string | null; shipmentReference: string | null; recurrenceOfId: string | null; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; rootCauseCategory: string | null; investigationFindings: string | null; correctionPerformed: string | null; correctiveAction: string | null; preventiveAction: string | null; resolutionNotes: string | null; verificationMethod: string | null; verificationResult: string | null; evidence: { id: string; documentId: string; documentName: string; evidenceType: string; description: string | null; uploadedBy: string; createdAt: string }[]; correctiveActions: { id: string; type: string; title: string; description: string; status: string; assigneeName: string | null; dueAt: string | null; completionNotes: string | null }[] };
-type Line = { key: number; productId: string; variantId: string; description: string; quantity: number; unitPrice: string; manualPriceOverride?: boolean };
+type ManualOrderProductType =
+  | "UNCLASSIFIED"
+  | "OPTICAL_FRAME"
+  | "SUNGLASSES"
+  | "COMPLETE_PRESCRIPTION_GLASSES"
+  | "CONTACT_LENSES"
+  | "OPTICAL_ACCESSORY"
+  | "OPTICAL_SERVICE";
+type Line = {
+  key: number;
+  productId: string;
+  variantId: string;
+  description: string;
+  quantity: number;
+  unitPrice: string;
+  manualPriceOverride?: boolean;
+  isUnregistered?: boolean;
+  customProductType?: ManualOrderProductType;
+};
 
 function getDefaultWorkflowTemplate(templates: OpticalWorkflowTemplateOption[], branchId: string) {
   return templates.find((template) => template.isDefault && template.branchId === branchId)
@@ -895,7 +913,7 @@ export function FrameProcurementAction({
 }
 
 export function OrderForm({
-  branches, mainHubBranchId, mainHubEmployees, bankAccounts, baseCurrencyCode, customers, employees, products, prescriptions, workflowTemplates, busy, onCancel, onSave, currentEmployee, canOverridePrices = false, hasMainHub = false,
+  branches, mainHubBranchId, mainHubEmployees, bankAccounts, baseCurrencyCode, customers, employees, products, prescriptions, workflowTemplates, busy, onCancel, onSave, currentEmployee, canOverridePrices = false, hasMainHub = false, onCreatePrescriptionLensOrder,
 }: {
   branches: Branch[]; bankAccounts: BankAccountOption[]; baseCurrencyCode: string; customers: Customer[]; employees: Employee[]; products: CatalogItem[]; prescriptions: PrescriptionOption[];
   mainHubBranchId?: string | null; mainHubEmployees?: Employee[];
@@ -903,6 +921,7 @@ export function OrderForm({
   currentEmployee?: { id: string; label: string; branchId: string };
   canOverridePrices?: boolean;
   hasMainHub?: boolean;
+  onCreatePrescriptionLensOrder?: (prefill: { branchId: string; customerId: string }) => void;
   busy: boolean; onCancel: () => void;
   onSave: (payload: Parameters<typeof createOpticalOrderAction>[0]) => Promise<{ error?: string; success?: string }>;
 }) {
@@ -925,17 +944,24 @@ export function OrderForm({
   const [warrantyExpiresAt, setWarrantyExpiresAt] = useState("");
   const [workflowMode, setWorkflowMode] = useState<"STANDARD" | "HUB_SPOKE">(hasMainHub ? "HUB_SPOKE" : "STANDARD");
   const needsMainHubReceiver = workflowMode === "HUB_SPOKE" && Boolean(mainHubBranchId) && branchId !== mainHubBranchId;
-  const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }]);
-  const nextKey = lines.length + 1;
+  const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false, isUnregistered: false }]);
   const total = lines.reduce((sum, line) => {
     const product = products.find((entry) => entry.id === line.productId);
     const variant = product?.variants.find((entry) => entry.id === line.variantId);
     const catalogPrice = variant?.price ?? product?.price;
     const unitPrice = Number(line.productId && line.manualPriceOverride && line.unitPrice ? line.unitPrice : (catalogPrice ?? line.unitPrice)) || 0;
     const lineBase = unitPrice * line.quantity;
-    return sum + Math.round(lineBase * 100) + Math.round(lineBase * Number(product?.taxRate ?? 0));
+    return sum + Math.round(lineBase * 100) + Math.round(lineBase * Number(product?.taxRate ?? (line.isUnregistered ? 20 : 0)));
   }, 0) / 100;
   const linesReady = lines.every((line) => {
+    if (line.isUnregistered) {
+      const price = Number(line.unitPrice);
+      const needsPrescription = ["COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(line.customProductType ?? "");
+      return line.description.trim().length >= 2
+        && Number.isInteger(line.quantity) && line.quantity >= 1 && line.quantity <= 100
+        && Number.isFinite(price) && price > 0 && price <= 999999999
+        && (!needsPrescription || Boolean(prescriptionId));
+    }
     const product = products.find((entry) => entry.id === line.productId);
     if (!product || (product.variants.length > 0 && !product.variants.some((variant) => variant.id === line.variantId))) return false;
     const variant = product.variants.find((entry) => entry.id === line.variantId);
@@ -957,6 +983,26 @@ export function OrderForm({
     return balances.reduce((sum, balance) => sum + balance.availableQuantity, 0);
   };
   function updateLine(key: number, patch: Partial<Line>) { setLines((current) => current.map((line) => line.key === key ? { ...line, ...patch } : line)); }
+  function addLine(isUnregistered: boolean) {
+    setLines((current) => {
+      const emptyCatalogLine = current.length === 1 && !current[0].isUnregistered && !current[0].productId && !current[0].description.trim();
+      const key = Math.max(0, ...current.map((line) => line.key)) + 1;
+      const newLine: Line = {
+        key,
+        productId: "",
+        variantId: "",
+        description: "",
+        quantity: 1,
+        unitPrice: "",
+        manualPriceOverride: false,
+        isUnregistered,
+        ...(isUnregistered ? { customProductType: "OPTICAL_ACCESSORY" as const } : {}),
+      };
+      return isUnregistered && emptyCatalogLine
+        ? [{ ...newLine, key: current[0].key }]
+        : [...current, newLine];
+    });
+  }
   return <form className="optical-order-form" onSubmit={async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -970,12 +1016,13 @@ export function OrderForm({
       expectedAt: String(form.get("expectedAt") ?? ""), notes: String(form.get("notes") ?? ""),
       deposit: String(form.get("deposit") ?? "0"), depositMethod, depositBankAccountId,
       items: lines.map((line) => ({
-        productId: line.productId,
+        productId: line.isUnregistered ? undefined : line.productId,
         variantId: line.variantId || undefined,
-        description: products.find((product) => product.id === line.productId)?.name ?? "Optical item",
+        customProductType: line.isUnregistered ? line.customProductType : undefined,
+        description: line.isUnregistered ? line.description.trim() : products.find((product) => product.id === line.productId)?.name ?? "Optical item",
         quantity: line.quantity,
-        unitPrice: (!line.productId || line.manualPriceOverride) ? (line.unitPrice || undefined) : undefined,
-        manualPriceOverride: Boolean(line.productId && line.manualPriceOverride),
+        unitPrice: (line.isUnregistered || line.manualPriceOverride) ? (line.unitPrice || undefined) : undefined,
+        manualPriceOverride: Boolean(!line.isUnregistered && line.productId && line.manualPriceOverride),
       })),
     });
     const stockItemId = result.error?.match(/Not enough unreserved, unexpired stock for ([0-9a-f-]+)/i)?.[1] ?? "";
@@ -1031,17 +1078,28 @@ export function OrderForm({
       const product = products.find((entry) => entry.id === line.productId);
       const variant = product?.variants.find((entry) => entry.id === line.variantId);
       const catalogUnitPrice = variant?.price ?? product?.price ?? "";
-      const activeUnitPrice = product && !line.manualPriceOverride ? catalogUnitPrice : line.unitPrice;
+      const activeUnitPrice = product && !line.isUnregistered && !line.manualPriceOverride ? catalogUnitPrice : line.unitPrice;
       const selectedAvailableQuantity = product ? availableStock(product, line.variantId) : 0;
-      const stockRequired = Boolean(product && (product.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType)));
+      const stockRequired = Boolean(!line.isUnregistered && product && (product.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(product.productType)));
       const lineHasStock = !product || !stockRequired || (
         (!product.variants.length || Boolean(variant)) && line.quantity <= selectedAvailableQuantity
       );
       const lineHasServerStockError = Boolean(product && (
         stockErrorItemId === product.id || stockErrorItemId === variant?.id
       ));
-      return <div className="order-line-editor" key={line.key}>
-        <SearchableSelect ariaLabel="Product or service" required placeholder="Select a catalog product" invalid={!lineHasStock || lineHasServerStockError} value={line.productId} options={orderableProducts.map((entry) => ({
+      return <div className={`order-line-editor${line.isUnregistered ? " is-unregistered" : ""}`} key={line.key}>
+        {line.isUnregistered && <div className="order-line-manual-fields">
+          <label><LocalizedText>Item type</LocalizedText><select required value={line.customProductType ?? "OPTICAL_ACCESSORY"} onChange={(event) => updateLine(line.key, { customProductType: event.target.value as ManualOrderProductType })}>
+            {(["UNCLASSIFIED", "OPTICAL_FRAME", "SUNGLASSES", "COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES", "OPTICAL_ACCESSORY", "OPTICAL_SERVICE"] as const).map((type) => <option value={type} key={type}>{t(type)}</option>)}
+          </select></label>
+          <label><LocalizedText>Item description</LocalizedText><input aria-label={t("Item description")} required minLength={2} maxLength={160} value={line.description} onChange={(event) => updateLine(line.key, { description: event.target.value })}/></label>
+          <label><LocalizedText>Unit selling price before tax</LocalizedText><input aria-label={t("Unit selling price before tax")} required type="number" min="0.01" max="999999999.99" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })}/></label>
+          <label><LocalizedText>Quantity</LocalizedText><input aria-label={t("Quantity")} type="number" min="1" max="100" step="1" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: Number(event.target.value) || 1 })}/></label>
+          <small className="span-two"><LocalizedText>This item will be linked to the catalog later. An authorized manager can enter its actual cost on the invoice.</LocalizedText></small>
+          {["COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(line.customProductType ?? "") && !prescriptionId && <small className="field-error" role="alert"><LocalizedText>Select a current customer prescription for this item.</LocalizedText></small>}
+        </div>}
+        <div style={{ display: line.isUnregistered ? "none" : "contents" }}>
+        <SearchableSelect ariaLabel="Product or service" required={!line.isUnregistered} placeholder="Select a catalog product" invalid={!lineHasStock || lineHasServerStockError} value={line.productId} options={orderableProducts.map((entry) => ({
           value: entry.id,
           label: `${entry.sku} · ${entry.name}${entry.inventoryTracked ? ` · ${t("Available")}: ${entry.variants.length ? entry.variants.reduce((sum, variant) => sum + availableStock(entry, variant.id), 0) : availableStock(entry, "")}` : ""}`,
           disabled: (entry.inventoryTracked || ["OPTICAL_FRAME", "SUNGLASSES"].includes(entry.productType)) &&
@@ -1059,10 +1117,18 @@ export function OrderForm({
           <span><LocalizedText>Manual</LocalizedText></span>
         </label>}
         {product && canOverridePrices && line.manualPriceOverride && <input aria-label="Override price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} placeholder={catalogUnitPrice}/>}
+        </div>
         <strong>{money((Number(activeUnitPrice) || 0) * line.quantity)}</strong>
         <button type="button" className="icon-button" disabled={lines.length === 1} aria-label="Remove item" onClick={() => setLines((current) => current.filter((entry) => entry.key !== line.key))}>×</button>
       </div>;
-    })}<p className="workflow-template-summary"><LocalizedText>On-demand prescription lenses are created in the prescription lens workflow.</LocalizedText></p><button type="button" className="text-button" onClick={() => setLines((current) => [...current, { key: nextKey, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false }])}><Plus size={14}/><LocalizedText>Add catalog item</LocalizedText></button></div>
+    })}
+      <div className="order-line-add-actions">
+        <button type="button" className="text-button" onClick={() => addLine(false)}><Plus size={14}/><LocalizedText>Add catalog item</LocalizedText></button>
+        <button type="button" className="text-button" onClick={() => addLine(true)}><Plus size={14}/><LocalizedText>Add unregistered item</LocalizedText></button>
+        {onCreatePrescriptionLensOrder && <button type="button" className="secondary-button action-button" onClick={() => onCreatePrescriptionLensOrder({ branchId, customerId })}><FlaskConical size={15}/><LocalizedText>Create prescription lens order</LocalizedText></button>}
+      </div>
+      <p className="workflow-template-summary"><LocalizedText>This opens a separate prescription order while keeping prescription checks and lens pricing in the dedicated workflow. Made-to-order lenses do not require stock, and an authorized seller can enter a manual price when the pricing matrix has no match.</LocalizedText></p>
+    </div>
     <div className="order-form-total"><span><LocalizedText>Order value</LocalizedText></span><strong>{money(total)}</strong></div>
     <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}><LocalizedText>Cancel</LocalizedText></button><button className="primary-button action-button" disabled={busy || !branchId || !customerId || total === 0 || !linesReady}><Save size={15}/>{busy ? t("Saving...") : needsMainHubReceiver ? t("Register order & assign main-branch receiver") : t("Register order and prepare order file")}</button></div>
   </form>;

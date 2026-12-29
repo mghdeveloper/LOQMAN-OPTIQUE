@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Prisma } from "@prisma/client";
 import { requireAnyPermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
+import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 import { summarizeSaleableBatchStock } from "@/lib/inventory-batches";
 import { MyWorkspace } from "@/components/my-workspace";
 import { LocalizedText } from "@/components/language-provider";
@@ -132,7 +133,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
   }) : [];
   const hasMoreWorkspacePages = workspaceOrderRows.length > workspacePageSize;
   const workspaceOrderIds = workspaceOrderRows.slice(0, workspacePageSize).map(({ id }) => id);
-  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows, operationalTaskRows, operationalOrders] = await Promise.all([
+  const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows, operationalTaskRows, operationalOrders, lensFamilyRows, lensPricingRules] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
       select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
@@ -155,7 +156,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
           { opticalOrders: { some: { branchId: { in: scopedBranchIds } } } },
         ] } : {}),
       },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, customerNumber: true, phone: true },
       orderBy: { fullName: "asc" },
       take: 500,
     }) : Promise.resolve([]),
@@ -357,6 +358,18 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       select: { id: true, number: true, status: true, isSuspended: true, customer: { select: { fullName: true } }, branch: { select: { name: true } } },
       orderBy: { createdAt: "desc" }, take: 300,
     }) : Promise.resolve([]),
+    canCreateOrders && canViewPrescriptions ? prisma.product.findMany({
+      where: { organizationId: user.organizationId, status: "ACTIVE", productType: "OPHTHALMIC_LENS", lensSourcingType: { not: null } },
+      select: {
+        id: true, sku: true, name: true, manufacturer: true, supplierId: true, lensSourcingType: true, retailPrice: true, taxRate: true, lensProcessingFee: true,
+        manufacturerOption: { select: { name: true } },
+        attributes: { select: { key: true, textValue: true, numberValue: true, booleanValue: true, masterData: { select: { name: true } } } },
+      },
+      orderBy: { name: "asc" }, take: 500,
+    }) : Promise.resolve([]),
+    canCreateOrders && canViewPrescriptions
+      ? loadActiveLensPricingRules(prisma, user.organizationId)
+      : Promise.resolve([]),
   ]);
   const taskOrderIds = [...new Set(assignedStages.map(({ orderId }) => orderId))];
   const lensRows = canViewLensDetails && taskOrderIds.length ? await prisma.lensProcurementRequirement.findMany({
@@ -701,7 +714,10 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     bankAccounts={bankAccounts.map((account) => ({
       id: account.id, branchId: account.branchId, name: account.name, accountLastFour: account.accountLastFour, currencyCode: account.currencyCode,
     }))}
-    customers={customers.map((customer) => ({ id: customer.id, label: customer.fullName }))}
+    customers={customers.map((customer) => ({
+      id: customer.id, label: customer.fullName, fullName: customer.fullName,
+      customerNumber: customer.customerNumber, phone: customer.phone,
+    }))}
     employees={employees.map((record) => ({ id: record.id, label: record.user?.fullName ?? record.fullName ?? record.employeeNumber, branchId: record.branchId }))}
     products={products.map((product) => ({
       id: product.id,
@@ -733,6 +749,26 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     lensRequirements={lensRequirements}
     baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
     canCreateOrders={canCreateOrders}
+    lensFamilies={lensFamilyRows.map((family) => ({
+      id: family.id,
+      sku: family.sku,
+      name: family.name,
+      manufacturer: family.manufacturerOption?.name ?? family.manufacturer,
+      supplierId: family.supplierId,
+      lensSourcingType: family.lensSourcingType,
+      retailPrice: family.retailPrice.toString(),
+      taxRate: family.taxRate.toString(),
+      processingFee: family.lensProcessingFee?.toString() ?? null,
+      specifications: family.attributes.map((attribute) => ({
+        key: attribute.key,
+        value: attribute.masterData?.name ?? attribute.textValue ?? attribute.numberValue?.toString() ?? String(attribute.booleanValue ?? ""),
+      })).filter((attribute) => attribute.value.length > 0),
+    }))}
+    lensPricingRules={lensPricingRules.map((rule) => ({
+      category: rule.category, code: rule.code, label: rule.label,
+      supplierId: rule.supplierId, productId: rule.productId, priority: rule.priority,
+    }))}
+    canEditPrescriptions={canCreatePrescriptions}
     canCreateCustomers={canCreateCustomers}
     canCreatePrescriptions={canCreatePrescriptions}
     canOverridePrices={canOverridePrices}

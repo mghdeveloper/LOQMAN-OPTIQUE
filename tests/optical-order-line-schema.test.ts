@@ -2,15 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { opticalOrderLineSchema } from "../lib/optical-order-line-schema";
 
-test("accepts an unregistered frame/accessory with a positive pre-tax price", () => {
+test("accepts unregistered non-lens items with a positive pre-tax price", () => {
   const parsed = opticalOrderLineSchema.safeParse({
-    customProductType: "OPTICAL_ACCESSORY",
-    description: "Protective case",
-    quantity: 2,
+    customProductType: "OPTICAL_SERVICE",
+    description: "Frame adjustment service",
+    quantity: 1,
     unitPrice: "120.00",
   });
 
   assert.equal(parsed.success, true);
+});
+
+test("keeps prescription lens sales in the prescription lens workflow", () => {
+  const parsed = opticalOrderLineSchema.safeParse({
+    customProductType: "OPHTHALMIC_LENS",
+    description: "Custom made lens",
+    quantity: 2,
+    unitPrice: "800.00",
+  });
+
+  assert.equal(parsed.success, false);
 });
 
 test("rejects manual order lines without a supported type or positive price", () => {

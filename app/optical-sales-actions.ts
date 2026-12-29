@@ -1574,6 +1574,9 @@ export async function createOpticalOrderAction(input: {
     if (!prescription) return { error: "Select a current prescription belonging to this customer." };
     if (isPrescriptionExpired(prescription.expiresAt)) return { error: "The selected prescription has expired and cannot be used for an optical order." };
   }
+  if (parsed.data.items.some((item) => ["COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(item.customProductType ?? "")) && !prescription) {
+    return { error: "Select a current customer prescription for complete prescription glasses or contact lenses." };
+  }
   const productIds = [...new Set(parsed.data.items.flatMap((item) => item.productId ? [item.productId] : []))];
   const products = productIds.length ? await prisma.product.findMany({
     where: { id: { in: productIds }, organizationId: user.organizationId, status: "ACTIVE" },

@@ -3,7 +3,15 @@ import { z } from "zod";
 export const opticalOrderLineSchema = z.object({
   productId: z.uuid().optional(),
   variantId: z.uuid().optional(),
-  customProductType: z.enum(["OPTICAL_FRAME", "SUNGLASSES", "OPTICAL_ACCESSORY"]).optional(),
+  customProductType: z.enum([
+    "UNCLASSIFIED",
+    "OPTICAL_FRAME",
+    "SUNGLASSES",
+    "COMPLETE_PRESCRIPTION_GLASSES",
+    "CONTACT_LENSES",
+    "OPTICAL_ACCESSORY",
+    "OPTICAL_SERVICE",
+  ]).optional(),
   description: z.string().trim().min(2).max(160),
   quantity: z.number().int().min(1).max(100),
   unitPrice: z.string().max(12).regex(/^\d+(?:\.\d{1,2})?$/).optional(),

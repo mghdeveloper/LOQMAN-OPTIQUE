@@ -2453,5 +2453,5 @@ export async function activateAccountAction(_previous: ActionState, formData: Fo
   revalidatePath("/account-requests");
   revalidatePath("/users");
   revalidatePath("/dashboard");
-  return { success: "Your account is active. You can now sign in." };
+  redirect("/login");
 }

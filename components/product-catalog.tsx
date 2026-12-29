@@ -9,6 +9,7 @@ import { SkuInput } from "@/components/sku-input";
 import { ProductCreator } from "@/components/product-creator";
 import { SearchableSelect } from "@/components/searchable-select";
 import { LensPricingManager, type LensPricingRuleRow, type LensPricingVersionRow } from "@/components/lens-pricing-manager";
+import { LocalizedText } from "@/components/language-provider";
 import { getProductFields, PRODUCT_TYPES } from "@/lib/product-catalog";
 import type { ProductMasterDataKind, ProductType } from "@prisma/client";
 
@@ -54,16 +55,23 @@ export function ProductCatalog({ products, canManage, canManagePrices, canViewCo
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const router = useRouter();
-  const visibleProducts = products.filter((product) =>
-    (!typeFilter || product.productType === typeFilter) &&
-    (!categoryFilter || product.categoryId === categoryFilter) &&
-    (!brandFilter || product.brandId === brandFilter) &&
-    (!manufacturerFilter || product.manufacturerId === manufacturerFilter) &&
-    (!supplierFilter || product.supplierId === supplierFilter) &&
-    (!availabilityFilter || (availabilityFilter === "tracked" ? product.inventoryTracked : availabilityFilter === "available" ? product.inventoryTracked && product.onHand > 0 : availabilityFilter === "out" ? product.inventoryTracked && product.onHand === 0 : !product.inventoryTracked)) &&
-    (!statusFilter || product.status === statusFilter) &&
-    (!query || `${product.name} ${product.sku} ${product.barcode ?? ""} ${product.brand} ${product.category} ${product.manufacturer} ${product.supplier}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
-  );
+  const visibleProducts = products.filter((product) => {
+    const madeToOrderLens = product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE";
+    return (!typeFilter || product.productType === typeFilter) &&
+      (!categoryFilter || product.categoryId === categoryFilter) &&
+      (!brandFilter || product.brandId === brandFilter) &&
+      (!manufacturerFilter || product.manufacturerId === manufacturerFilter) &&
+      (!supplierFilter || product.supplierId === supplierFilter) &&
+      (!availabilityFilter || (availabilityFilter === "tracked"
+        ? product.inventoryTracked && !madeToOrderLens
+        : availabilityFilter === "available"
+          ? product.inventoryTracked && !madeToOrderLens && product.onHand > 0
+          : availabilityFilter === "out"
+            ? product.inventoryTracked && !madeToOrderLens && product.onHand === 0
+            : !product.inventoryTracked || madeToOrderLens)) &&
+      (!statusFilter || product.status === statusFilter) &&
+      (!query || `${product.name} ${product.sku} ${product.barcode ?? ""} ${product.brand} ${product.category} ${product.manufacturer} ${product.supplier}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  });
   const productChoices = products.map(({ id, name, sku, productType }) => ({ id, name, sku, productType }));
   const editingRecord = editing ? {
     id: editing.id,
@@ -184,7 +192,11 @@ export function ProductCatalog({ products, canManage, canManagePrices, canViewCo
           {product.images[0] ? <Image className="catalog-product-image" src={product.images[0]} alt={product.name} width={42} height={42} unoptimized/> : <div className="catalog-mark"><Barcode size={17}/></div>}
           <div className="catalog-identity"><strong>{product.name}</strong><span>{product.sku}{product.barcode ? ` · ${product.barcode}` : ""}</span><small>{PRODUCT_TYPES.find((type) => type.code === product.productType)?.label ?? "Needs classification"} · {product.category} · {product.brand}</small></div>
           <div className="catalog-prices"><span>{product.lensSourcingType === "CUSTOM_MADE" ? "PRICE METHOD" : "RETAIL PRICE"}</span><strong>{product.lensSourcingType === "CUSTOM_MADE" ? "Calculated at order" : money(product.retailPrice, product.currencyCode)}</strong>{canViewCosts && product.lensSourcingType !== "CUSTOM_MADE" && <small>Reference cost {money(product.purchaseCost, product.currencyCode)}</small>}</div>
-          <div className="catalog-stock"><span>BASE STOCK</span><strong>{product.onHand}</strong><small>{product.variants.length} variants</small></div>
+          <div className="catalog-stock">
+            <span>{product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE" ? <LocalizedText>FULFILLMENT</LocalizedText> : <LocalizedText>BASE STOCK</LocalizedText>}</span>
+            <strong>{product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE" ? <LocalizedText>Made to order</LocalizedText> : product.onHand}</strong>
+            <small>{product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE" ? <LocalizedText>Stock is not used for this lens.</LocalizedText> : <>{product.variants.length} <LocalizedText>variants</LocalizedText></>}</small>
+          </div>
           <span className={`status ${product.status === "ACTIVE" ? "active" : "neutral"}`}>{product.status}</span>
           <div className="catalog-actions">{canManage && product.status === "ACTIVE" && product.lensSourcingType !== "CUSTOM_MADE" && <button className="secondary-button catalog-action" type="button" disabled={busy === `barcode-${product.id}`} onClick={() => printOrGenerate(product)}><Printer size={13}/>{busy === `barcode-${product.id}` ? "Generating..." : product.barcode ? "Print label" : "Generate barcode"}</button>}{canManage && canManagePrices && product.status === "ACTIVE" && product.lensSourcingType !== "CUSTOM_MADE" && <button className="secondary-button catalog-action" type="button" onClick={() => setAddingVariant(product)}><Plus size={13}/>Variant</button>}{canManage && canManagePrices && <button className="secondary-button catalog-action" type="button" onClick={() => setEditing(product)}>Edit</button>}<button className="icon-button catalog-expand" aria-label={`${expanded === product.id ? "Hide" : "Show"} details for ${product.name}`} onClick={() => setExpanded(expanded === product.id ? null : product.id)}>{expanded === product.id ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}</button></div>
         </div>
@@ -203,7 +215,7 @@ export function ProductCatalog({ products, canManage, canManagePrices, canViewCo
             lockedProductId={product.id}
             lockedSupplierId={product.supplierId}
           />}
-          {product.variants.length ? product.variants.map((variant) => <div className="variant-row" key={variant.id}><Layers3 size={15}/><strong>{variant.sku}</strong><span>{variant.color ?? "Color not set"} · {variant.size ?? "Size not set"}{variant.sph ? ` · SPH ${variant.sph}` : ""}{variant.cyl ? ` · CYL ${variant.cyl}` : ""}{variant.axis ? ` × ${variant.axis}` : ""}{variant.baseCurve ? ` · BC ${variant.baseCurve}` : ""}{variant.diameter ? ` · DIA ${variant.diameter}` : ""}</span><span>{variant.barcode ?? "No barcode"}</span><span>{variant.onHand} on hand</span><span>{variant.retailPrice ? money(variant.retailPrice, product.currencyCode) : money(product.retailPrice, product.currencyCode)}</span><span className={`status ${variant.status === "ACTIVE" ? "active" : "neutral"}`}>{variant.status}</span>{canManage && variant.status === "ACTIVE" && <button type="button" className="secondary-button catalog-action" disabled={busy === `barcode-${variant.id}`} onClick={() => printOrGenerate(product, variant)}><Printer size={12}/>{variant.barcode ? "Print" : "Generate"}</button>}</div>) : null}
+          {product.variants.length ? product.variants.map((variant) => <div className="variant-row" key={variant.id}><Layers3 size={15}/><strong>{variant.sku}</strong><span>{variant.color ?? "Color not set"} · {variant.size ?? "Size not set"}{variant.sph ? ` · SPH ${variant.sph}` : ""}{variant.cyl ? ` · CYL ${variant.cyl}` : ""}{variant.axis ? ` × ${variant.axis}` : ""}{variant.baseCurve ? ` · BC ${variant.baseCurve}` : ""}{variant.diameter ? ` · DIA ${variant.diameter}` : ""}</span><span>{variant.barcode ?? "No barcode"}</span><span>{product.productType === "OPHTHALMIC_LENS" && product.lensSourcingType === "CUSTOM_MADE" ? <LocalizedText>Made to order</LocalizedText> : <>{variant.onHand} <LocalizedText>on hand</LocalizedText></>}</span><span>{variant.retailPrice ? money(variant.retailPrice, product.currencyCode) : money(product.retailPrice, product.currencyCode)}</span><span className={`status ${variant.status === "ACTIVE" ? "active" : "neutral"}`}>{variant.status}</span>{canManage && variant.status === "ACTIVE" && <button type="button" className="secondary-button catalog-action" disabled={busy === `barcode-${variant.id}`} onClick={() => printOrGenerate(product, variant)}><Printer size={12}/>{variant.barcode ? "Print" : "Generate"}</button>}</div>) : null}
           {!product.variants.length && <div className="empty-state">No variants configured.</div>}
         </div>}
         {canManage && product.status === "ACTIVE" && <button className="catalog-archive" disabled={busy === product.id} onClick={() => archive(product.id)}><Archive size={12}/>{busy === product.id ? "Archiving..." : "Archive product"}</button>}

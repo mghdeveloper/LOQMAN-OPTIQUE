@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CheckCircle2, CircleAlert, CircleCheck, ClipboardCheck, Truck, X } from "lucide-react";
@@ -247,7 +248,7 @@ export function LensProcurementWorkspace({
           <RequirementCard key={requirement.id} requirement={requirement} canQuote={canQuote} canApprove={canApprove} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
         ))}
       </div>
-      {!onNotice && localNotice && <div className="workspace-toast-stack">
+      {!onNotice && localNotice && typeof document !== "undefined" && createPortal(<div className="workspace-toast-stack">
         <div className={`workspace-toast is-${localNotice.kind}`} role={localNotice.kind === "error" ? "alert" : "status"}>
           {localNotice.kind === "error" ? <CircleAlert size={18}/> : <CircleCheck size={18}/>}
           <div className="workspace-toast-copy">
@@ -257,7 +258,7 @@ export function LensProcurementWorkspace({
           </div>
           <button type="button" className="workspace-toast-dismiss" aria-label={t("Dismiss notification")} onClick={clearNotice}><X size={15}/></button>
         </div>
-      </div>}
+      </div>, document.body)}
     </section>
   );
 }

@@ -50,6 +50,8 @@ export function PosLensOrderForm({
   canOverridePrices,
   currencyCode,
   onClose,
+  initialBranchId,
+  initialCustomerId,
 }: {
   branches: Branch[];
   customers: Customer[];
@@ -62,12 +64,14 @@ export function PosLensOrderForm({
   canOverridePrices: boolean;
   currencyCode: string;
   onClose: () => void;
+  initialBranchId?: string;
+  initialCustomerId?: string;
 }) {
   const router = useRouter();
   const { locale, t } = useI18n();
   const [prescriptions, setPrescriptions] = useState(initialPrescriptions);
-  const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
-  const [customerId, setCustomerId] = useState("");
+  const [branchId, setBranchId] = useState(() => branches.find((branch) => branch.id === initialBranchId)?.id ?? branches[0]?.id ?? "");
+  const [customerId, setCustomerId] = useState(initialCustomerId ?? "");
   const [prescriptionId, setPrescriptionId] = useState("");
   const [lensFamilyId, setLensFamilyId] = useState("");
   const [minimumDiameter, setMinimumDiameter] = useState("");
@@ -87,7 +91,9 @@ export function PosLensOrderForm({
   const [manualPriceMode, setManualPriceMode] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
-  const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
+  const [depositMethod, setDepositMethod] = useState(
+    branches.find((branch) => branch.id === initialBranchId)?.paymentMethods[0] ?? branches[0]?.paymentMethods[0] ?? "CASH",
+  );
   const [depositBankAccountId, setDepositBankAccountId] = useState("");
   const customerPrescriptions = prescriptions.filter((prescription) => prescription.customerId === customerId);
   const selectedFrame = frames.find((frame) => frame.id === frameProductId);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Bell, CheckCircle2, ChevronDown, CircleAlert, CircleCheck, Clock3, ExternalLink, List, Plus, Search, ShieldAlert, Sparkles, X } from "lucide-react";
@@ -35,6 +36,7 @@ import {
   OrderForm,
 } from "@/components/optical-order-workspace";
 import { LensProcurementWorkspace, type LensProcurementRequirementOption } from "@/components/lens-procurement-workspace";
+import { PosLensOrderForm } from "@/components/pos-lens-order-form";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
 import type { OpticalWorkflowTemplateOption } from "@/components/optical-workflow-template-manager";
@@ -168,7 +170,12 @@ type WorkspaceTask = {
     } | null;
   };
 };
-type WorkspaceCustomer = { id: string; label: string };
+type WorkspaceCustomer = { id: string; label: string; fullName?: string; customerNumber?: string; phone?: string };
+type WorkspaceLensFamily = {
+  id: string; sku: string; name: string; manufacturer: string | null; supplierId: string | null; lensSourcingType: string | null;
+  retailPrice: string; taxRate: string; processingFee: string | null; specifications: { key: string; value: string }[];
+};
+type WorkspaceLensPricingRule = { category: string; code: string; label: string; supplierId: string | null; productId: string | null; priority: number };
 type WorkspaceOperationalTask = {
   id: string; title: string; description: string | null; type: string; status: string; priority: string; dueAt: string | null;
   triggerReason: string | null; assignee: string | null; approvalRequired: boolean; approvedAt: string | null; activeSession: { type: string; startedAt: string } | null;
@@ -223,6 +230,9 @@ export function MyWorkspace({
   canApproveLens,
   canReceiveLens,
   currentUserId,
+  lensFamilies,
+  lensPricingRules,
+  canEditPrescriptions,
 }: {
   workspacePage: number;
   hasMoreWorkspacePages: boolean;
@@ -269,10 +279,14 @@ export function MyWorkspace({
   canApproveLens: boolean;
   canReceiveLens: boolean;
   currentUserId: string;
+  lensFamilies: WorkspaceLensFamily[];
+  lensPricingRules: WorkspaceLensPricingRule[];
+  canEditPrescriptions: boolean;
 }) {
   const router = useRouter();
   const { t, locale } = useI18n();
   const [creating, setCreating] = useState(false);
+  const [lensOrderPrefill, setLensOrderPrefill] = useState<{ branchId: string; customerId: string } | null>(null);
   const [quickPanel, setQuickPanel] = useState<"NONE" | "CUSTOMER" | "PRESCRIPTION">("NONE");
   const [addedCustomers, setAddedCustomers] = useState<WorkspaceCustomer[]>([]);
   const [addedPrescriptions, setAddedPrescriptions] = useState<WorkspacePrescription[]>([]);
@@ -526,7 +540,7 @@ export function MyWorkspace({
       </div>
     </section>}
 
-    <div className="workspace-toast-stack">
+    {typeof document !== "undefined" && createPortal(<div className="workspace-toast-stack">
       {toasts.map((toast) => <div className={`workspace-toast is-${toast.kind}`} key={toast.id} role={toast.kind === "error" || toast.kind === "warning" ? "alert" : "status"}>
         {toast.kind === "success" ? <CircleCheck size={18}/> : toast.kind === "warning" ? <Bell size={18}/> : <CircleAlert size={18}/>}
         <div className="workspace-toast-copy">
@@ -538,7 +552,7 @@ export function MyWorkspace({
         </div>
         <button type="button" className="workspace-toast-dismiss" aria-label={t("Dismiss notification")} onClick={() => dismissToast(toast.id)}><X size={15}/></button>
       </div>)}
-    </div>
+    </div>, document.body)}
     {!!incomingTransfers.length && <section className="panel my-workspace-incoming-transfers">
       <h2><LocalizedText>Incoming branch transfers</LocalizedText> · {incomingTransfers.length}</h2>
       {incomingTransfers.map(({ orderId, orderNumber, transfer }) => <article key={transfer.id}>
@@ -573,7 +587,13 @@ export function MyWorkspace({
             notify(result.error, "error");
           } else if (result.customer) {
             const added = result.customer;
-            setAddedCustomers((current) => current.some((c) => c.id === added.id) ? current : [{ id: added.id, label: added.fullName }, ...current]);
+            setAddedCustomers((current) => current.some((c) => c.id === added.id) ? current : [{
+              id: added.id,
+              label: added.fullName,
+              fullName: added.fullName,
+              customerNumber: added.customerNumber,
+              phone: String(form.get("phone") ?? ""),
+            }, ...current]);
             notify(result.success ?? "Customer added.", "success");
             formElement.reset();
             setQuickPanel("NONE");
@@ -671,6 +691,7 @@ export function MyWorkspace({
         hasMainHub={hasMainHub}
         busy={busy}
         onCancel={() => setCreating(false)}
+        onCreatePrescriptionLensOrder={canViewPrescriptions ? setLensOrderPrefill : undefined}
         currentEmployee={{ id: employeeId, label: employeeName, branchId: employeeBranchId }}
         onSave={async (payload) => {
           const result = await run(() => createOpticalOrderAction(payload));
@@ -679,6 +700,32 @@ export function MyWorkspace({
         }}
       />
     </section>}
+    {lensOrderPrefill && canCreateOrders && canViewPrescriptions && <PosLensOrderForm
+      branches={branches.map((branch) => ({ id: branch.id, name: branch.label, paymentMethods: branch.paymentMethods }))}
+      customers={localCustomers.map((customer) => ({
+        id: customer.id,
+        fullName: customer.fullName ?? customer.label,
+        customerNumber: customer.customerNumber ?? "",
+        phone: customer.phone ?? "",
+      }))}
+      prescriptions={localPrescriptions}
+      lensFamilies={lensFamilies}
+      pricingRules={lensPricingRules}
+      frames={products.filter((product) => product.inventoryTracked && (product.productType === "OPTICAL_FRAME" || product.productType === "SUNGLASSES")).map((product) => ({
+        id: product.id,
+        sku: product.sku,
+        name: product.name,
+        retailPrice: product.price,
+        variants: product.variants.map((variant) => ({ id: variant.id, sku: variant.sku, retailPrice: variant.price })),
+      }))}
+      bankAccounts={bankAccounts}
+      canEditPrescriptions={canEditPrescriptions}
+      canOverridePrices={canOverridePrices}
+      currencyCode={baseCurrencyCode}
+      initialBranchId={lensOrderPrefill.branchId}
+      initialCustomerId={lensOrderPrefill.customerId}
+      onClose={() => setLensOrderPrefill(null)}
+    />}
 
     {!!operationalTasks.length && <section className="panel" aria-label={t("Additional operational tasks")}>
       <div className="panel-head"><div><span className="eyebrow"><LocalizedText>Triggered work</LocalizedText></span><h2 className="panel-title"><LocalizedText>Additional operational tasks</LocalizedText> · {operationalTasks.length}</h2><p><LocalizedText>Conditional tasks for rework, reinspection, exceptions, follow-up, and after-sales work.</LocalizedText></p></div></div>
