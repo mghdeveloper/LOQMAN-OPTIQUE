@@ -26,6 +26,8 @@ type InvoiceItem = {
   pendingCategory: string | null;
   productId: string | null;
   pendingProductType: string | null;
+  manufacturer: string | null;
+  specifications: { key: string; value: string }[];
 };
 type InvoicePayment = {
   id: string;
@@ -381,7 +383,12 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
         <div className="table-wrap"><table className="data-table">
           <thead><tr>{["Product", "SKU", "Product type", "Quantity", "Unit price", "Discount", "Tax", "Line total", ...(showCostColumn ? ["Cost snapshot"] : [])].map((column) => <th key={column}>{t(column)}</th>)}</tr></thead>
           <tbody>{invoice.items.map((item) => <tr key={item.id}>
-            <td>{item.name}{item.variantSku && <small className="invoice-cell-detail">{item.variantSku}</small>}{item.isCustomPending && <small className="invoice-cell-detail">{t("Supplier cost pending")}</small>}
+            <td>{item.name}{item.variantSku && <small className="invoice-cell-detail">{item.variantSku}</small>}
+              {item.pendingCategory === "UNREGISTERED_LENS" && <>
+                {item.manufacturer && <small className="invoice-cell-detail">{t("Manufacturer")}: {item.manufacturer}</small>}
+                {item.specifications.length > 0 && <small className="invoice-cell-detail">{t("Lens specifications")}: {item.specifications.map(({ key, value }) => `${key}: ${value}`).join(" · ")}</small>}
+              </>}
+              {item.isCustomPending && <small className="invoice-cell-detail">{t("Supplier cost pending")}</small>}
               {item.pendingCategory === "UNREGISTERED_PRODUCT" && !item.productId && canLinkPendingProducts && <details>
                 <summary>{t("Link catalog product")}</summary>
                 <form className="invoice-advance-form" onSubmit={(event) => void linkPendingProduct(event, item)}>

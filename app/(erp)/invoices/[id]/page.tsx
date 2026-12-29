@@ -170,8 +170,16 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
       paid: sale.paidAmount.toString(),
       balance: sale.balanceAmount.toString(),
       items: sale.items.map((item) => {
-        const pendingProductType = item.pricingSnapshot && typeof item.pricingSnapshot === "object" && !Array.isArray(item.pricingSnapshot)
-          && typeof item.pricingSnapshot.productType === "string" ? item.pricingSnapshot.productType : null;
+        const pricingSnapshot = item.pricingSnapshot && typeof item.pricingSnapshot === "object" && !Array.isArray(item.pricingSnapshot)
+          ? item.pricingSnapshot
+          : null;
+        const pendingProductType = typeof pricingSnapshot?.productType === "string" ? pricingSnapshot.productType : null;
+        const specifications = Array.isArray(pricingSnapshot?.specifications)
+          ? pricingSnapshot.specifications.flatMap((value) => value && typeof value === "object" && !Array.isArray(value)
+              && typeof value.key === "string" && typeof value.value === "string"
+            ? [{ key: value.key, value: value.value }]
+            : [])
+          : [];
         return {
           id: item.id,
           name: item.descriptionSnapshot ?? item.product?.name ?? "Custom service",
@@ -189,6 +197,8 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
           pendingCategory: item.pendingCategory,
           productId: item.productId,
           pendingProductType,
+          manufacturer: typeof pricingSnapshot?.manufacturer === "string" ? pricingSnapshot.manufacturer : null,
+          specifications,
         };
       }),
       payments: sale.payments.map((payment) => ({

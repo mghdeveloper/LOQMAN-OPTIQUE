@@ -56,6 +56,15 @@ enum LensProcurementStatus {
   CANCELLED
 }
 
+enum UnregisteredLensProcurementStatus {
+  OPEN
+  REQUESTED
+  QUOTED
+  ORDERED
+  RECEIVED
+  CANCELLED
+}
+
 enum OpticalOrderReservationStatus {
   RESERVED
   CONSUMED
@@ -216,6 +225,7 @@ model Organization {
   lensReservations              LensReservation[]
   opticalOrderReservations      OpticalOrderStockReservation[]
   lensProcurementRequirements   LensProcurementRequirement[]
+  unregisteredLensRequests      UnregisteredLensProcurementRequest[]
   custodyEvents                 OpticalCustodyEvent[]
   tasks                         OpticalTask[]
   opticalTaskEvents             OpticalTaskEvent[]
@@ -436,6 +446,11 @@ model User {
   orderStockReservations           OpticalOrderStockReservation[]   @relation("OrderReservationCreator")
   lensProcurements                 LensProcurementRequirement[]     @relation("LensProcurementCreator")
   lensProcurementQuotes            LensProcurementRequirement[]     @relation("LensProcurementQuoteSubmitter")
+  createdUnregisteredLensRequests  UnregisteredLensProcurementRequest[] @relation("UnregisteredLensRequestCreator")
+  requestedUnregisteredLensRequests UnregisteredLensProcurementRequest[] @relation("UnregisteredLensRequestRequester")
+  quotedUnregisteredLensRequests   UnregisteredLensProcurementRequest[] @relation("UnregisteredLensRequestQuoteSubmitter")
+  orderedUnregisteredLensRequests  UnregisteredLensProcurementRequest[] @relation("UnregisteredLensRequestOrderPlacer")
+  receivedUnregisteredLensRequests UnregisteredLensProcurementRequest[] @relation("UnregisteredLensRequestReceiver")
   customerReturnReviews            CustomerReturn[]                 @relation("ReturnReviewer")
   customerTimelineEvents           CustomerTimelineEvent[]
   financeEntriesRecorded           FinanceEntry[]                   @relation("FinanceEntryRecorder")
@@ -1192,6 +1207,7 @@ model Supplier {
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensPricingRules            LensPricingRule[]
   lensPricingMatrices         LensPricingMatrix[]
+  unregisteredLensRequests    UnregisteredLensProcurementRequest[]
   pendingSaleItems            SaleItem[]                       @relation("PendingSaleItemSupplier")
   pendingOrderItems           OpticalOrderItem[]               @relation("PendingOrderItemSupplier")
   opticalOrderCostRecords     OpticalOrderCostRecord[]
@@ -1360,6 +1376,7 @@ model Sale {
   creditNotes       CreditNote[]
   opticalOrder      OpticalOrder?
   insuranceRequests InsuranceClaimRequest[]
+  unregisteredLensRequest UnregisteredLensProcurementRequest?
 
   @@index([organizationId, createdAt])
   @@index([organizationId, dueAt])
@@ -1392,6 +1409,7 @@ model SaleItem {
   variant             ProductVariant?      @relation(fields: [variantId], references: [id], onDelete: Restrict)
   pendingSupplier     Supplier?            @relation("PendingSaleItemSupplier", fields: [pendingSupplierId], references: [id], onDelete: SetNull)
   returnItems         CustomerReturnItem[]
+  unregisteredLensRequest UnregisteredLensProcurementRequest?
 
   @@index([saleId])
   @@index([isCustomPending])
@@ -1639,6 +1657,7 @@ model OpticalOrder {
   stockReservations           OpticalOrderStockReservation[]
   opticalFrameProcurements    OpticalFrameProcurementRequest[]
   lensProcurementRequirements LensProcurementRequirement[]
+  unregisteredLensRequest     UnregisteredLensProcurementRequest?
   custodyEvents               OpticalCustodyEvent[]
   tasks                       OpticalTask[]
   taskWorkSessions            OpticalTaskWorkSession[]
@@ -2382,6 +2401,7 @@ model LabJob {
   createdBy                   User?                        @relation("LabJobCreator", fields: [createdById], references: [id], onDelete: SetNull)
   events                      LabJobEvent[]
   lensProcurementRequirements LensProcurementRequirement[]
+  unregisteredLensRequest     UnregisteredLensProcurementRequest?
   timers                      LabTimerEntry[]
   tasks                       OpticalTask[]
 
@@ -2628,6 +2648,56 @@ model LensReservation {
   @@index([organizationId, status, createdAt])
   @@index([opticalOrderId, status])
   @@index([inventoryBalanceId, status])
+}
+
+model UnregisteredLensProcurementRequest {
+  id                    String                            @id @default(uuid()) @db.Uuid
+  organizationId        String                            @db.Uuid
+  opticalOrderId        String                            @unique @db.Uuid
+  labJobId              String                            @unique @db.Uuid
+  saleId                String                            @unique @db.Uuid
+  saleItemId            String                            @unique @db.Uuid
+  createdById           String                            @db.Uuid
+  requestedById         String?                           @db.Uuid
+  quoteSubmittedById    String?                           @db.Uuid
+  orderedById           String?                           @db.Uuid
+  receivedById          String?                           @db.Uuid
+  supplierId            String?                           @db.Uuid
+  status                UnregisteredLensProcurementStatus @default(OPEN)
+  lensName              String
+  manufacturer          String?
+  specifications        Json
+  prescriptionSnapshot  Json
+  minimumDiameter       Decimal?                          @db.Decimal(6, 2)
+  requestReference      String?
+  requestSentAt         DateTime?
+  supplierQuoteReference String?
+  quotedCost            Decimal?                          @db.Decimal(14, 2)
+  quotedExchangeRate    Decimal                           @default(1) @db.Decimal(19, 8)
+  currencyCode          String                            @default("MAD")
+  quotedAt              DateTime?
+  expectedLeadTimeDays  Int?
+  expectedAt            DateTime?
+  supplierOrderReference String?
+  orderedAt             DateTime?
+  deliveryReference     String?
+  receivedAt            DateTime?
+  createdAt             DateTime                          @default(now())
+  updatedAt             DateTime                          @updatedAt
+  organization          Organization                      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  opticalOrder          OpticalOrder                      @relation(fields: [opticalOrderId], references: [id], onDelete: Cascade)
+  labJob                LabJob                            @relation(fields: [labJobId], references: [id], onDelete: Cascade)
+  sale                  Sale                              @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  saleItem              SaleItem                          @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  createdBy             User                              @relation("UnregisteredLensRequestCreator", fields: [createdById], references: [id])
+  requestedBy           User?                             @relation("UnregisteredLensRequestRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  quoteSubmittedBy      User?                             @relation("UnregisteredLensRequestQuoteSubmitter", fields: [quoteSubmittedById], references: [id], onDelete: SetNull)
+  orderedBy             User?                             @relation("UnregisteredLensRequestOrderPlacer", fields: [orderedById], references: [id], onDelete: SetNull)
+  receivedBy            User?                             @relation("UnregisteredLensRequestReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+  supplier              Supplier?                         @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, createdAt])
+  @@index([supplierId, status])
 }
 
 model OpticalOrderStockReservation {

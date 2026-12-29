@@ -1476,6 +1476,15 @@ export async function createOpticalOrderAction(input: {
   deposit: string;
   depositMethod: string;
   depositBankAccountId?: string;
+  unregisteredLens?: {
+    lensName: string;
+    manufacturer?: string;
+    specifications: { key: string; value: string }[];
+    minimumDiameter: string;
+    frameMeasurements: string;
+    fittingMeasurements: string;
+    professionalReviewConfirmed: boolean;
+  };
   items: z.input<typeof opticalOrderLineSchema>[];
 }) {
   const user = await requireAnyPermission(["create_sales", "workflow_step_intake"]);
@@ -1498,9 +1507,42 @@ export async function createOpticalOrderAction(input: {
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
     depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
+    unregisteredLens: z.object({
+      lensName: z.string().trim().min(2).max(120),
+      manufacturer: z.string().trim().max(120).optional().default(""),
+      specifications: z.array(z.object({
+        key: z.string().trim().min(1).max(60),
+        value: z.string().trim().min(1).max(160),
+      })).max(20),
+      minimumDiameter: z.union([z.string().regex(/^\d+(?:\.\d{1,2})?$/), z.literal("")])
+        .refine((value) => !value || Number(value) <= 9999.99, "Enter a minimum diameter within the supported range."),
+      frameMeasurements: z.string().trim().max(800),
+      fittingMeasurements: z.string().trim().max(800),
+      professionalReviewConfirmed: z.boolean(),
+    }).optional(),
     items: z.array(opticalOrderLineSchema).min(1).max(30),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the order details." };
+  const customLensLines = parsed.data.items.filter((item) => item.customProductType === "OPHTHALMIC_LENS");
+  if (parsed.data.unregisteredLens) {
+    if (!user.permissions.has("workflow_step_intake") && !canOverrideOrderPrice(user)) {
+      return { error: "Unregistered made-to-order lenses can only be sold by an optical intake user or an authorized price manager." };
+    }
+    if (!parsed.data.unregisteredLens.professionalReviewConfirmed) {
+      return { error: "A qualified optical professional must review and confirm the prescription before ordering lenses." };
+    }
+    if (!parsed.data.prescriptionId || customLensLines.length !== 1) {
+      return { error: "An unregistered lens order needs one custom lens pair and a saved prescription." };
+    }
+    if (customLensLines[0].productId || Number(customLensLines[0].unitPrice ?? 0) <= 0) {
+      return { error: "Enter a positive manual selling price for the unregistered lens pair." };
+    }
+    if (parsed.data.unregisteredLens.minimumDiameter && Number(parsed.data.unregisteredLens.minimumDiameter) <= 0) {
+      return { error: "Enter a positive minimum lens diameter or leave it unspecified." };
+    }
+  } else if (customLensLines.length) {
+    return { error: "Unregistered lens lines must use the dedicated made-to-order lens intake details." };
+  }
   const prisma = getPrisma();
   const priorOrder = await prisma.opticalOrder.findUnique({
     where: { lensOrderRequestKey: parsed.data.idempotencyKey },
@@ -1574,8 +1616,13 @@ export async function createOpticalOrderAction(input: {
     if (!prescription) return { error: "Select a current prescription belonging to this customer." };
     if (isPrescriptionExpired(prescription.expiresAt)) return { error: "The selected prescription has expired and cannot be used for an optical order." };
   }
-  if (parsed.data.items.some((item) => ["COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(item.customProductType ?? "")) && !prescription) {
+  if (parsed.data.items.some((item) => ["OPHTHALMIC_LENS", "COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(item.customProductType ?? "")) && !prescription) {
     return { error: "Select a current customer prescription for complete prescription glasses or contact lenses." };
+  }
+  if (parsed.data.unregisteredLens && prescription) {
+    if (!prescriptionEye(prescription.od) || !prescriptionEye(prescription.os)) {
+      return { error: "Record valid SPH and CYL values (enter 0 when absent) and AXIS for each eye with non-zero CYL before ordering lenses." };
+    }
   }
   const productIds = [...new Set(parsed.data.items.flatMap((item) => item.productId ? [item.productId] : []))];
   const products = productIds.length ? await prisma.product.findMany({
@@ -1618,12 +1665,17 @@ export async function createOpticalOrderAction(input: {
       unitCostSnapshot,
       productType: product?.productType ?? item.customProductType,
       isCustomPending: !product,
-      pendingCategory: product ? null : "UNREGISTERED_PRODUCT",
+      pendingCategory: product ? null : item.customProductType === "OPHTHALMIC_LENS" ? "UNREGISTERED_LENS" : "UNREGISTERED_PRODUCT",
       pricingSnapshot: product ? undefined : {
-        source: "OPTICAL_ORDER_UNREGISTERED_PRODUCT",
+        source: item.customProductType === "OPHTHALMIC_LENS" ? "UNREGISTERED_MADE_TO_ORDER_LENS" : "OPTICAL_ORDER_UNREGISTERED_PRODUCT",
         productType: item.customProductType!,
         taxRate: "20",
         unitSellingPriceBeforeTax: unitPrice.toFixed(2),
+        ...(item.customProductType === "OPHTHALMIC_LENS" && parsed.data.unregisteredLens ? {
+          lensName: parsed.data.unregisteredLens.lensName,
+          manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+          specifications: parsed.data.unregisteredLens.specifications,
+        } : {}),
       },
     };
   });
@@ -1651,6 +1703,7 @@ export async function createOpticalOrderAction(input: {
   const total = invoice.total;
   const deposit = new Prisma.Decimal(parsed.data.deposit).toDecimalPlaces(2);
   if (deposit.greaterThan(total)) return { error: "Deposit cannot exceed the order total." };
+  const requiresLens = Boolean(parsed.data.unregisteredLens) || (workflowTemplate?.requiresLens ?? false);
   const number = `ORD-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
   const order = await prisma.$transaction(async (tx) => {
     const transactionBranch = await tx.branch.findFirst({
@@ -1692,6 +1745,28 @@ export async function createOpticalOrderAction(input: {
         warrantyIncluded,
         warrantyDetails,
         warrantyExpiresAt,
+        ...(parsed.data.unregisteredLens ? {
+          lensOrderDetails: {
+            source: "CUSTOM_MADE",
+            unregisteredFamily: true,
+            family: {
+              name: parsed.data.unregisteredLens.lensName,
+              manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+              specifications: parsed.data.unregisteredLens.specifications,
+            },
+            right: prescriptionEye(prescription!.od),
+            left: prescriptionEye(prescription!.os),
+            minimumDiameter: parsed.data.unregisteredLens.minimumDiameter || null,
+            frameMeasurements: parsed.data.unregisteredLens.frameMeasurements || null,
+            fittingMeasurements: parsed.data.unregisteredLens.fittingMeasurements || null,
+            professionalReview: { confirmed: true, reviewedById: user.id, reviewedAt: new Date().toISOString() },
+            pricing: {
+              source: "MANUAL_SELLING_PRICE_PENDING_COST",
+              pairSellingPriceBeforeTax: customLensLines[0].unitPrice,
+              supplierCostStatus: "PENDING",
+            },
+          },
+        } : {}),
         workflowTemplateSnapshot: {
           name: workflowTemplate?.name ?? (resolvedWorkflowMode === "HUB_SPOKE" ? "Multi-branch hub workflow" : "Standard optical order"),
           revision: workflowTemplate?.revision ?? 1,
@@ -1700,7 +1775,7 @@ export async function createOpticalOrderAction(input: {
           mainHubBranchId: mainHubBranch?.id ?? null,
           requiresFrame: false,
           requiresInsurance: workflowTemplate?.requiresInsurance ?? false,
-          requiresLens: workflowTemplate?.requiresLens ?? false,
+          requiresLens,
           requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
           defaultDueDays: workflowTemplate?.defaultDueDays ?? 3,
           escalationAfterDays: workflowTemplate?.escalationAfterDays ?? 2,
@@ -1709,10 +1784,19 @@ export async function createOpticalOrderAction(input: {
         },
         number,
         lensOrderRequestKey: parsed.data.idempotencyKey,
+        ...(parsed.data.unregisteredLens ? { status: "WAITING_FOR_LENSES" as const } : {}),
         total,
         deposit,
         paidAmount: deposit,
         prescriptionSnapshot: prescription ? { od: prescription.od as Prisma.InputJsonValue, os: prescription.os as Prisma.InputJsonValue, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() } : Prisma.JsonNull,
+        ...(parsed.data.unregisteredLens ? {
+          lensSpecifications: {
+            source: "UNREGISTERED_CUSTOM_MADE",
+            lensName: parsed.data.unregisteredLens.lensName,
+            manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+            specifications: parsed.data.unregisteredLens.specifications,
+          },
+        } : {}),
         expectedAt: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
         notes: parsed.data.notes || null,
         paperworkInvoiceReference: parsed.data.paperworkInvoiceReference || null,
@@ -1732,14 +1816,19 @@ export async function createOpticalOrderAction(input: {
             pricingSnapshot: line.pricingSnapshot,
           })),
         },
-        events: { create: { actorId: user.id, status: "NEW", description: warrantyIncluded ? `Order created with warranty${warrantyDetails ? `: ${warrantyDetails}` : ""}.` : "Order created." } },
+        events: { create: {
+          actorId: user.id,
+          status: parsed.data.unregisteredLens ? "WAITING_FOR_LENSES" : "NEW",
+          description: parsed.data.unregisteredLens
+            ? `Unregistered made-to-order lens pair sold at a manual price; supplier cost is pending.${parsed.data.unregisteredLens.specifications.length ? " Specifications are attached to the supplier request." : ""}`
+            : warrantyIncluded ? `Order created with warranty${warrantyDetails ? `: ${warrantyDetails}` : ""}.` : "Order created.",
+        } },
       },
     });
     const requiresFrame = false;
     const requiresInsurance = workflowTemplate?.requiresInsurance ?? false;
-    const requiresLens = workflowTemplate?.requiresLens ?? false;
     const requiresAccessories = workflowTemplate?.requiresAccessories ?? false;
-    const workflowStages = resolvedWorkflowMode === "HUB_SPOKE"
+    const workflowStages = (resolvedWorkflowMode === "HUB_SPOKE"
       ? createHubSpokeWorkflowStages({
           isMainHubOrigin: isHubOrder,
           requiresFrame,
@@ -1752,7 +1841,9 @@ export async function createOpticalOrderAction(input: {
           requiresInsurance,
           requiresLens,
           requiresAccessories,
-        });
+        })).map((stage) => parsed.data.unregisteredLens && stage.code === "LENS_PROCUREMENT"
+          ? { ...stage, status: "READY" as const }
+          : stage);
     const policyDepartmentIds = [...new Set(OPTICAL_WORKFLOW_STAGE_CODES.flatMap((code) => {
       const departmentId = getOpticalWorkflowStagePolicy(workflowTemplate?.stagePolicies, code).departmentId;
       return departmentId ? [departmentId] : [];
@@ -1857,6 +1948,147 @@ export async function createOpticalOrderAction(input: {
       depositBankAccountId: parsed.data.depositBankAccountId || null,
     });
     await tx.opticalOrder.update({ where: { id: created.id }, data: { saleId: sale.id } });
+    if (parsed.data.unregisteredLens && prescription) {
+      const right = prescriptionEye(prescription.od);
+      const left = prescriptionEye(prescription.os);
+      if (!right || !left) throw new Error("The unregistered lens order is missing a valid prescription snapshot.");
+      const labJob = await tx.labJob.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          customerId: customer.id,
+          orderId: created.id,
+          createdById: user.id,
+          number: `LAB-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`,
+          status: "NEW",
+          cost: new Prisma.Decimal(0),
+          dueDate: parsed.data.expectedAt ? new Date(`${parsed.data.expectedAt}T00:00:00.000Z`) : null,
+          lensSourcingType: "CUSTOM_MADE",
+          lensSpecifications: {
+            source: "UNREGISTERED_CUSTOM_MADE",
+            lensName: parsed.data.unregisteredLens.lensName,
+            manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+            specifications: parsed.data.unregisteredLens.specifications,
+            minimumDiameter: parsed.data.unregisteredLens.minimumDiameter || null,
+          },
+          rightLensSpecifications: right,
+          leftLensSpecifications: left,
+          prescriptionSnapshot: created.prescriptionSnapshot ?? Prisma.JsonNull,
+          frameMeasurements: parsed.data.unregisteredLens.frameMeasurements
+            ? { notes: parsed.data.unregisteredLens.frameMeasurements }
+            : Prisma.JsonNull,
+          fittingMeasurements: parsed.data.unregisteredLens.fittingMeasurements
+            ? { notes: parsed.data.unregisteredLens.fittingMeasurements }
+            : Prisma.JsonNull,
+          events: { create: { actorId: user.id, status: "NEW", note: `Automatically created for unregistered lens order ${created.number}.` } },
+        },
+        select: { id: true, number: true },
+      });
+      const pendingLensItems = await tx.saleItem.findMany({
+        where: { saleId: sale.id, pendingCategory: "UNREGISTERED_LENS", isCustomPending: true },
+        select: { id: true, descriptionSnapshot: true },
+      });
+      if (pendingLensItems.length !== 1) throw new Error("The unregistered lens invoice line could not be linked to its cost follow-up.");
+      const procurementRequest = await tx.unregisteredLensProcurementRequest.create({
+        data: {
+          organizationId: user.organizationId,
+          opticalOrderId: created.id,
+          labJobId: labJob.id,
+          saleId: sale.id,
+          saleItemId: pendingLensItems[0].id,
+          createdById: user.id,
+          lensName: parsed.data.unregisteredLens.lensName,
+          manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+          specifications: parsed.data.unregisteredLens.specifications,
+          prescriptionSnapshot: { right, left, date: prescription.date.toISOString() },
+          minimumDiameter: parsed.data.unregisteredLens.minimumDiameter
+            ? new Prisma.Decimal(parsed.data.unregisteredLens.minimumDiameter)
+            : null,
+          currencyCode: organization.baseCurrencyCode,
+        },
+        select: { id: true },
+      });
+      const costTask = await tx.opticalTask.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          creatorId: user.id,
+          orderId: created.id,
+          title: `Record actual lens cost: ${created.number}`,
+          description: `Enter the actual supplier cost for the unregistered made-to-order lens pair on invoice ${sale.number}. Profit remains provisional until this cost is recorded.`,
+          type: "LENS_COST_RESOLUTION",
+          priority: "HIGH",
+          dueAt: new Date(Date.now() + 2 * 86400000),
+          triggerReason: "Invoice contains an unregistered made-to-order lens with supplier cost pending.",
+          triggerRecordId: sale.id,
+          context: {
+            source: "UNREGISTERED_LENS",
+            unregisteredLens: true,
+            saleId: sale.id,
+            saleNumber: sale.number,
+            orderId: created.id,
+            orderNumber: created.number,
+            invoiceItemIds: pendingLensItems.map((item) => item.id),
+            invoiceItemDescriptions: pendingLensItems.map((item) => item.descriptionSnapshot),
+            productId: null,
+            productName: parsed.data.unregisteredLens.lensName,
+            supplierCostStatus: "PENDING",
+            pairSellingPriceBeforeTax: customLensLines[0].unitPrice,
+            currencyCode: organization.baseCurrencyCode,
+          } as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
+      const catalogTask = await tx.opticalTask.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          creatorId: user.id,
+          orderId: created.id,
+          title: `Review new lens family and matrix: ${parsed.data.unregisteredLens.lensName}`,
+          description: "Review this order-only lens specification and decide whether to add a shared lens family or pricing-matrix options. Do not change the original order or invoice.",
+          type: "LENS_CATALOG_FOLLOW_UP",
+          priority: "NORMAL",
+          dueAt: new Date(Date.now() + 7 * 86400000),
+          triggerReason: "An unregistered made-to-order lens was sold with order-only specifications.",
+          triggerRecordId: created.id,
+          context: {
+            source: "UNREGISTERED_LENS",
+            orderId: created.id,
+            orderNumber: created.number,
+            lensName: parsed.data.unregisteredLens.lensName,
+            manufacturer: parsed.data.unregisteredLens.manufacturer || null,
+            specifications: parsed.data.unregisteredLens.specifications,
+          },
+        },
+        select: { id: true },
+      });
+      await tx.auditLog.createMany({
+        data: [
+          {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "optical_order.unregistered_lens_supplier_request_created",
+            entity: "UnregisteredLensProcurementRequest",
+            entityId: procurementRequest.id,
+            branchId: branch.id,
+            orderId: created.id,
+            metadata: { labJobId: labJob.id, lensName: parsed.data.unregisteredLens.lensName, specifications: parsed.data.unregisteredLens.specifications },
+          },
+          {
+            organizationId: user.organizationId,
+            actorId: user.id,
+            action: "optical_order.unregistered_lens_follow_ups_created",
+            entity: "OpticalTask",
+            entityId: costTask.id,
+            branchId: branch.id,
+            orderId: created.id,
+            taskId: costTask.id,
+            metadata: { saleId: sale.id, catalogTaskId: catalogTask.id, invoiceItemIds: pendingLensItems.map((item) => item.id) },
+          },
+        ],
+      });
+    }
     const pendingCatalogItems = await tx.saleItem.findMany({
       where: { saleId: sale.id, pendingCategory: "UNREGISTERED_PRODUCT" },
       select: { id: true },
@@ -2965,41 +3197,58 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           throw new Error(`WORKFLOW_READINESS: ${readinessMessage(currentReadiness) ?? `This task is ${currentReadiness.state.toLowerCase().replaceAll("_", " ")}.`}`);
         }
         if (stage.code === "LENS_PROCUREMENT") {
-          const requirements = await tx.lensProcurementRequirement.findMany({
-            where: { opticalOrderId: stage.orderId },
-            select: {
-              status: true,
-              quantity: true,
-              productId: true,
-              supplierId: true,
-              receivedAt: true,
-              verifiedSpecifications: true,
-              purchaseOrder: {
-                select: {
-                  organizationId: true,
-                  branchId: true,
-                  supplierId: true,
-                  status: true,
-                  items: { select: { productId: true, quantityReceived: true } },
+          const [requirements, unregisteredRequest] = await Promise.all([
+            tx.lensProcurementRequirement.findMany({
+              where: { opticalOrderId: stage.orderId },
+              select: {
+                status: true,
+                quantity: true,
+                productId: true,
+                supplierId: true,
+                receivedAt: true,
+                verifiedSpecifications: true,
+                purchaseOrder: {
+                  select: {
+                    organizationId: true,
+                    branchId: true,
+                    supplierId: true,
+                    status: true,
+                    items: { select: { productId: true, quantityReceived: true } },
+                  },
                 },
               },
-            },
-          });
-          if (!areLensProcurementRequirementsFulfilled(requirements, user.organizationId, stage.branchId)) {
+            }),
+            tx.unregisteredLensProcurementRequest.findFirst({
+              where: { opticalOrderId: stage.orderId, status: { not: "CANCELLED" } },
+              select: { id: true, status: true },
+            }),
+          ]);
+          const registeredFulfilled = !requirements.length || areLensProcurementRequirementsFulfilled(requirements, user.organizationId, stage.branchId);
+          const unregisteredFulfilled = !unregisteredRequest || unregisteredRequest.status === "RECEIVED";
+          if ((!requirements.length && !unregisteredRequest) || !registeredFulfilled || !unregisteredFulfilled) {
             throw new Error("Link and verify the actual supplier lens orders before completing lens procurement.");
           }
         }
         if (stage.code === "LENS_SUPPLIER_ORDER") {
-          const requirements = await tx.lensProcurementRequirement.findMany({
-            where: { opticalOrderId: stage.orderId, organizationId: user.organizationId, status: { not: "CANCELLED" } },
-            select: {
-              status: true, productId: true, supplierId: true, quantity: true, expectedAt: true,
-              supplier: { select: { status: true } },
-              purchaseOrder: { select: { organizationId: true, branchId: true, supplierId: true, status: true, expectedAt: true, items: { select: { productId: true, quantityOrdered: true, unitCost: true } } } },
-            },
-          });
-          const validOrders = requirements.length > 0 && requirements.every((requirement) => isLensSupplierPurchaseOrderValid({ ...requirement, supplierActive: requirement.supplier.status === "ACTIVE" }, user.organizationId, stage.branchId));
-          if (!validOrders) throw new Error("Every lens requirement needs its own approved purchase order with the correct supplier, branch, lens item, quantity, price and expected delivery date.");
+          const [requirements, unregisteredRequest] = await Promise.all([
+            tx.lensProcurementRequirement.findMany({
+              where: { opticalOrderId: stage.orderId, organizationId: user.organizationId, status: { not: "CANCELLED" } },
+              select: {
+                status: true, productId: true, supplierId: true, quantity: true, expectedAt: true,
+                supplier: { select: { status: true } },
+                purchaseOrder: { select: { organizationId: true, branchId: true, supplierId: true, status: true, expectedAt: true, items: { select: { productId: true, quantityOrdered: true, unitCost: true } } } },
+              },
+            }),
+            tx.unregisteredLensProcurementRequest.findFirst({
+              where: { opticalOrderId: stage.orderId, status: { not: "CANCELLED" } },
+              select: { status: true },
+            }),
+          ]);
+          const registeredValid = requirements.every((requirement) => isLensSupplierPurchaseOrderValid({ ...requirement, supplierActive: requirement.supplier.status === "ACTIVE" }, user.organizationId, stage.branchId));
+          const unregisteredValid = !unregisteredRequest || ["ORDERED", "RECEIVED"].includes(unregisteredRequest.status);
+          if ((!requirements.length && !unregisteredRequest) || !registeredValid || !unregisteredValid) {
+            throw new Error("Each lens request needs an approved supplier order before completing this step.");
+          }
         }
         if (stage.code === "INSURANCE_PROCESSING") {
           const claim = await tx.insuranceClaimRequest.findFirst({
@@ -4833,6 +5082,343 @@ export async function verifyAndReceiveLensProcurementAction(input: {
   }
 }
 
+export async function requestUnregisteredLensSupplierQuoteAction(input: {
+  requestId: string;
+  supplierId: string;
+  requestReference: string;
+}) {
+  const user = await requirePermission("view_purchasing");
+  await requirePermission("create_purchase_orders");
+  await requirePermission("view_prescriptions");
+  const parsed = z.object({
+    requestId: z.uuid(),
+    supplierId: z.uuid(),
+    requestReference: z.string().trim().min(2).max(100),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Select a supplier and record the request reference." };
+  const prisma = getPrisma();
+  const request = await prisma.unregisteredLensProcurementRequest.findFirst({
+    where: { id: parsed.data.requestId, organizationId: user.organizationId, status: "OPEN" },
+    select: { id: true, opticalOrderId: true, opticalOrder: { select: { branchId: true, status: true, saleId: true } } },
+  });
+  if (!request) return { error: "This unregistered lens request is no longer open." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"] })) {
+    return { error: "The lens procurement step is not assigned to your employee profile." };
+  }
+  if (!user.scopeAllBranches && !user.branchIds.includes(request.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
+  if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(request.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
+  const supplier = await prisma.supplier.findFirst({
+    where: { id: parsed.data.supplierId, organizationId: user.organizationId, status: "ACTIVE" },
+    select: { id: true, currencyCode: true },
+  });
+  if (!supplier) return { error: "Select an active supplier in this organization." };
+  const changed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.unregisteredLensProcurementRequest.updateMany({
+      where: { id: request.id, status: "OPEN" },
+      data: {
+        status: "REQUESTED",
+        supplierId: supplier.id,
+        currencyCode: supplier.currencyCode,
+        requestReference: parsed.data.requestReference,
+        requestSentAt: new Date(),
+        requestedById: user.id,
+      },
+    });
+    if (updated.count !== 1) return false;
+    await tx.opticalOrderItem.updateMany({
+      where: { orderId: request.opticalOrderId, pendingCategory: "UNREGISTERED_LENS", isCustomPending: true },
+      data: { pendingSupplierId: supplier.id },
+    });
+    if (request.opticalOrder.saleId) {
+      await tx.saleItem.updateMany({
+        where: { saleId: request.opticalOrder.saleId, pendingCategory: "UNREGISTERED_LENS", isCustomPending: true },
+        data: { pendingSupplierId: supplier.id },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "unregistered_lens.supplier_quote_requested",
+        entity: "UnregisteredLensProcurementRequest",
+        entityId: request.id,
+        branchId: request.opticalOrder.branchId,
+        orderId: request.opticalOrderId,
+        metadata: { supplierId: supplier.id, requestReference: parsed.data.requestReference },
+      },
+    });
+    return true;
+  });
+  if (!changed) return { error: "This supplier request changed. Refresh and retry." };
+  revalidatePath("/my-workspace");
+  revalidatePath("/orders");
+  return { success: "Supplier request recorded with the lens prescription and specifications." };
+}
+
+export async function recordUnregisteredLensSupplierQuoteAction(input: {
+  requestId: string;
+  supplierQuoteReference: string;
+  quotedCost: string;
+  quotedExchangeRate: string;
+  expectedLeadTimeDays: number | null;
+}) {
+  const user = await requirePermission("view_purchasing");
+  await requirePermission("create_purchase_orders");
+  await requirePermission("view_prescriptions");
+  const parsed = z.object({
+    requestId: z.uuid(),
+    supplierQuoteReference: z.string().trim().min(2).max(100),
+    quotedCost: z.string().max(15).regex(/^\d{1,12}(?:\.\d{1,2})?$/).refine((value) => Number(value) > 0),
+    quotedExchangeRate: z.string().max(19).regex(/^\d{1,10}(?:\.\d{1,8})?$/).refine((value) => Number(value) > 0),
+    expectedLeadTimeDays: z.number().int().min(1).max(365).nullable(),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Enter a valid supplier quote, exchange rate, and delivery estimate." };
+  const prisma = getPrisma();
+  const request = await prisma.unregisteredLensProcurementRequest.findFirst({
+    where: { id: parsed.data.requestId, organizationId: user.organizationId, status: "REQUESTED", supplier: { status: "ACTIVE" } },
+    select: { id: true, opticalOrderId: true, supplierId: true, opticalOrder: { select: { branchId: true, status: true } } },
+  });
+  if (!request) return { error: "This supplier request is not awaiting a quote from an active supplier." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"] })) {
+    return { error: "The lens procurement step is not assigned to your employee profile." };
+  }
+  if (!user.scopeAllBranches && !user.branchIds.includes(request.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
+  if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(request.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
+  const expectedAt = parsed.data.expectedLeadTimeDays === null
+    ? null
+    : new Date(Date.now() + parsed.data.expectedLeadTimeDays * 86400000);
+  const changed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.unregisteredLensProcurementRequest.updateMany({
+      where: { id: request.id, status: "REQUESTED" },
+      data: {
+        status: "QUOTED",
+        supplierQuoteReference: parsed.data.supplierQuoteReference,
+        quotedCost: new Prisma.Decimal(parsed.data.quotedCost),
+        quotedExchangeRate: new Prisma.Decimal(parsed.data.quotedExchangeRate),
+        quoteSubmittedById: user.id,
+        quotedAt: new Date(),
+        expectedLeadTimeDays: parsed.data.expectedLeadTimeDays,
+        expectedAt,
+      },
+    });
+    if (updated.count !== 1) return false;
+    await tx.opticalOrder.update({ where: { id: request.opticalOrderId }, data: { expectedAt } });
+    await tx.labJob.updateMany({ where: { orderId: request.opticalOrderId }, data: { dueDate: expectedAt } });
+    await recalculateOpticalWorkflowReadiness(tx, request.opticalOrderId, ["PURCHASE_ORDER:LENS_PROCUREMENT_REQUIREMENTS"]);
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "unregistered_lens.supplier_quote_recorded",
+        entity: "UnregisteredLensProcurementRequest",
+        entityId: request.id,
+        branchId: request.opticalOrder.branchId,
+        orderId: request.opticalOrderId,
+        metadata: {
+          supplierId: request.supplierId,
+          supplierQuoteReference: parsed.data.supplierQuoteReference,
+          quotedCost: parsed.data.quotedCost,
+          quotedExchangeRate: parsed.data.quotedExchangeRate,
+          expectedLeadTimeDays: parsed.data.expectedLeadTimeDays,
+        },
+      },
+    });
+    return true;
+  });
+  if (!changed) return { error: "This supplier quote changed. Refresh and retry." };
+  revalidatePath("/my-workspace");
+  revalidatePath("/orders");
+  revalidatePath("/laboratory");
+  return { success: "Supplier quote recorded and submitted for separate approval." };
+}
+
+export async function approveUnregisteredLensSupplierOrderAction(input: {
+  requestId: string;
+  supplierOrderReference: string;
+}) {
+  const user = await requirePermission("view_purchasing");
+  await requirePermission("approve_purchase_orders");
+  await requirePermission("view_prescriptions");
+  const parsed = z.object({ requestId: z.uuid(), supplierOrderReference: z.string().trim().min(2).max(100) }).safeParse(input);
+  if (!parsed.success) return { error: "Enter the supplier's order confirmation reference." };
+  const prisma = getPrisma();
+  const request = await prisma.unregisteredLensProcurementRequest.findFirst({
+    where: { id: parsed.data.requestId, organizationId: user.organizationId, status: "QUOTED", supplier: { status: "ACTIVE" } },
+    select: { id: true, opticalOrderId: true, quoteSubmittedById: true, opticalOrder: { select: { branchId: true, status: true } } },
+  });
+  if (!request) return { error: "This supplier quote is no longer awaiting approval." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"] })) {
+    return { error: "The lens procurement step is not assigned to your employee profile." };
+  }
+  if (request.quoteSubmittedById === user.id) return { error: "The person who submitted the supplier quote cannot approve the order." };
+  if (!user.scopeAllBranches && !user.branchIds.includes(request.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
+  if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(request.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
+  const changed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.unregisteredLensProcurementRequest.updateMany({
+      where: { id: request.id, status: "QUOTED", quoteSubmittedById: { not: user.id } },
+      data: { status: "ORDERED", supplierOrderReference: parsed.data.supplierOrderReference, orderedById: user.id, orderedAt: new Date() },
+    });
+    if (updated.count !== 1) return false;
+    await recalculateOpticalWorkflowReadiness(tx, request.opticalOrderId, ["PURCHASE_ORDER:LENS_PROCUREMENT_REQUIREMENTS"]);
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "unregistered_lens.supplier_order_approved",
+        entity: "UnregisteredLensProcurementRequest",
+        entityId: request.id,
+        branchId: request.opticalOrder.branchId,
+        orderId: request.opticalOrderId,
+        metadata: { supplierOrderReference: parsed.data.supplierOrderReference },
+      },
+    });
+    return true;
+  });
+  if (!changed) return { error: "This supplier quote changed. Refresh and retry." };
+  revalidatePath("/my-workspace");
+  revalidatePath("/orders");
+  return { success: "Supplier order approved. Await and verify the delivered lens." };
+}
+
+export async function receiveUnregisteredLensSupplierOrderAction(input: {
+  requestId: string;
+  deliveryReference: string;
+  specificationsConfirmed: boolean;
+}) {
+  const user = await requirePermission("receive_goods");
+  await requirePermission("view_prescriptions");
+  const parsed = z.object({
+    requestId: z.uuid(),
+    deliveryReference: z.string().trim().min(2).max(100),
+    specificationsConfirmed: z.literal(true),
+  }).safeParse(input);
+  if (!parsed.success) return { error: "Confirm the delivered lens matches the prescription and every recorded specification." };
+  const prisma = getPrisma();
+  const request = await prisma.unregisteredLensProcurementRequest.findFirst({
+    where: { id: parsed.data.requestId, organizationId: user.organizationId, status: "ORDERED" },
+    select: { id: true, opticalOrderId: true, opticalOrder: { select: { branchId: true, status: true, prescriptionId: true } } },
+  });
+  if (!request) return { error: "This supplier order is not awaiting receipt." };
+  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT", "LENS_VERIFICATION"] })) {
+    return { error: "The lens verification step is not assigned to your employee profile." };
+  }
+  if (!user.scopeAllBranches && !user.branchIds.includes(request.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
+  if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(request.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
+  const changed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.unregisteredLensProcurementRequest.updateMany({
+      where: { id: request.id, status: "ORDERED" },
+      data: { status: "RECEIVED", deliveryReference: parsed.data.deliveryReference, receivedById: user.id, receivedAt: new Date() },
+    });
+    if (updated.count !== 1) return false;
+    await tx.opticalOrder.update({
+      where: { id: request.opticalOrderId },
+      data: { status: OpticalOrderStatus.IN_LABORATORY, labQueuedAt: new Date() },
+    });
+    await tx.opticalOrderEvent.create({
+      data: {
+        orderId: request.opticalOrderId,
+        actorId: user.id,
+        status: OpticalOrderStatus.IN_LABORATORY,
+        description: `Unregistered made-to-order lenses received and verified. Delivery reference: ${parsed.data.deliveryReference}.`,
+      },
+    });
+    const labJob = await tx.labJob.findFirst({
+      where: { orderId: request.opticalOrderId },
+      select: { id: true },
+    });
+    if (!labJob) throw new Error("The unregistered lens order has no linked laboratory job.");
+    await tx.labJob.update({ where: { id: labJob.id }, data: { status: "RECEIVED" } });
+    await tx.labJobEvent.create({
+      data: { jobId: labJob.id, actorId: user.id, status: "RECEIVED", note: "Unregistered lenses were received and verified against the prescription and order-only specifications." },
+    });
+    const workflowLensStage = await tx.opticalOrderWorkflowStage.findFirst({
+      where: { orderId: request.opticalOrderId, code: "LENS_PROCUREMENT", status: { in: ["READY", "IN_PROGRESS"] } },
+      select: { id: true, branchId: true, status: true },
+    });
+    if (workflowLensStage) {
+      const actorEmployee = await tx.employee.findFirst({
+        where: { userId: user.id, branchId: request.opticalOrder.branchId, status: "ACTIVE" },
+        select: { id: true },
+      });
+      const completed = await tx.opticalOrderWorkflowStage.updateMany({
+        where: { id: workflowLensStage.id, status: workflowLensStage.status },
+        data: { status: "COMPLETED", completedAt: new Date() },
+      });
+      if (completed.count !== 1) throw new Error("The lens workflow stage changed concurrently.");
+      const lensEvent = await tx.opticalOrderWorkflowEvent.create({
+        data: {
+          organizationId: user.organizationId,
+          branchId: workflowLensStage.branchId,
+          orderId: request.opticalOrderId,
+          stageId: workflowLensStage.id,
+          actorId: user.id,
+          actorEmployeeId: actorEmployee?.id ?? null,
+          actorNameSnapshot: user.fullName,
+          roleSnapshot: user.roles.join(", "),
+          action: "STAGE_COMPLETED",
+          previousStatus: workflowLensStage.status,
+          newStatus: "COMPLETED",
+          notes: "The unregistered lens pair was received and verified against the saved prescription and specifications.",
+        },
+        select: { id: true },
+      });
+      const assemblyStage = await tx.opticalOrderWorkflowStage.findFirst({
+        where: { orderId: request.opticalOrderId, code: "ASSEMBLY", status: "BLOCKED" },
+        select: { id: true, branchId: true },
+      });
+      if (assemblyStage) {
+        const started = await tx.opticalOrderWorkflowStage.updateMany({
+          where: { id: assemblyStage.id, status: "BLOCKED" },
+          data: { status: "IN_PROGRESS", startedAt: new Date() },
+        });
+        if (started.count) {
+          await tx.opticalOrderWorkflowEvent.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: assemblyStage.branchId,
+              orderId: request.opticalOrderId,
+              stageId: assemblyStage.id,
+              actorId: user.id,
+              actorEmployeeId: actorEmployee?.id ?? null,
+              actorNameSnapshot: user.fullName,
+              roleSnapshot: user.roles.join(", "),
+              action: "STAGE_STARTED",
+              previousStatus: "BLOCKED",
+              newStatus: "IN_PROGRESS",
+              notes: "Unregistered lenses verified; laboratory assembly may proceed.",
+              relatedEventId: lensEvent.id,
+            },
+          });
+        }
+      }
+    }
+    if (request.opticalOrder.prescriptionId) {
+      await tx.prescriptionAccessLog.create({
+        data: { prescriptionId: request.opticalOrder.prescriptionId, actorId: user.id, action: "UNREGISTERED_LENS_DELIVERY_VERIFIED" },
+      });
+    }
+    await recalculateOpticalWorkflowReadiness(tx, request.opticalOrderId, ["PURCHASE_ORDER:LENS_PROCUREMENT_REQUIREMENTS"]);
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "unregistered_lens.delivery_verified",
+        entity: "UnregisteredLensProcurementRequest",
+        entityId: request.id,
+        branchId: request.opticalOrder.branchId,
+        orderId: request.opticalOrderId,
+        metadata: { deliveryReference: parsed.data.deliveryReference, specificationsConfirmed: true },
+      },
+    });
+    return true;
+  });
+  if (!changed) return { error: "This supplier order changed while receipt was being recorded." };
+  revalidatePath("/my-workspace");
+  revalidatePath("/orders");
+  revalidatePath("/laboratory");
+  return { success: "Lens receipt verified against the prescription and saved specifications." };
+}
+
 const orderStatusTransitions: Record<OpticalOrderStatus, OpticalOrderStatus[]> = {
   NEW: ["CONFIRMED", "CANCELLED"],
   CONFIRMED: ["WAITING_FOR_LENSES", "IN_LABORATORY", "CANCELLED"],
@@ -5460,7 +6046,7 @@ export async function createOpticalTaskAction(input: {
 }
 
 export async function completeOpticalTaskAction(input: string | { taskId: string; notes: string; evidenceDocumentId?: string; result?: "PASS" | "FAIL" }) {
-  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow", ...WORKFLOW_STEP_PERMISSIONS]);
+  const user = await requireAnyPermission(["manage_optical_workflow", "view_optical_workflow", "view_finances", "manage_prices", "manage_accounting", ...WORKFLOW_STEP_PERMISSIONS]);
   const parsed = z.object({ taskId: z.uuid(), notes: z.string().trim().min(5).max(2000), evidenceDocumentId: z.union([z.uuid(), z.literal("")]).optional().default(""), result: z.enum(["PASS", "FAIL"]).optional() }).safeParse(typeof input === "string" ? { taskId: input, notes: "" } : input);
   if (!parsed.success) return { error: "Record at least five characters describing the work performed." };
   const prisma = getPrisma();
@@ -5472,7 +6058,9 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         const parentOrder = await tx.opticalOrder.findFirst({ where: { id: task.orderId, organizationId: user.organizationId }, select: { isSuspended: true } });
         if (parentOrder?.isSuspended) throw new Error("This order is suspended. Resume it before completing operational tasks.");
       }
-      const manager = user.permissions.has("manage_optical_workflow") || user.roles.includes("Super Administrator");
+      const manager = user.permissions.has("manage_optical_workflow")
+        || user.roles.includes("Super Administrator")
+        || (task.type === "LENS_COST_RESOLUTION" && ["view_finances", "manage_prices", "manage_accounting"].some((permission) => user.permissions.has(permission)));
       const assignedToUser = task.assigneeId ? Boolean(await tx.employee.findFirst({ where: { id: task.assigneeId, userId: user.id, status: "ACTIVE" }, select: { id: true } })) : false;
       if (!manager && !assignedToUser) throw new Error("Only the assigned employee or an authorized workflow manager can complete this task.");
       if (task.approvalRequired && !task.approvedAt) throw new Error("This operational task needs approval before work can be completed.");
@@ -5488,10 +6076,11 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         const saleId = contextString("saleId");
         const orderId = contextString("orderId");
         const productId = contextString("productId");
+        const unregisteredLens = context?.unregisteredLens === true;
         const invoiceItemIds = context && Array.isArray(context.invoiceItemIds)
           ? context.invoiceItemIds.filter((value): value is string => typeof value === "string")
           : [];
-        if (!context || !saleId || !orderId || !productId || !invoiceItemIds.length) {
+        if (!context || !saleId || !orderId || (!productId && !unregisteredLens) || !invoiceItemIds.length) {
           throw new Error("The lens pricing follow-up is missing its invoice or pricing details. Ask an administrator to review it.");
         }
         const sale = await tx.sale.findFirst({
@@ -5502,7 +6091,7 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         if (sale.manualCostTotal === null) {
           const [pendingInvoiceItems, pendingOrderItems] = await Promise.all([
             tx.saleItem.count({ where: { id: { in: invoiceItemIds }, saleId, isCustomPending: true } }),
-            tx.opticalOrderItem.count({ where: { orderId, productId, isCustomPending: true } }),
+            unregisteredLens ? Promise.resolve(0) : tx.opticalOrderItem.count({ where: { orderId, productId, isCustomPending: true } }),
           ]);
           if (pendingInvoiceItems || pendingOrderItems) {
             throw new Error("Resolve every linked invoice supplier cost before completing this lens cost task.");

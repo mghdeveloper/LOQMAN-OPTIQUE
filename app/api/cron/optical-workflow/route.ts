@@ -132,7 +132,6 @@ export async function POST(request: Request) {
     where: {
       status: { in: ["OPEN", "APPROVED", "ORDERED"] },
       OR: [{ expectedAt: { lte: dueThrough } }, { expectedAt: null }],
-      organizationId: { not: "" },
     },
     select: {
       id: true,

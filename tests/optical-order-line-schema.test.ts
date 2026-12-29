@@ -13,15 +13,15 @@ test("accepts unregistered non-lens items with a positive pre-tax price", () => 
   assert.equal(parsed.success, true);
 });
 
-test("keeps prescription lens sales in the prescription lens workflow", () => {
+test("allows a manual ophthalmic-lens line only as a typed custom line", () => {
   const parsed = opticalOrderLineSchema.safeParse({
     customProductType: "OPHTHALMIC_LENS",
     description: "Custom made lens",
-    quantity: 2,
+    quantity: 1,
     unitPrice: "800.00",
   });
 
-  assert.equal(parsed.success, false);
+  assert.equal(parsed.success, true);
 });
 
 test("rejects manual order lines without a supported type or positive price", () => {

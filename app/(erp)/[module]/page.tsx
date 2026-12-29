@@ -994,7 +994,7 @@ export default async function ModulePage({ params, searchParams }: {
   } else if (module === "purchasing") {
     const branchFilter = user.scopeAllBranches ? {} : { id: { in: user.branchIds } };
     const canViewLensDetails = user.roles.includes("Super Administrator") || user.permissions.has("view_prescriptions");
-    const [branches, suppliers, products, orders, lensRequirements, frameProcurements, workspaceLensStages, organization] = await Promise.all([
+    const [branches, suppliers, products, orders, lensRequirements, unregisteredLensRows, frameProcurements, workspaceLensStages, organization] = await Promise.all([
       prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, city: true }, orderBy: { name: "asc" } }),
       prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true, currencyCode: true }, orderBy: { name: "asc" }, take: 300 }),
       prisma.product.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, sku: true, name: true, purchaseCost: true, taxRate: true }, orderBy: { name: "asc" }, take: 500 }),
@@ -1026,6 +1026,27 @@ export default async function ModulePage({ params, searchParams }: {
                 branchId: true,
                 prescriptionId: true,
                 lensOrderDetails: true,
+                customer: { select: { fullName: true } },
+                branch: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 200,
+        })
+        : Promise.resolve([]),
+      canViewLensDetails
+        ? prisma.unregisteredLensProcurementRequest.findMany({
+          where: {
+            organizationId: user.organizationId,
+            status: { not: "CANCELLED" },
+            opticalOrder: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
+          },
+          include: {
+            supplier: { select: { name: true } },
+            opticalOrder: {
+              select: {
+                id: true, number: true, branchId: true, prescriptionId: true,
                 customer: { select: { fullName: true } },
                 branch: { select: { name: true } },
               },
@@ -1075,8 +1096,11 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
     ]);
     if (!organization) throw new Error("Organization not found while loading purchasing.");
-    if (canViewLensDetails && lensRequirements.length) {
-      const prescriptionIds = [...new Set(lensRequirements.flatMap((requirement) => requirement.opticalOrder.prescriptionId ? [requirement.opticalOrder.prescriptionId] : []))];
+    if (canViewLensDetails && (lensRequirements.length || unregisteredLensRows.length)) {
+      const prescriptionIds = [...new Set([
+        ...lensRequirements.flatMap((requirement) => requirement.opticalOrder.prescriptionId ? [requirement.opticalOrder.prescriptionId] : []),
+        ...unregisteredLensRows.flatMap((request) => request.opticalOrder.prescriptionId ? [request.opticalOrder.prescriptionId] : []),
+      ])];
       if (prescriptionIds.length) {
         await prisma.prescriptionAccessLog.createMany({
           data: prescriptionIds.map((prescriptionId) => ({ prescriptionId, actorId: user.id, action: "LENS_PROCUREMENT_VIEWED" })),
@@ -1102,12 +1126,16 @@ export default async function ModulePage({ params, searchParams }: {
         })),
       }))}
     />;
-    if (canViewLensDetails && lensRequirements.length) {
+    if (canViewLensDetails && (lensRequirements.length || unregisteredLensRows.length)) {
       const readRecord = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
         value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
       const readString = (record: Prisma.JsonObject | null, key: string) => {
         const value = record?.[key];
         return value === null || value === undefined ? "" : String(value);
+      };
+      const readEye = (snapshot: Prisma.JsonObject | null, key: "right" | "left") => {
+        const eye = readRecord(snapshot?.[key]);
+        return { sph: readString(eye, "sph"), cyl: readString(eye, "cyl"), axis: readString(eye, "axis"), add: readString(eye, "add") };
       };
       operationsContent = <>
         {operationsContent}
@@ -1153,6 +1181,44 @@ export default async function ModulePage({ params, searchParams }: {
               lastVerificationFailures: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string") : [],
             };
           })}
+          unregisteredRequests={unregisteredLensRows.map((request) => {
+            const snapshot = readRecord(request.prescriptionSnapshot);
+            const specifications = Array.isArray(request.specifications)
+              ? request.specifications.flatMap((value) => {
+                  const entry = readRecord(value);
+                  const key = readString(entry, "key");
+                  const specValue = readString(entry, "value");
+                  return key && specValue ? [{ key, value: specValue }] : [];
+                })
+              : [];
+            return {
+              id: request.id,
+              orderId: request.opticalOrder.id,
+              orderNumber: request.opticalOrder.number,
+              customerName: request.opticalOrder.customer.fullName,
+              branchName: request.opticalOrder.branch.name,
+              status: request.status,
+              lensName: request.lensName,
+              manufacturer: request.manufacturer ?? "",
+              specifications,
+              rightPrescription: readEye(snapshot, "right"),
+              leftPrescription: readEye(snapshot, "left"),
+              minimumDiameter: request.minimumDiameter?.toString() ?? "",
+              supplierId: request.supplierId,
+              supplierName: request.supplier?.name ?? null,
+              currencyCode: request.currencyCode,
+              requestReference: request.requestReference ?? "",
+              supplierQuoteReference: request.supplierQuoteReference ?? "",
+              quotedCost: request.quotedCost?.toString() ?? "",
+              quotedExchangeRate: request.quotedExchangeRate.toString(),
+              expectedLeadTimeDays: request.expectedLeadTimeDays,
+              expectedAt: request.expectedAt?.toISOString() ?? null,
+              quoteSubmittedById: request.quoteSubmittedById,
+              supplierOrderReference: request.supplierOrderReference ?? "",
+              deliveryReference: request.deliveryReference ?? "",
+            };
+          })}
+          suppliers={suppliers.map((supplier) => ({ id: supplier.id, label: supplier.name, currencyCode: supplier.currencyCode }))}
           canQuote={user.roles.includes("Super Administrator") || user.permissions.has("create_purchase_orders")}
           canApprove={user.roles.includes("Super Administrator") || user.permissions.has("approve_purchase_orders")}
           canReceive={user.roles.includes("Super Administrator") || user.permissions.has("receive_goods")}
@@ -1342,6 +1408,7 @@ export default async function ModulePage({ params, searchParams }: {
         canCreateOpticalOrder={canViewPrescriptions}
         canEditPrescriptions={canEditPrescriptions}
         canOverridePrices={canOverrideOrderPrice(user)}
+        canUseUnregisteredLens={user.permissions.has("workflow_step_intake") || canOverrideOrderPrice(user)}
       />;
     }
   } else if (module === "orders" || module === "laboratory") {

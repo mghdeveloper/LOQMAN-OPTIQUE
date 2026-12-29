@@ -88,19 +88,25 @@ async function resolveDependency(tx: Tx, order: {
     return { satisfied: recordHasCondition(claim as DependencyRecord | null, dependency.condition) || Boolean(claim && dependency.type !== "REQUIRES_APPROVAL"), recordId: claim?.id ?? null };
   }
   if (dependency.sourceType === "PURCHASE_ORDER") {
-    const requirements = await tx.lensProcurementRequirement.findMany({
-      where: { opticalOrderId: order.id, status: { not: "CANCELLED" } },
-      select: {
-        id: true,
-        status: true,
-        quantity: true,
-        receivedAt: true,
-        verifiedSpecifications: true,
-        purchaseOrder: { select: { id: true, status: true, items: { select: { productId: true, quantityReceived: true } } } },
-      },
-    });
+    const [requirements, unregisteredRequest] = await Promise.all([
+      tx.lensProcurementRequirement.findMany({
+        where: { opticalOrderId: order.id, status: { not: "CANCELLED" } },
+        select: {
+          id: true,
+          status: true,
+          quantity: true,
+          receivedAt: true,
+          verifiedSpecifications: true,
+          purchaseOrder: { select: { id: true, status: true, items: { select: { productId: true, quantityReceived: true } } } },
+        },
+      }),
+      tx.unregisteredLensProcurementRequest.findFirst({
+        where: { opticalOrderId: order.id, status: { not: "CANCELLED" } },
+        select: { id: true, status: true },
+      }),
+    ]);
     const matches = requirements.filter((requirement) => !dependency.sourceRecordId || requirement.purchaseOrder?.id === dependency.sourceRecordId);
-    const satisfied = matches.length > 0 && matches.every((requirement) => {
+    const registeredSatisfied = matches.length > 0 && matches.every((requirement) => {
       if (dependency.type === "REQUIRES_APPROVAL") return Boolean(requirement.purchaseOrder && ["APPROVED", "PARTIALLY_RECEIVED", "RECEIVED"].includes(requirement.purchaseOrder.status));
       if (dependency.type === "REQUIRES_VERIFICATION") {
         const verification = jsonObject(requirement.verifiedSpecifications as Prisma.JsonValue | null);
@@ -109,7 +115,21 @@ async function resolveDependency(tx: Tx, order: {
       if (dependency.type === "REQUIRES_QUANTITY") return Boolean(requirement.purchaseOrder?.items.some((item) => item.quantityReceived >= requirement.quantity));
       return requirement.status === "RECEIVED" && requirement.receivedAt !== null;
     });
-    return { satisfied, recordId: matches.find((requirement) => requirement.purchaseOrder?.id)?.purchaseOrder?.id ?? matches[0]?.id ?? null };
+    const unregisteredSatisfied = Boolean(unregisteredRequest) && (
+      dependency.type === "REQUIRES_APPROVAL" || dependency.type === "REQUIRES_QUANTITY"
+        ? ["ORDERED", "RECEIVED"].includes(unregisteredRequest!.status)
+        : unregisteredRequest!.status === "RECEIVED"
+    );
+    const satisfied = unregisteredRequest
+      ? (!requirements.length || registeredSatisfied) && unregisteredSatisfied
+      : registeredSatisfied;
+    return {
+      satisfied,
+      recordId: matches.find((requirement) => requirement.purchaseOrder?.id)?.purchaseOrder?.id
+        ?? matches[0]?.id
+        ?? unregisteredRequest?.id
+        ?? null,
+    };
   }
   if (dependency.sourceType === "LAB") {
     const job = await tx.labJob.findFirst({ where: { orderId: order.id }, select: { id: true, status: true, qualityCheck: true }, orderBy: { createdAt: "desc" } });

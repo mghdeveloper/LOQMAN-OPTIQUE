@@ -47,7 +47,7 @@ function amountLabel(cents: bigint, currencyCode: string) {
   return new Intl.NumberFormat("en", { style: "currency", currency: currencyCode, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(cents) / 100);
 }
 
-export function PosCheckout({ branches, products, customers, currencyCode, lensFamilies, prescriptions, frames, bankAccounts, lensPricingRules, canCreateOpticalOrder, canEditPrescriptions, canOverridePrices }: {
+export function PosCheckout({ branches, products, customers, currencyCode, lensFamilies, prescriptions, frames, bankAccounts, lensPricingRules, canCreateOpticalOrder, canEditPrescriptions, canOverridePrices, canUseUnregisteredLens }: {
   branches: BranchOption[];
   products: ProductOption[];
   customers: CustomerOption[];
@@ -60,6 +60,7 @@ export function PosCheckout({ branches, products, customers, currencyCode, lensF
   canCreateOpticalOrder: boolean;
   canEditPrescriptions: boolean;
   canOverridePrices: boolean;
+  canUseUnregisteredLens: boolean;
 }) {
   const { t } = useI18n();
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
@@ -394,6 +395,7 @@ export function PosCheckout({ branches, products, customers, currencyCode, lensF
         pricingRules={lensPricingRules}
         canEditPrescriptions={canEditPrescriptions}
         canOverridePrices={canOverridePrices}
+        canUseUnregisteredLens={canUseUnregisteredLens}
         currencyCode={currencyCode}
         onClose={() => setOpticalOrderOpen(false)}
       />}

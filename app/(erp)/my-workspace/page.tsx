@@ -388,8 +388,25 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     orderBy: { createdAt: "desc" },
     take: 200,
   }) : [];
-  if (canViewLensDetails && lensRows.length) {
-    const prescriptionIds = [...new Set(lensRows.flatMap((row) => row.opticalOrder.prescriptionId ? [row.opticalOrder.prescriptionId] : []))];
+  const unregisteredLensRows = canViewLensDetails && taskOrderIds.length ? await prisma.unregisteredLensProcurementRequest.findMany({
+    where: { opticalOrderId: { in: taskOrderIds }, status: { not: "CANCELLED" } },
+    include: {
+      supplier: { select: { name: true } },
+      opticalOrder: {
+        select: {
+          id: true, number: true, branchId: true, prescriptionId: true,
+          customer: { select: { fullName: true } }, branch: { select: { name: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  }) : [];
+  if (canViewLensDetails && (lensRows.length || unregisteredLensRows.length)) {
+    const prescriptionIds = [...new Set([
+      ...lensRows.flatMap((row) => row.opticalOrder.prescriptionId ? [row.opticalOrder.prescriptionId] : []),
+      ...unregisteredLensRows.flatMap((row) => row.opticalOrder.prescriptionId ? [row.opticalOrder.prescriptionId] : []),
+    ])];
     if (prescriptionIds.length) {
       await prisma.prescriptionAccessLog.createMany({
         data: prescriptionIds.map((prescriptionId) => ({ prescriptionId, actorId: user.id, action: "LENS_PROCUREMENT_VIEWED" })),
@@ -441,6 +458,52 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       minimumDiameter: readString(details, "minimumDiameter"),
       familySpecifications: Array.isArray(specifications) ? specifications.filter((value): value is string => typeof value === "string") : [],
       lastVerificationFailures: Array.isArray(mismatches) ? mismatches.filter((value): value is string => typeof value === "string") : [],
+    };
+  });
+  const readEye = (snapshot: Prisma.JsonObject | null, key: "right" | "left") => {
+    const eye = readRecord(snapshot?.[key]);
+    return {
+      sph: readString(eye, "sph"),
+      cyl: readString(eye, "cyl"),
+      axis: readString(eye, "axis"),
+      add: readString(eye, "add"),
+    };
+  };
+  const unregisteredLensRequests = unregisteredLensRows.map((request) => {
+    const snapshot = readRecord(request.prescriptionSnapshot);
+    const specifications = Array.isArray(request.specifications)
+      ? request.specifications.flatMap((value) => {
+          const entry = readRecord(value);
+          const key = readString(entry, "key");
+          const specValue = readString(entry, "value");
+          return key && specValue ? [{ key, value: specValue }] : [];
+        })
+      : [];
+    return {
+      id: request.id,
+      orderId: request.opticalOrder.id,
+      orderNumber: request.opticalOrder.number,
+      customerName: request.opticalOrder.customer.fullName,
+      branchName: request.opticalOrder.branch.name,
+      status: request.status,
+      lensName: request.lensName,
+      manufacturer: request.manufacturer ?? "",
+      specifications,
+      rightPrescription: readEye(snapshot, "right"),
+      leftPrescription: readEye(snapshot, "left"),
+      minimumDiameter: request.minimumDiameter?.toString() ?? "",
+      supplierId: request.supplierId,
+      supplierName: request.supplier?.name ?? null,
+      currencyCode: request.currencyCode,
+      requestReference: request.requestReference ?? "",
+      supplierQuoteReference: request.supplierQuoteReference ?? "",
+      quotedCost: request.quotedCost?.toString() ?? "",
+      quotedExchangeRate: request.quotedExchangeRate.toString(),
+      expectedLeadTimeDays: request.expectedLeadTimeDays,
+      expectedAt: request.expectedAt?.toISOString() ?? null,
+      quoteSubmittedById: request.quoteSubmittedById,
+      supplierOrderReference: request.supplierOrderReference ?? "",
+      deliveryReference: request.deliveryReference ?? "",
     };
   });
   const todayUtc = new Date(new Date().toISOString().slice(0, 10));
@@ -747,6 +810,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     suppliers={suppliers.map((supplier) => ({ id: supplier.id, label: supplier.name, currencyCode: supplier.currencyCode }))}
     labWorkstations={labWorkstations}
     lensRequirements={lensRequirements}
+    unregisteredLensRequests={unregisteredLensRequests}
     baseCurrencyCode={organization?.baseCurrencyCode ?? "MAD"}
     canCreateOrders={canCreateOrders}
     lensFamilies={lensFamilyRows.map((family) => ({

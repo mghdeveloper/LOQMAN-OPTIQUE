@@ -6,6 +6,7 @@ export const opticalOrderLineSchema = z.object({
   customProductType: z.enum([
     "UNCLASSIFIED",
     "OPTICAL_FRAME",
+    "OPHTHALMIC_LENS",
     "SUNGLASSES",
     "COMPLETE_PRESCRIPTION_GLASSES",
     "CONTACT_LENSES",

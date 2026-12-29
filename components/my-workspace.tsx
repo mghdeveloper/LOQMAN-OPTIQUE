@@ -35,7 +35,7 @@ import {
   LabJobForm,
   OrderForm,
 } from "@/components/optical-order-workspace";
-import { LensProcurementWorkspace, type LensProcurementRequirementOption } from "@/components/lens-procurement-workspace";
+import { LensProcurementWorkspace, type LensProcurementRequirementOption, type UnregisteredLensProcurementOption } from "@/components/lens-procurement-workspace";
 import { PosLensOrderForm } from "@/components/pos-lens-order-form";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
@@ -208,6 +208,7 @@ export function MyWorkspace({
   suppliers,
   labWorkstations,
   lensRequirements,
+  unregisteredLensRequests,
   baseCurrencyCode,
   canCreateOrders,
   canCreateCustomers = false,
@@ -257,6 +258,7 @@ export function MyWorkspace({
   suppliers: { id: string; label: string; currencyCode: string }[];
   labWorkstations: { id: string; branchId: string; name: string; code: string }[];
   lensRequirements: LensProcurementRequirementOption[];
+  unregisteredLensRequests: UnregisteredLensProcurementOption[];
   baseCurrencyCode: string;
   canCreateOrders: boolean;
   canCreateCustomers?: boolean;
@@ -721,6 +723,7 @@ export function MyWorkspace({
       bankAccounts={bankAccounts}
       canEditPrescriptions={canEditPrescriptions}
       canOverridePrices={canOverridePrices}
+      canUseUnregisteredLens={Boolean(userPermissions?.includes("workflow_step_intake") || canOverridePrices)}
       currencyCode={baseCurrencyCode}
       initialBranchId={lensOrderPrefill.branchId}
       initialCustomerId={lensOrderPrefill.customerId}
@@ -999,8 +1002,10 @@ export function MyWorkspace({
                   busy={busy}
                   runAction={run}
                 />}
-                {isInProgress && ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"].includes(task.code) && lensRequirements.some((requirement) => requirement.orderNumber === order.number) && <LensProcurementWorkspace
+                {isInProgress && ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"].includes(task.code) && (lensRequirements.some((requirement) => requirement.orderNumber === order.number) || unregisteredLensRequests.some((request) => request.orderNumber === order.number)) && <LensProcurementWorkspace
                   requirements={lensRequirements.filter((requirement) => requirement.orderNumber === order.number)}
+                  unregisteredRequests={unregisteredLensRequests.filter((request) => request.orderNumber === order.number)}
+                  suppliers={suppliers}
                   canQuote={canQuoteLens}
                   canApprove={canApproveLens}
                   canReceive={canReceiveLens}
