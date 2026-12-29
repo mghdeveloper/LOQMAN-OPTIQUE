@@ -15,6 +15,7 @@ import {
   verifyAndReceiveLensProcurementAction,
 } from "@/app/optical-sales-actions";
 import { LocalizedText, useI18n } from "@/components/language-provider";
+import { SearchableSelect } from "@/components/searchable-select";
 
 export type LensProcurementRequirementOption = {
   id: string;
@@ -255,6 +256,7 @@ function UnregisteredLensRequestCard({
   currentUserId: string;
   onNotice: (message: string, kind: "success" | "error", href?: string) => void;
 }) {
+  const { t } = useI18n();
   const [supplierId, setSupplierId] = useState(request.supplierId ?? "");
   const [requestReference, setRequestReference] = useState(request.requestReference);
   const [quoteReference, setQuoteReference] = useState(request.supplierQuoteReference);
@@ -345,10 +347,10 @@ function UnregisteredLensRequestCard({
       <p><LocalizedText>This is a supplier request record, not a catalog item or stock purchase order. Record the actual final cost on the customer invoice after the lens is received.</LocalizedText></p>
     </div>
     {request.status === "OPEN" && canQuote && <form className="form-grid" onSubmit={recordSupplierRequest}>
-      <label><LocalizedText>Supplier</LocalizedText><select required className="input-field" value={supplierId} onChange={(event) => setSupplierId(event.target.value)}>
-        <option value=""><LocalizedText>Select supplier</LocalizedText></option>
-        {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.label} · {supplier.currencyCode}</option>)}
-      </select></label>
+      <label><LocalizedText>Supplier</LocalizedText><SearchableSelect required value={supplierId} onChange={setSupplierId} placeholder="Select supplier" options={[
+        { value: "", label: t("Select supplier") },
+        ...suppliers.map((supplier) => ({ value: supplier.id, label: `${supplier.label} · ${supplier.currencyCode}` })),
+      ]}/></label>
       <label><LocalizedText>Request reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={requestReference} onChange={(event) => setRequestReference(event.target.value)} placeholder="Supplier request or message reference"/></label>
       <button className="primary-button action-button" type="submit" disabled={busy || !suppliers.length}><Truck size={15}/><LocalizedText>Record supplier request</LocalizedText></button>
     </form>}

@@ -133,6 +133,19 @@ export function areLensProcurementRequirementsFulfilled(
   });
 }
 
+export function areOpticalOrderLensRequirementsFulfilled(input: {
+  requirements: LensProcurementFulfillmentEvidence[];
+  unregisteredRequestStatus: string | null;
+  organizationId: string;
+  branchId: string;
+}) {
+  const hasRegisteredRequirements = input.requirements.length > 0;
+  const hasUnregisteredRequest = input.unregisteredRequestStatus !== null;
+  return (hasRegisteredRequirements || hasUnregisteredRequest)
+    && (!hasRegisteredRequirements || areLensProcurementRequirementsFulfilled(input.requirements, input.organizationId, input.branchId))
+    && (!hasUnregisteredRequest || input.unregisteredRequestStatus === "RECEIVED");
+}
+
 export type LensSupplierPurchaseOrderEvidence = {
   status: string;
   productId: string;

@@ -167,3 +167,118 @@ export function SearchableSelect({
     </div>
   );
 }
+
+export function SearchableMultiSelect({
+  options,
+  name,
+  defaultValue = [],
+  ariaLabel,
+  placeholder = "Select options",
+  searchPlaceholder = "Type to search...",
+  className = "",
+}: {
+  options: SearchableSelectOption[];
+  name: string;
+  defaultValue?: string[];
+  ariaLabel: string;
+  placeholder?: string;
+  searchPlaceholder?: string;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [selectedValues, setSelectedValues] = useState(defaultValue);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const generatedId = useId();
+  const listId = `${name}-${generatedId}-options`;
+  const selectedOptions = options.filter((option) => selectedValues.includes(option.value));
+  const filteredOptions = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return options.filter((option) =>
+      !option.disabled && (!needle || `${option.label} ${option.keywords ?? ""}`.toLocaleLowerCase().includes(needle)),
+    ).slice(0, 100);
+  }, [options, query]);
+
+  useEffect(() => {
+    const form = rootRef.current?.closest("form");
+    if (!form) return;
+    function resetSelection() {
+      setSelectedValues(defaultValue);
+      setQuery("");
+      setOpen(false);
+    }
+    form.addEventListener("reset", resetSelection);
+    return () => form.removeEventListener("reset", resetSelection);
+  }, [defaultValue]);
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOnOutsidePointer(event: PointerEvent) {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
+        setOpen(false);
+        setQuery("");
+      }
+    }
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
+  }, [open]);
+
+  function toggle(value: string) {
+    setSelectedValues((current) => current.includes(value)
+      ? current.filter((entry) => entry !== value)
+      : [...current, value]);
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div ref={rootRef} className={`searchable-select searchable-multi-select ${className}`} data-open={open || undefined}>
+      {selectedValues.map((value) => <input key={value} type="hidden" name={name} value={value}/>)}
+      <button
+        type="button"
+        className="searchable-multi-select-trigger"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-haspopup="listbox"
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="searchable-multi-select-value">
+          {selectedOptions.length
+            ? selectedOptions.map((option) => option.label).join(", ")
+            : t(placeholder)}
+        </span>
+        <ChevronDown size={15} aria-hidden="true"/>
+      </button>
+      {open && <div className="searchable-select-menu searchable-multi-select-menu" id={listId} role="listbox" aria-label={ariaLabel} aria-multiselectable="true">
+        <div className="searchable-multi-select-search">
+          <Search size={14} aria-hidden="true"/>
+          <input
+            ref={inputRef}
+            type="text"
+            role="searchbox"
+            aria-label={t(searchPlaceholder)}
+            autoComplete="off"
+            placeholder={t(searchPlaceholder)}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </div>
+        {filteredOptions.length ? filteredOptions.map((option) => {
+          const selected = selectedValues.includes(option.value);
+          return <button
+            type="button"
+            role="option"
+            aria-selected={selected}
+            key={option.value}
+            onClick={() => toggle(option.value)}
+          >
+            <span>{option.label}</span>
+            <span className={`searchable-multi-select-check${selected ? " is-selected" : ""}`}>{selected ? <Check size={13}/> : null}</span>
+          </button>;
+        }) : <p className="searchable-select-empty">{t("No matching options.")}</p>}
+      </div>}
+    </div>
+  );
+}

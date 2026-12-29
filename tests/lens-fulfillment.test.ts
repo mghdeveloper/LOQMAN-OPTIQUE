@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { areLensProcurementRequirementsFulfilled, customLensReceiptMismatches, isLensSupplierPurchaseOrderValid, matchLensAvailability, type LensProcurementFulfillmentEvidence, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
+import { areLensProcurementRequirementsFulfilled, areOpticalOrderLensRequirementsFulfilled, customLensReceiptMismatches, isLensSupplierPurchaseOrderValid, matchLensAvailability, type LensProcurementFulfillmentEvidence, type LensVariantCandidate, type PrescriptionEye } from "../lib/lens-fulfillment";
 
 const right: PrescriptionEye = { sph: "-2.00", cyl: "-0.50", axis: "90" };
 const left: PrescriptionEye = { sph: "-1.50", cyl: "-0.25", axis: "80" };
@@ -195,4 +195,31 @@ test("lens procurement completion requires a real, received supplier purchase-or
     purchaseOrder: { ...requirement.purchaseOrder!, status: "PENDING_APPROVAL" },
   }], "organization", "branch"), false);
   assert.equal(areLensProcurementRequirementsFulfilled([], "organization", "branch"), false);
+});
+
+test("lens verification accepts registered or made-to-order requirements, but requires every present path to be received", () => {
+  const registeredRequirement: LensProcurementFulfillmentEvidence = {
+    status: "RECEIVED",
+    quantity: 1,
+    productId: "lens-product",
+    supplierId: "supplier",
+    receivedAt: new Date(),
+    verifiedSpecifications: { decision: "ACCEPTED" },
+    purchaseOrder: {
+      organizationId: "organization",
+      branchId: "branch",
+      supplierId: "supplier",
+      status: "RECEIVED",
+      items: [{ productId: "lens-product", quantityReceived: 1 }],
+    },
+  };
+  const evaluate = (requirements: LensProcurementFulfillmentEvidence[], unregisteredRequestStatus: string | null) =>
+    areOpticalOrderLensRequirementsFulfilled({ requirements, unregisteredRequestStatus, organizationId: "organization", branchId: "branch" });
+
+  assert.equal(evaluate([], null), false);
+  assert.equal(evaluate([], "ORDERED"), false);
+  assert.equal(evaluate([], "RECEIVED"), true);
+  assert.equal(evaluate([registeredRequirement], null), true);
+  assert.equal(evaluate([registeredRequirement], "ORDERED"), false);
+  assert.equal(evaluate([registeredRequirement], "RECEIVED"), true);
 });

@@ -65,6 +65,17 @@ export type OpticalWorkflowStageEvaluation = {
   dependencies: OpticalWorkflowDependencyDefinition[];
 };
 
+const stageOutputTypes: Record<string, readonly OpticalWorkflowDependencyDefinition["sourceType"][]> = {
+  INSURANCE_PROCESSING: ["INSURANCE"],
+  LENS_PROCUREMENT: ["PURCHASE_ORDER"],
+  LENS_SUPPLIER_ORDER: ["PURCHASE_ORDER"],
+  LENS_VERIFICATION: ["PURCHASE_ORDER", "LAB"],
+};
+
+export function isOpticalWorkflowStageOutputDependency(stageCode: string, sourceType: OpticalWorkflowDependencyDefinition["sourceType"]) {
+  return stageOutputTypes[stageCode]?.includes(sourceType) ?? false;
+}
+
 export function validateOpticalWorkflowDependencies(
   stageCodes: readonly string[],
   dependencies: readonly OpticalWorkflowDependencyDefinition[],
@@ -75,6 +86,9 @@ export function validateOpticalWorkflowDependencies(
     if (!known.has(dependency.targetStageCode)) errors.push(`Unknown target stage: ${dependency.targetStageCode}`);
     if (dependency.sourceType === "TASK" && !known.has(dependency.sourceKey)) errors.push(`Unknown source stage: ${dependency.sourceKey}`);
     if (dependency.sourceType === "TASK" && dependency.sourceKey === dependency.targetStageCode) errors.push(`Stage ${dependency.targetStageCode} cannot depend on itself.`);
+    if (isOpticalWorkflowStageOutputDependency(dependency.targetStageCode, dependency.sourceType)) {
+      errors.push(`Stage ${dependency.targetStageCode} cannot depend on its own ${dependency.sourceType} output.`);
+    }
   }
   const graph = new Map<string, string[]>();
   for (const code of stageCodes) graph.set(code, []);
@@ -509,36 +523,6 @@ export function createDefaultStageDependencies(
     explanation: `${WORKFLOW_STAGE_LABELS[sourceKey] ?? sourceKey} must be completed first.`,
   }));
   const external: OpticalWorkflowDependencyDefinition[] = [];
-  if (stageCode === "INSURANCE_PROCESSING") external.push({
-    id: "insurance:claim:approved",
-    sourceType: "INSURANCE",
-    sourceKey: "INSURANCE_CLAIM",
-    targetStageCode: stageCode,
-    type: "REQUIRES_APPROVAL",
-    mandatory: true,
-    overridePermissions: [],
-    explanation: "Complete the linked insurance request and record its decision.",
-  });
-  if (stageCode === "LENS_VERIFICATION") external.push({
-    id: "purchase_order:lenses:verified",
-    sourceType: "PURCHASE_ORDER",
-    sourceKey: "LENS_PROCUREMENT_REQUIREMENTS",
-    targetStageCode: stageCode,
-    type: "REQUIRES_VERIFICATION",
-    mandatory: true,
-    overridePermissions: [],
-    explanation: "Receive and verify every ordered lens against the prescription and lens characteristics.",
-  });
-  if (stageCode === "LENS_SUPPLIER_ORDER") external.push({
-    id: "purchase_order:lenses:approved",
-    sourceType: "PURCHASE_ORDER",
-    sourceKey: "LENS_PROCUREMENT_REQUIREMENTS",
-    targetStageCode: stageCode,
-    type: "REQUIRES_APPROVAL",
-    mandatory: true,
-    overridePermissions: [],
-    explanation: "Create and independently approve the supplier purchase order linked to the lens requirements.",
-  });
   if (["CUSTOMER_DELIVERY", "DELIVERED"].includes(stageCode)) external.push(
     {
       id: "order:payment:full",
@@ -619,6 +603,15 @@ export function isHubSpokeOrder(snapshot: Prisma.JsonValue | null | undefined) {
 export function hasRequiredOrderDocumentEvidence(categories: readonly string[]) {
   const uploaded = new Set(categories);
   return uploaded.has("FRAME_CARD") && uploaded.has("OPTICAL_PRESCRIPTION");
+}
+
+export function getRequiredOrderDocumentCategories(template: Prisma.JsonValue | null | undefined, warrantyIncluded: boolean) {
+  const config = template && typeof template === "object" && !Array.isArray(template) ? template : null;
+  return [
+    ...(config?.requiresFrame === true ? ["FRAME_CARD"] : []),
+    ...(config?.requiresInsurance === true ? ["INSURANCE"] : []),
+    ...(warrantyIncluded ? ["WARRANTY"] : []),
+  ];
 }
 
 export function canClaimOpticalWorkflowStage(input: {

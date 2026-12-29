@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ClipboardList, FlaskConical, Plus, Save } from "lucide-react";
-import { SearchableSelect } from "@/components/searchable-select";
+import { SearchableMultiSelect, SearchableSelect } from "@/components/searchable-select";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import { OpticalWorkflowTemplateManager, type OpticalWorkflowTemplateOption } from "@/components/optical-workflow-template-manager";
 import { OpticalWorkflowDocuments, type OpticalWorkflowDocumentItem } from "@/components/optical-workflow-documents";
@@ -147,6 +147,8 @@ export function OpticalOrderWorkspace({
   canCreate,
   canViewWorkflow,
   canManageWorkflow,
+  permittedStageCodes,
+  currentEmployeeIds,
   canCreateInsuranceRequests,
   canManageInsuranceRequests,
   canProcureFrames,
@@ -178,6 +180,8 @@ export function OpticalOrderWorkspace({
   canCreate: boolean;
   canViewWorkflow: boolean;
   canManageWorkflow: boolean;
+  permittedStageCodes: string[] | "ALL";
+  currentEmployeeIds: string[];
   canCreateInsuranceRequests: boolean;
   canManageInsuranceRequests: boolean;
   canProcureFrames: boolean;
@@ -204,6 +208,7 @@ export function OpticalOrderWorkspace({
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [labOrder, setLabOrder] = useState("");
   const router = useRouter();
+  const { t } = useI18n();
 
   async function run<T extends object>(action: (input: T) => Promise<{ error?: string; success?: string }>, input: T): Promise<{ error?: string; success?: string }> {
     setBusy(true);
@@ -311,6 +316,8 @@ export function OpticalOrderWorkspace({
           departments={workflowDepartments}
           roles={workflowRoles}
           canManage={canManageWorkflow}
+          permittedStageCodes={permittedStageCodes}
+          currentEmployeeIds={currentEmployeeIds}
           workflowTemplates={editableWorkflowTemplates.filter((template) => template.isActive && (!template.branchId || template.branchId === order.branchId))}
           canCreateInsurance={canCreateInsuranceRequests}
           canManageInsurance={canManageInsuranceRequests}
@@ -329,7 +336,7 @@ export function OpticalOrderWorkspace({
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             void run(transitionOpticalOrderAction, { orderId: order.id, status: String(form.get("status")) as Parameters<typeof transitionOpticalOrderAction>[0]["status"], note: String(form.get("note") ?? "") });
-          }}><SearchableSelect ariaLabel="Order status" name="status" defaultValue={orderNext[order.status].filter((status) => status !== "DELIVERED" || Number(order.paidAmount) >= Number(order.total))[0]} options={orderNext[order.status].filter((status) => status !== "DELIVERED" || Number(order.paidAmount) >= Number(order.total)).map((status) => ({ value: status, label: status.replaceAll("_", " ") }))}/><input name="note" placeholder="Update note (optional)"/><button className="secondary-button action-button" disabled={busy}>Update status</button></form>}
+          }}><SearchableSelect ariaLabel="Order status" name="status" defaultValue={orderNext[order.status].filter((status) => status !== "DELIVERED" || Number(order.paidAmount) >= Number(order.total))[0]} options={orderNext[order.status].filter((status) => status !== "DELIVERED" || Number(order.paidAmount) >= Number(order.total)).map((status) => ({ value: status, label: t(status.replaceAll("_", " ")) }))}/><input name="note" placeholder={t("Update note (optional)")}/><button className="secondary-button action-button" disabled={busy}>Update status</button></form>}
           {canCreate && !["DELIVERED", "CANCELLED"].includes(order.status) && Number(order.total) > Number(order.paidAmount) && <button className="text-button" onClick={() => setPaymentOrder(paymentOrder === order.id ? "" : order.id)}>Record payment</button>}
           {canCreate && ["CONFIRMED", "WAITING_FOR_LENSES", "IN_LABORATORY"].includes(order.status) && !order.labJob && <button className="text-button" onClick={() => setLabOrder(labOrder === order.id ? "" : order.id)}><FlaskConical size={14}/>Send to laboratory</button>}
         </div>
@@ -417,6 +424,8 @@ function WorkflowPanel({
   departments,
   roles,
   canManage,
+  permittedStageCodes,
+  currentEmployeeIds,
   workflowTemplates,
   canCreateInsurance,
   canManageInsurance,
@@ -441,6 +450,8 @@ function WorkflowPanel({
   departments: { id: string; label: string }[];
   roles: { id: string; label: string }[];
   canManage: boolean;
+  permittedStageCodes: string[] | "ALL";
+  currentEmployeeIds: string[];
   workflowTemplates: OpticalWorkflowTemplateOption[];
   canCreateInsurance: boolean;
   canManageInsurance: boolean;
@@ -458,6 +469,7 @@ function WorkflowPanel({
   const [issueStage, setIssueStage] = useState("");
   const [migrationTemplateId, setMigrationTemplateId] = useState(workflowTemplates[0]?.id ?? "");
   const branchEmployees = employees.filter((employee) => employee.branchId === branchId);
+  const canExecuteStage = (stageCode: string) => permittedStageCodes === "ALL" || permittedStageCodes.includes(stageCode);
   const confirmations = stages.flatMap((stage) => stage.events
     .filter((event) => event.action === "STAGE_COMPLETED" || event.action === "STAGE_RECEIVED")
     .map((event) => ({ stage, event })));
@@ -520,6 +532,7 @@ function WorkflowPanel({
         />}
         {stage.code === "DELIVERED" && !isFullyPaid && <p className="order-note"><LocalizedText>Full payment is required before customer handover.</LocalizedText></p>}
         {stage.code === "DELIVERED" && <p className="order-note"><LocalizedText>Record a notified, fully paid customer handover in the custody section to complete delivery.</LocalizedText></p>}
+        {stage.code === "MAIN_BRANCH_RECEPTION" && stage.status === "READY" && !currentEmployeeIds.includes(stage.assignedEmployeeId ?? "") && <p className="order-note"><LocalizedText>Only the employee assigned to receive this order can confirm arrival.</LocalizedText> <Link href={`/my-workspace#optical-order-${orderId}`}><LocalizedText>Open My Workspace</LocalizedText></Link></p>}
         {stage.code === "FRAME_REQUEST" && !["COMPLETED", "SKIPPED"].includes(stage.status) && <FrameProcurementAction
           orderId={orderId}
           request={frameProcurement}
@@ -532,16 +545,26 @@ function WorkflowPanel({
           runAction={runAction}
         />}
         <div className="workflow-stage-actions">
-          {stage.code === "MAIN_BRANCH_RECEPTION" && stage.status === "READY" && <form onSubmit={(event) => {
+          {canExecuteStage(stage.code) && stage.code === "MAIN_BRANCH_RECEPTION" && stage.status === "READY" && Boolean(stage.assignedEmployeeId && currentEmployeeIds.includes(stage.assignedEmployeeId)) && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             const checklistResults = Object.fromEntries(stage.checklist.map((item) => [item, form.get(`check-${item}`) === "on"]));
-            runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "RECEIVE", checklistResults, notes: String(form.get("notes") ?? "") }));
+            const packageCondition = String(form.get("packageCondition") ?? "GOOD") as "GOOD" | "PARTIAL" | "DAMAGED";
+            runAction(() => updateOpticalOrderWorkflowStageAction({
+              stageId: stage.id,
+              action: packageCondition === "GOOD" ? "RECEIVE" : "REJECT",
+              checklistResults,
+              packageCondition,
+              receivedByName: String(form.get("receivedByName") ?? ""),
+              notes: String(form.get("notes") ?? ""),
+            }));
           }}>
             <p><LocalizedText>The assigned employee confirms this delivery once. No Start step is needed.</LocalizedText></p>
-            {stage.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={stage.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
-            <input name="notes" maxLength={1000} placeholder={t("Receipt notes or package condition")}/>
-            <button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Confirm receipt</LocalizedText></button>
+            {stage.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} defaultChecked={stage.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+            <label><LocalizedText>Receiving employee</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120}/></label>
+            <label><LocalizedText>Package condition</LocalizedText><SearchableSelect ariaLabel="Package condition" name="packageCondition" defaultValue="GOOD" options={["GOOD", "PARTIAL", "DAMAGED"].map((value) => ({ value, label: t(({ GOOD: "Complete and undamaged", PARTIAL: "Shortage or partial arrival", DAMAGED: "Damaged package" } as const)[value as "GOOD" | "PARTIAL" | "DAMAGED"]) }))}/></label>
+            <label><LocalizedText>Receipt notes or exception details</LocalizedText><textarea name="notes" rows={2} minLength={3} maxLength={1000} required/></label>
+            <button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Confirm receipt or report exception</LocalizedText></button>
           </form>}
           {canManage && <>
           <form onSubmit={(event) => {
@@ -549,10 +572,14 @@ function WorkflowPanel({
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "ASSIGN", assignedEmployeeId: String(form.get("assignedEmployeeId") ?? ""), notes: "" }));
           }}>
-            <select aria-label={`${t("Assign")} ${t(stage.label)}`} name="assignedEmployeeId" defaultValue={stage.assignedEmployeeId ?? ""} required>
-              <option value="">{t("Select employee")}</option>
-              {branchEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.label}</option>)}
-            </select>
+            <SearchableSelect
+              ariaLabel={`${t("Assign")} ${t(stage.label)}`}
+              name="assignedEmployeeId"
+              defaultValue={stage.assignedEmployeeId ?? ""}
+              required
+              placeholder="Select employee"
+              options={branchEmployees.map((employee) => ({ value: employee.id, label: employee.label }))}
+            />
             <button type="submit" className="text-button" disabled={busy}><LocalizedText>Assign</LocalizedText></button>
           </form>
           <form onSubmit={(event) => {
@@ -566,14 +593,20 @@ function WorkflowPanel({
               notes: "",
             }));
           }}>
-            <select aria-label={`${t("Claimable department/team")} ${t(stage.label)}`} name="assignedDepartmentId" defaultValue={stage.assignedDepartmentId ?? ""}>
-              <option value="">{t("Any department")}</option>
-              {departments.map((department) => <option key={department.id} value={department.id}>{department.label}</option>)}
-            </select>
-            <select aria-label={`${t("Claimable role")} ${t(stage.label)}`} name="assignedRoleId" defaultValue={stage.assignedRoleId ?? ""}>
-              <option value="">{t("Any role")}</option>
-              {roles.map((role) => <option key={role.id} value={role.id}>{role.label}</option>)}
-            </select>
+            <SearchableSelect
+              ariaLabel={`${t("Claimable department/team")} ${t(stage.label)}`}
+              name="assignedDepartmentId"
+              defaultValue={stage.assignedDepartmentId ?? ""}
+              placeholder="Any department"
+              options={[{ value: "", label: t("Any department") }, ...departments.map((department) => ({ value: department.id, label: department.label }))]}
+            />
+            <SearchableSelect
+              ariaLabel={`${t("Claimable role")} ${t(stage.label)}`}
+              name="assignedRoleId"
+              defaultValue={stage.assignedRoleId ?? ""}
+              placeholder="Any role"
+              options={[{ value: "", label: t("Any role") }, ...roles.map((role) => ({ value: role.id, label: role.label }))]}
+            />
             <button type="submit" className="text-button" disabled={busy}><LocalizedText>Route to claimable team</LocalizedText></button>
           </form>
           <form onSubmit={(event) => {
@@ -584,17 +617,55 @@ function WorkflowPanel({
             <input aria-label={`${t("Deadline for")} ${t(stage.label)}`} name="dueAt" type="date" required defaultValue={stage.dueAt?.slice(0, 10) ?? ""}/>
             <button type="submit" className="text-button" disabled={busy}><LocalizedText>Set deadline</LocalizedText></button>
           </form>
-          {["READY", "IN_PROGRESS"].includes(stage.status) && stage.code !== "DELIVERED" && stage.code !== "MAIN_BRANCH_RECEPTION" && <form onSubmit={(event) => {
+          {canExecuteStage(stage.code) && ["READY", "IN_PROGRESS"].includes(stage.status) && !["DELIVERED", "MAIN_BRANCH_RECEPTION"].includes(stage.code) && (stage.code !== "CUSTOMER_DELIVERY" || isFullyPaid) && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
+            const communicationOutcome = String(form.get("communicationOutcome") ?? "");
+            const communicationMethod = String(form.get("communicationMethod") ?? "");
             const checklistResults = Object.fromEntries(stage.checklist.map((item) => [item, form.get(`check-${item}`) === "on"]));
-            runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "COMPLETE", checklistResults, notes: String(form.get("notes") ?? "") }));
+            runAction(() => updateOpticalOrderWorkflowStageAction({
+              stageId: stage.id,
+              action: stage.code === "CUSTOMER_NOTIFICATION" && communicationOutcome !== "SUCCESSFUL_CONTACT" ? "RECORD_CONTACT_ATTEMPT" : stage.code === "BRANCH_RECEPTION" && form.get("packageCondition") !== "GOOD" ? "REJECT" : "COMPLETE",
+              checklistResults,
+              notes: String(form.get("notes") ?? ""),
+              handedToName: String(form.get("handedToName") ?? "") || undefined,
+              receivedByName: String(form.get("receivedByName") ?? "") || undefined,
+              identityRef: String(form.get("identityRef") ?? "") || undefined,
+              signatureRef: String(form.get("signatureRef") ?? "") || undefined,
+              dispatchReference: String(form.get("dispatchReference") ?? "") || undefined,
+              supplierReference: String(form.get("supplierReference") ?? "") || undefined,
+              communicationOutcome: communicationOutcome ? communicationOutcome as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED" : undefined,
+              communicationMethod: communicationMethod ? communicationMethod as "PHONE" | "SMS" | "WHATSAPP" | "EMAIL" | "IN_PERSON" | "OTHER" : undefined,
+              messageReference: String(form.get("messageReference") ?? "") || undefined,
+              packageCondition: form.get("packageCondition") ? String(form.get("packageCondition")) as "GOOD" | "PARTIAL" | "DAMAGED" : undefined,
+            }));
           }}>
-            {stage.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={stage.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
-            {<>{["FRAME_REQUEST", "CUSTOMER_NOTIFICATION"].includes(stage.code) && <input name="notes" required minLength={stage.code === "FRAME_REQUEST" ? 10 : 3} maxLength={1000} placeholder={t(stage.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Record how and when the customer was notified")}/>}</>}
+            {stage.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required={!["BRANCH_RECEPTION", "CUSTOMER_NOTIFICATION"].includes(stage.code)} defaultChecked={stage.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+            {["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(stage.code) && <>
+              <label><LocalizedText>Courier / handed to</LocalizedText><input name="handedToName" required minLength={2} maxLength={120}/></label>
+              <label><LocalizedText>Carrier receiving contact</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120}/></label>
+              <label><LocalizedText>Package / dispatch reference</LocalizedText><input name="dispatchReference" required minLength={2} maxLength={120}/></label>
+            </>}
+            {stage.code === "BRANCH_RECEPTION" && <>
+              <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120}/></label>
+              <label><LocalizedText>Package condition</LocalizedText><SearchableSelect ariaLabel="Package condition" name="packageCondition" defaultValue="GOOD" options={["GOOD", "PARTIAL", "DAMAGED"].map((value) => ({ value, label: t(({ GOOD: "Complete and undamaged", PARTIAL: "Shortage or partial arrival", DAMAGED: "Damaged package" } as const)[value as "GOOD" | "PARTIAL" | "DAMAGED"]) }))}/></label>
+            </>}
+            {stage.code === "LENS_SUPPLIER_ORDER" && <label><LocalizedText>Supplier order reference / invoice</LocalizedText><input name="supplierReference" required minLength={2} maxLength={120}/></label>}
+            {stage.code === "CUSTOMER_NOTIFICATION" && <>
+              <label><LocalizedText>Communication outcome</LocalizedText><SearchableSelect ariaLabel="Communication outcome" name="communicationOutcome" defaultValue="SUCCESSFUL_CONTACT" options={["SUCCESSFUL_CONTACT", "NO_ANSWER", "FAILED_CONTACT", "RESCHEDULED"].map((value) => ({ value, label: t(({ SUCCESSFUL_CONTACT: "Successful contact", NO_ANSWER: "No answer", FAILED_CONTACT: "Failed contact", RESCHEDULED: "Rescheduled" } as const)[value as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED"]) }))}/></label>
+              <label><LocalizedText>Communication method</LocalizedText><SearchableSelect ariaLabel="Communication method" name="communicationMethod" required placeholder="Select method" options={["PHONE", "SMS", "WHATSAPP", "EMAIL", "IN_PERSON", "OTHER"].map((method) => ({ value: method, label: t(method) }))}/></label>
+              <label><LocalizedText>Message reference (optional)</LocalizedText><input name="messageReference" maxLength={160}/></label>
+            </>}
+            {stage.code === "CUSTOMER_DELIVERY" && <>
+              <label><LocalizedText>Released by</LocalizedText><input name="handedToName" required minLength={2} maxLength={120}/></label>
+              <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120}/></label>
+              <label><LocalizedText>Identity reference</LocalizedText><input name="identityRef" required minLength={2} maxLength={100}/></label>
+              <label><LocalizedText>Signed receipt reference</LocalizedText><input name="signatureRef" required minLength={2} maxLength={500}/></label>
+            </>}
+            {["FRAME_REQUEST", "LENS_SPECS_FORWARD", "CUSTOMER_NOTIFICATION", "LENS_VERIFICATION", "LAB_CUTTING_FITTING", "ASSEMBLY", "FINAL_ASSEMBLY", "FINAL_QC", "FINAL_QUALITY_CONTROL", "BRANCH_RECEPTION", "OUTBOUND_DELIVERY", "RETURN_DELIVERY", "CUSTOMER_DELIVERY"].includes(stage.code) && <label><LocalizedText>{stage.code === "CUSTOMER_DELIVERY" ? "Handover note" : stage.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : stage.code === "LENS_VERIFICATION" ? "Lens verification notes (checked OD/OS, coating, diameter vs order)" : stage.code === "FINAL_ASSEMBLY" ? "Assembly, cleaning, case & accessories note" : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(stage.code) ? "Final quality inspection notes" : stage.code === "BRANCH_RECEPTION" ? "Arrival condition note" : ["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(stage.code) ? "Package contents and carrier handover note" : stage.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Technical work and inspection result"}</LocalizedText><textarea name="notes" rows={2} minLength={stage.code === "FRAME_REQUEST" ? 10 : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(stage.code) ? 5 : 3} required maxLength={1000} placeholder={t("Add step notes")}/></label>}
             <button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>{getWorkflowStageCompletionLabel(stage.code)}</LocalizedText></button>
           </form>}
-          {["READY", "IN_PROGRESS"].includes(stage.status) && <form onSubmit={(event) => {
+          {canExecuteStage(stage.code) && ["READY", "IN_PROGRESS"].includes(stage.status) && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "REJECT", notes: String(form.get("notes") ?? "") }));
@@ -604,7 +675,7 @@ function WorkflowPanel({
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "REOPEN", notes: String(form.get("notes") ?? "") }));
           }}><input name="notes" required minLength={3} maxLength={1000} placeholder={t("Correction reason")}/><button type="submit" className="text-button" disabled={busy}><LocalizedText>Return for correction</LocalizedText></button></form>}
-          {!stage.required && stage.status === "READY" && <form onSubmit={(event) => {
+          {canExecuteStage(stage.code) && !stage.required && stage.status === "READY" && <form onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             runAction(() => updateOpticalOrderWorkflowStageAction({ stageId: stage.id, action: "SKIP", notes: String(form.get("notes") ?? "") }));
@@ -641,8 +712,13 @@ function WorkflowPanel({
         {!!issue.correctiveActions.length && <div className="workflow-issue-evidence"><strong><LocalizedText>Corrective actions</LocalizedText></strong>{issue.correctiveActions.map((action) => <div key={action.id}><small>{action.title} · <LocalizedText>{action.status.replaceAll("_", " ")}</LocalizedText>{action.assigneeName ? ` · ${action.assigneeName}` : ""}</small>{action.status !== "SUBMITTED" && <form onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => submitOpticalIssueCorrectiveActionAction({ actionId: action.id, completionNotes: String(form.get("completionNotes") ?? "") })); }}><input required minLength={5} name="completionNotes" placeholder={t("Record the physical correction performed")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Record correction</LocalizedText></button></form>}</div>)}</div>}
         {issue.linkedEventId && <small><LocalizedText>Linked to a previous workflow confirmation; that confirmation remains in the history above.</LocalizedText></small>}
         <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => linkOpticalIssueEvidenceAction({ issueId: issue.id, documentId: String(form.get("documentId") ?? ""), evidenceType: String(form.get("evidenceType")), description: String(form.get("description") ?? "") })); }}>
-          <strong><LocalizedText>Link evidence from this order</LocalizedText></strong><select name="documentId" required defaultValue=""><option value="">{t("Select an uploaded order document")}</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.originalName}</option>)}</select>
-          <select name="evidenceType" defaultValue="DOCUMENT">{["DOCUMENT", "PHOTO", "MEASUREMENT", "PURCHASE_ORDER", "SUPPLIER_CONFIRMATION", "RECEIVING", "LAB_INSPECTION", "CUSTOMER_CONFIRMATION", "OTHER"].map((type) => <option key={type} value={type}><LocalizedText>{type.replaceAll("_", " ")}</LocalizedText></option>)}</select><input name="description" maxLength={1000} placeholder={t("Evidence note (optional)")}/><button className="secondary-button action-button" disabled={busy || !documents.length}><LocalizedText>Link evidence</LocalizedText></button>
+          <strong><LocalizedText>Link evidence from this order</LocalizedText></strong>
+          <SearchableSelect name="documentId" required placeholder="Select an uploaded order document" options={[
+            { value: "", label: t("Select an uploaded order document") },
+            ...documents.map((document) => ({ value: document.id, label: document.originalName })),
+          ]}/>
+          <SearchableSelect name="evidenceType" defaultValue="DOCUMENT" options={["DOCUMENT", "PHOTO", "MEASUREMENT", "PURCHASE_ORDER", "SUPPLIER_CONFIRMATION", "RECEIVING", "LAB_INSPECTION", "CUSTOMER_CONFIRMATION", "OTHER"].map((type) => ({ value: type, label: t(type.replaceAll("_", " ")) }))}/>
+          <input name="description" maxLength={1000} placeholder={t("Evidence note (optional)")}/><button className="secondary-button action-button" disabled={busy || !documents.length}><LocalizedText>Link evidence</LocalizedText></button>
         </form>
         {canManage && issue.status === "VERIFIED" && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => closeVerifiedOpticalOrderIssueAction({ issueId: issue.id, notes: String(form.get("notes") ?? "") })); }}><input required minLength={5} name="notes" placeholder={t("Closure note")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Close verified issue</LocalizedText></button></form>}
         {canManage && <form className="workflow-issue-update" onSubmit={(event) => {
@@ -660,13 +736,11 @@ function WorkflowPanel({
             preventiveAction: String(form.get("preventiveAction") ?? ""),
           }));
         }}>
-          <select aria-label={t("Issue status")} name="status" defaultValue={issue.status}>
-            {["OPEN", "TRIAGED", "UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "CORRECTIVE_ACTION_REQUIRED", "CORRECTION_REQUIRED", "RESOLUTION_SUBMITTED", "VERIFICATION_PENDING", "REOPENED", "CANCELLED", "REJECTED_AS_INVALID"].map((status) => <option key={status} value={status}><LocalizedText>{status.replaceAll("_", " ")}</LocalizedText></option>)}
-          </select>
-          <select aria-label={t("Issue assignee")} name="assignedEmployeeId" defaultValue={issue.assignedEmployeeId ?? ""}>
-            <option value="">{t("Unassigned")}</option>
-            {branchEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.label}</option>)}
-          </select>
+          <SearchableSelect ariaLabel={t("Issue status")} name="status" defaultValue={issue.status} options={["OPEN", "TRIAGED", "UNDER_INVESTIGATION", "WAITING_FOR_SUPPLIER", "WAITING_FOR_EMPLOYEE", "WAITING_FOR_CUSTOMER", "CORRECTIVE_ACTION_REQUIRED", "CORRECTION_REQUIRED", "RESOLUTION_SUBMITTED", "VERIFICATION_PENDING", "REOPENED", "CANCELLED", "REJECTED_AS_INVALID"].map((status) => ({ value: status, label: t(status.replaceAll("_", " ")) }))}/>
+          <SearchableSelect ariaLabel={t("Issue assignee")} name="assignedEmployeeId" defaultValue={issue.assignedEmployeeId ?? ""} options={[
+            { value: "", label: t("Unassigned") },
+            ...branchEmployees.map((employee) => ({ value: employee.id, label: employee.label })),
+          ]}/>
           <input name="rootCause" maxLength={2000} defaultValue={issue.rootCause ?? ""} placeholder={`${t("Root cause")} (${t("investigation only")})`}/>
           <textarea name="investigationFindings" maxLength={4000} defaultValue={issue.investigationFindings ?? ""} placeholder={t("Investigation findings")}/>
           <textarea name="correctionPerformed" maxLength={4000} defaultValue={issue.correctionPerformed ?? ""} placeholder={t("Physical correction performed")}/>
@@ -675,9 +749,9 @@ function WorkflowPanel({
           <input name="resolutionNotes" maxLength={2000} defaultValue={issue.resolutionNotes ?? ""} placeholder={t("Resolution / review notes")}/>
           <button className="secondary-button action-button" disabled={busy}><LocalizedText>Save investigation</LocalizedText></button>
         </form>}
-        {canManage && ["RESOLUTION_SUBMITTED", "RESOLVED", "VERIFICATION_PENDING"].includes(issue.status) && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => verifyOpticalOrderIssueAction({ issueId: issue.id, result: String(form.get("result")) as "PASS" | "FAIL", method: String(form.get("method") ?? ""), notes: String(form.get("notes") ?? "") })); }}><strong><LocalizedText>Independent verification</LocalizedText></strong><input required minLength={3} name="method" placeholder={t("Verification method")}/><textarea required minLength={5} name="notes" placeholder={t("Verification findings")}/><select name="result"><option value="PASS">{t("Pass and verify")}</option><option value="FAIL">{t("Fail and return to investigation")}</option></select><button className="primary-button action-button" disabled={busy}><LocalizedText>Record verification</LocalizedText></button></form>}
+        {canManage && ["RESOLUTION_SUBMITTED", "RESOLVED", "VERIFICATION_PENDING"].includes(issue.status) && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => verifyOpticalOrderIssueAction({ issueId: issue.id, result: String(form.get("result")) as "PASS" | "FAIL", method: String(form.get("method") ?? ""), notes: String(form.get("notes") ?? "") })); }}><strong><LocalizedText>Independent verification</LocalizedText></strong><input required minLength={3} name="method" placeholder={t("Verification method")}/><textarea required minLength={5} name="notes" placeholder={t("Verification findings")}/><SearchableSelect ariaLabel={t("Verification result")} name="result" defaultValue="PASS" options={[{ value: "PASS", label: t("Pass and verify") }, { value: "FAIL", label: t("Fail and return to investigation") }]}/><button className="primary-button action-button" disabled={busy}><LocalizedText>Record verification</LocalizedText></button></form>}
         {canManage && issue.status === "VERIFIED" && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => closeVerifiedOpticalOrderIssueAction({ issueId: issue.id, notes: String(form.get("notes") ?? "") })); }}><input required minLength={5} name="notes" placeholder={t("Closure note")}/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Close verified issue</LocalizedText></button></form>}
-        {canManage && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => createOpticalIssueCorrectiveActionAction({ issueId: issue.id, type: String(form.get("type")) as "CORRECTION" | "PREVENTION", title: String(form.get("title") ?? ""), description: String(form.get("description") ?? ""), assigneeId: String(form.get("assigneeId") ?? ""), dueAt: String(form.get("dueAt") ?? "") })); }}><strong><LocalizedText>Assign corrective action</LocalizedText></strong><select name="type"><option value="CORRECTION">{t("Correction")}</option><option value="PREVENTION">{t("Prevention")}</option></select><input required minLength={3} name="title" placeholder={t("Action title")}/><input required minLength={5} name="description" placeholder={t("Action details")}/><select name="assigneeId"><option value="">{t("Unassigned")}</option>{branchEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.label}</option>)}</select><input type="date" name="dueAt"/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Add action</LocalizedText></button></form>}
+        {canManage && <form className="workflow-issue-evidence" onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); runAction(() => createOpticalIssueCorrectiveActionAction({ issueId: issue.id, type: String(form.get("type")) as "CORRECTION" | "PREVENTION", title: String(form.get("title") ?? ""), description: String(form.get("description") ?? ""), assigneeId: String(form.get("assigneeId") ?? ""), dueAt: String(form.get("dueAt") ?? "") })); }}><strong><LocalizedText>Assign corrective action</LocalizedText></strong><SearchableSelect ariaLabel={t("Corrective action type")} name="type" defaultValue="CORRECTION" options={[{ value: "CORRECTION", label: t("Correction") }, { value: "PREVENTION", label: t("Prevention") }]}/><input required minLength={3} name="title" placeholder={t("Action title")}/><input required minLength={5} name="description" placeholder={t("Action details")}/><SearchableSelect ariaLabel={t("Issue assignee")} name="assigneeId" options={[{ value: "", label: t("Unassigned") }, ...branchEmployees.map((employee) => ({ value: employee.id, label: employee.label }))]}/><input type="date" name="dueAt"/><button className="secondary-button action-button" disabled={busy}><LocalizedText>Add action</LocalizedText></button></form>}
       </article>)}
       {canManage && <form className="workflow-issue-create" onSubmit={(event) => {
         event.preventDefault();
@@ -704,31 +778,33 @@ function WorkflowPanel({
         event.currentTarget.reset();
       }}>
         <h4><LocalizedText>Report an operational issue</LocalizedText></h4>
-        <select name="stageId" value={issueStage} onChange={(event) => setIssueStage(event.target.value)}>
-          <option value="">{t("Order-level issue")}</option>
-          {stages.map((stage) => <option key={stage.id} value={stage.id}>{t(stage.label)}</option>)}
-        </select>
-        <select name="category" defaultValue="UNKNOWN">
-          {["DATA_ENTRY", "SUPPLIER_DEFECT", "MANUFACTURING_DEFECT", "CUSTOMER_INFORMATION", "PRESCRIPTION_MEASUREMENT", "TRANSPORT_DAMAGE", "PROCESS_SYSTEM", "UNKNOWN"].map((category) => <option key={category} value={category}><LocalizedText>{category.replaceAll("_", " ")}</LocalizedText></option>)}
-        </select>
-        <select name="severity" defaultValue="NORMAL">
-          {["LOW", "NORMAL", "HIGH", "CRITICAL"].map((severity) => <option key={severity} value={severity}><LocalizedText>{severity}</LocalizedText></option>)}
-        </select>
-        <select name="blockScope" defaultValue="TASK">{["TASK", "RESOURCE", "QUALITY", "DELIVERY", "FINANCIAL", "ORDER"].map((scope) => <option key={scope} value={scope}><LocalizedText>{`${scope} impact`}</LocalizedText></option>)}</select>
-        <select name="affectedResources" multiple aria-label={t("Affected resources")}>{["FRAME", "LENS", "PRESCRIPTION", "INSURANCE", "SHIPMENT", "CUSTOMER"].map((resource) => <option key={resource} value={resource}><LocalizedText>{resource}</LocalizedText></option>)}</select>
+        <SearchableSelect name="stageId" value={issueStage} onChange={setIssueStage} placeholder="Order-level issue" options={[
+          { value: "", label: t("Order-level issue") },
+          ...stages.map((stage) => ({ value: stage.id, label: t(stage.label) })),
+        ]}/>
+        <SearchableSelect name="category" defaultValue="UNKNOWN" options={["DATA_ENTRY", "SUPPLIER_DEFECT", "MANUFACTURING_DEFECT", "CUSTOMER_INFORMATION", "PRESCRIPTION_MEASUREMENT", "TRANSPORT_DAMAGE", "PROCESS_SYSTEM", "UNKNOWN"].map((category) => ({ value: category, label: t(category.replaceAll("_", " ")) }))}/>
+        <SearchableSelect name="severity" defaultValue="NORMAL" options={["LOW", "NORMAL", "HIGH", "CRITICAL"].map((severity) => ({ value: severity, label: t(severity) }))}/>
+        <SearchableSelect name="blockScope" defaultValue="TASK" options={["TASK", "RESOURCE", "QUALITY", "DELIVERY", "FINANCIAL", "ORDER"].map((scope) => ({ value: scope, label: t(`${scope} impact`) }))}/>
+        <SearchableMultiSelect name="affectedResources" ariaLabel={t("Affected resources")} placeholder="Select affected resources" options={["FRAME", "LENS", "PRESCRIPTION", "INSURANCE", "SHIPMENT", "CUSTOMER"].map((resource) => ({ value: resource, label: t(resource) }))}/>
         <input name="supplierReference" maxLength={120} placeholder={t("Supplier or purchase order reference")}/>
         <input name="subcategory" maxLength={100} placeholder={t("Issue subcategory")}/>
-        <select name="rootCauseCategory" defaultValue=""><option value="">{t("Root cause category (investigation)")}</option>{["PEOPLE", "PROCESS", "SUPPLIER", "MATERIAL", "EQUIPMENT", "MEASUREMENT", "SYSTEM", "CUSTOMER", "UNKNOWN"].map((category) => <option key={category} value={category}><LocalizedText>{category}</LocalizedText></option>)}</select>
+        <SearchableSelect name="rootCauseCategory" placeholder="Root cause category (investigation)" options={[
+          { value: "", label: t("Root cause category (investigation)") },
+          ...["PEOPLE", "PROCESS", "SUPPLIER", "MATERIAL", "EQUIPMENT", "MEASUREMENT", "SYSTEM", "CUSTOMER", "UNKNOWN"].map((category) => ({ value: category, label: t(category) })),
+        ]}/>
         <input name="customerReference" maxLength={120} placeholder={t("Customer reference")}/>
         <input name="shipmentReference" maxLength={120} placeholder={t("Shipment reference")}/>
         <input name="financialImpact" inputMode="decimal" maxLength={15} placeholder={t("Estimated financial impact")}/>
         <input name="deliveryImpactHours" type="number" min={0} max={8760} placeholder={t("Delivery delay in hours")}/>
         <input name="qualityImpact" maxLength={1000} placeholder={t("Quality impact")}/>
-        <select name="recurrenceOfId" defaultValue=""><option value="">{t("Link recurring issue (optional)")}</option>{issues.map((prior) => <option key={prior.id} value={prior.id}>{prior.issueNumber} · {prior.category}</option>)}</select>
-        <select name="linkedEventId" defaultValue="">
-          <option value="">{t("Link to prior confirmation (optional)")}</option>
-          {confirmations.filter(({ stage }) => !issueStage || stage.id === issueStage).map(({ stage, event }) => <option value={event.id} key={event.id}>{stage.label} · {event.actorName} · {new Date(event.createdAt).toLocaleString()}</option>)}
-        </select>
+        <SearchableSelect name="recurrenceOfId" placeholder="Link recurring issue (optional)" options={[
+          { value: "", label: t("Link recurring issue (optional)") },
+          ...issues.map((prior) => ({ value: prior.id, label: `${prior.issueNumber} · ${t(prior.category)}` })),
+        ]}/>
+        <SearchableSelect name="linkedEventId" placeholder="Link to prior confirmation (optional)" options={[
+          { value: "", label: t("Link to prior confirmation (optional)") },
+          ...confirmations.filter(({ stage }) => !issueStage || stage.id === issueStage).map(({ stage, event }) => ({ value: event.id, label: `${t(stage.label)} · ${event.actorName} · ${new Date(event.createdAt).toLocaleString()}` })),
+        ]}/>
         <textarea name="description" required minLength={5} maxLength={2000} placeholder={t("Describe the issue and observed evidence")}/>
         <button className="primary-button action-button" disabled={busy}><LocalizedText>Report issue</LocalizedText></button>
       </form>}
@@ -771,9 +847,7 @@ export function InsuranceWorkflowAction({
           notes: String(form.get("notes") ?? ""),
         }));
       }}>
-        <select name="status" defaultValue={nextStatuses[0]}>
-          {nextStatuses.map((status) => <option value={status} key={status}><LocalizedText>{status.replaceAll("_", " ")}</LocalizedText></option>)}
-        </select>
+        <SearchableSelect name="status" defaultValue={nextStatuses[0]} options={nextStatuses.map((status) => ({ value: status, label: t(status.replaceAll("_", " ")) }))}/>
         <input name="claimReference" maxLength={100} defaultValue={request.claimReference ?? ""} placeholder={t("Claim reference")}/>
         <input name="notes" maxLength={500} defaultValue={request.notes ?? ""} placeholder={t("Insurance processing notes")}/>
         <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Update insurance request</LocalizedText></button>
@@ -1089,9 +1163,7 @@ export function OrderForm({
       ));
       return <div className={`order-line-editor${line.isUnregistered ? " is-unregistered" : ""}`} key={line.key}>
         {line.isUnregistered && <div className="order-line-manual-fields">
-          <label><LocalizedText>Item type</LocalizedText><select required value={line.customProductType ?? "OPTICAL_ACCESSORY"} onChange={(event) => updateLine(line.key, { customProductType: event.target.value as ManualOrderProductType })}>
-            {(["UNCLASSIFIED", "OPTICAL_FRAME", "SUNGLASSES", "COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES", "OPTICAL_ACCESSORY", "OPTICAL_SERVICE"] as const).map((type) => <option value={type} key={type}>{t(type)}</option>)}
-          </select></label>
+          <label><LocalizedText>Item type</LocalizedText><SearchableSelect required value={line.customProductType ?? "OPTICAL_ACCESSORY"} onChange={(value) => updateLine(line.key, { customProductType: value as ManualOrderProductType })} options={(["UNCLASSIFIED", "OPTICAL_FRAME", "SUNGLASSES", "COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES", "OPTICAL_ACCESSORY", "OPTICAL_SERVICE"] as const).map((type) => ({ value: type, label: t(type) }))}/></label>
           <label><LocalizedText>Item description</LocalizedText><input aria-label={t("Item description")} required minLength={2} maxLength={160} value={line.description} onChange={(event) => updateLine(line.key, { description: event.target.value })}/></label>
           <label><LocalizedText>Unit selling price before tax</LocalizedText><input aria-label={t("Unit selling price before tax")} required type="number" min="0.01" max="999999999.99" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })}/></label>
           <label><LocalizedText>Quantity</LocalizedText><input aria-label={t("Quantity")} type="number" min="1" max="100" step="1" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: Number(event.target.value) || 1 })}/></label>

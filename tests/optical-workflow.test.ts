@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Prisma } from "@prisma/client";
-import { ALL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTransitionOpticalBranchTransfer, canTransitionOpticalIssue, createHubSpokeWorkflowStages, createOpticalWorkflowStages, evaluateOpticalWorkflowStage, getOpticalWorkflowStagePolicy, getOpticalWorkspaceOrderPriority, hasRequiredOrderDocumentEvidence, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, validateOpticalWorkflowDependencies, type OpticalWorkflowDependencyDefinition } from "../lib/optical-workflow";
+import { ALL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canCompleteOpticalWorkflowStage, canTransitionOpticalBranchTransfer, canTransitionOpticalIssue, createDefaultStageDependencies, createHubSpokeWorkflowStages, createOpticalWorkflowStages, evaluateOpticalWorkflowStage, getOpticalWorkflowStagePolicy, getOpticalWorkspaceOrderPriority, getRequiredOrderDocumentCategories, hasRequiredOrderDocumentEvidence, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, validateOpticalWorkflowDependencies, type OpticalWorkflowDependencyDefinition } from "../lib/optical-workflow";
 import { opticalIssueBlockingReason, opticalIssueBlocksStage } from "../lib/optical-issue-impact";
 import { getOpticalWorkflowValidationPolicy, opticalWorkflowValidationPolicyCoverage, validateOpticalWorkflowCompletionInput } from "../lib/optical-workflow-validation";
 
@@ -75,6 +75,25 @@ test("dependency validation rejects unknown task sources and circular task graph
   });
   assert.deepEqual(validateOpticalWorkflowDependencies(["A", "B"], [dependency("B", "A"), dependency("A", "B")]), ["Workflow dependencies contain a circular dependency."]);
   assert.match(validateOpticalWorkflowDependencies(["A"], [dependency("MISSING", "A")])[0], /Unknown source stage/);
+  const selfOutputDependencies: OpticalWorkflowDependencyDefinition[] = [
+    { id: "insurance-output", sourceType: "INSURANCE", sourceKey: "INSURANCE_CLAIM", targetStageCode: "INSURANCE_PROCESSING", type: "REQUIRES_APPROVAL", mandatory: true, overridePermissions: [], explanation: "Insurance must be approved." },
+    { id: "lens-output", sourceType: "PURCHASE_ORDER", sourceKey: "LENS_PROCUREMENT_REQUIREMENTS", targetStageCode: "LENS_SUPPLIER_ORDER", type: "REQUIRES_APPROVAL", mandatory: true, overridePermissions: [], explanation: "Lens order must be approved." },
+    { id: "lab-output", sourceType: "LAB", sourceKey: "LAB_JOB", targetStageCode: "LENS_VERIFICATION", type: "REQUIRES_VERIFICATION", mandatory: true, overridePermissions: [], explanation: "Lab work must be verified." },
+  ];
+  assert.equal(validateOpticalWorkflowDependencies(["INSURANCE_PROCESSING", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"], selfOutputDependencies).length, 3);
+});
+
+test("work stages are not blocked by the supplier, verification, or insurance record they must produce", () => {
+  const stages = [
+    { code: "INSURANCE_PROCESSING", prerequisites: ["DOCUMENT_PREPARATION"] },
+    { code: "LENS_SUPPLIER_ORDER", prerequisites: ["LENS_SPECS_FORWARD"] },
+    { code: "LENS_VERIFICATION", prerequisites: ["LENS_SUPPLIER_ORDER"] },
+  ];
+
+  for (const stage of stages) {
+    const dependencies = createDefaultStageDependencies(stage.code, stage.prerequisites);
+    assert.deepEqual(dependencies.map(({ sourceType, sourceKey }) => [sourceType, sourceKey]), stage.prerequisites.map((code) => ["TASK", code]));
+  }
 });
 
 test("dependency readiness explains blockers, keeps optional rules non-blocking, and permits logged override state", () => {
@@ -104,6 +123,12 @@ test("document preparation requires both original optical paperwork photos", () 
   assert.equal(hasRequiredOrderDocumentEvidence(["OPTICAL_PRESCRIPTION"]), false);
   assert.equal(hasRequiredOrderDocumentEvidence(["FRAME_CARD", "OPTICAL_PRESCRIPTION"]), true);
   assert.equal(hasRequiredOrderDocumentEvidence(["FRAME_CARD", "OPTICAL_PRESCRIPTION", "WARRANTY"]), true);
+});
+
+test("required order-file categories follow the order template and included warranty", () => {
+  assert.deepEqual(getRequiredOrderDocumentCategories({ requiresFrame: true, requiresInsurance: true }, true), ["FRAME_CARD", "INSURANCE", "WARRANTY"]);
+  assert.deepEqual(getRequiredOrderDocumentCategories({ requiresFrame: false, requiresInsurance: false }, false), []);
+  assert.deepEqual(getRequiredOrderDocumentCategories(null, true), ["WARRANTY"]);
 });
 
 test("workflow routing requires the configured department and role before a task can be claimed", () => {

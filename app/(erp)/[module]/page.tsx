@@ -45,7 +45,7 @@ import { SystemSettingsWorkspace } from "@/components/system-settings-workspace"
 import { INSURANCE_TAX_SOURCE_TYPE } from "@/lib/insurance-tax";
 import { getFinanceDateRange } from "@/lib/finance-date-range";
 import { calculateCashSessionBalance, calculateMovementTotals, calculateOutstandingBalance, calculateSimplifiedOperatingResult } from "@/lib/finance-metrics";
-import { canOverrideOrderPrice } from "@/lib/optical-workflow-permissions";
+import { canOverrideOrderPrice, getPermittedStageCodes } from "@/lib/optical-workflow-permissions";
 
 export const instant = false;
 
@@ -1687,6 +1687,8 @@ export default async function ModulePage({ params, searchParams }: {
       canCreate={user.roles.includes("Super Administrator") || user.permissions.has("create_sales")}
       canViewWorkflow={canViewWorkflow}
       canManageWorkflow={canManageWorkflow}
+      permittedStageCodes={getPermittedStageCodes(user.permissions, user.roles)}
+      currentEmployeeIds={employees.filter((employee) => employee.userId === user.id).map((employee) => employee.id)}
       canCreateInsuranceRequests={user.roles.includes("Super Administrator") || user.permissions.has("create_insurance_requests")}
       canManageInsuranceRequests={user.roles.includes("Super Administrator") || user.permissions.has("manage_insurance_requests")}
       canProcureFrames={canManageWorkflow && canViewPurchasing && (user.roles.includes("Super Administrator") || user.permissions.has("create_purchase_orders"))}

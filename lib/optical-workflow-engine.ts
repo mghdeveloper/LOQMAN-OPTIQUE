@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import {
   createDefaultStageDependencies,
   evaluateOpticalWorkflowStage,
+  isOpticalWorkflowStageOutputDependency,
   type OpticalWorkflowDependencyDefinition,
   type OpticalWorkflowStageEvaluation,
 } from "@/lib/optical-workflow";
@@ -20,7 +21,10 @@ function jsonObject(value: Prisma.JsonValue | null | undefined): DependencyRecor
 function readDependencies(value: Prisma.JsonValue | null | undefined, code: string, legacyCodes: Prisma.JsonValue): OpticalWorkflowDependencyDefinition[] {
   if (Array.isArray(value)) {
     const saved = value.filter((entry): entry is Prisma.JsonObject => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)));
-    if (saved.length) return saved as unknown as OpticalWorkflowDependencyDefinition[];
+    if (saved.length) {
+      return (saved as unknown as OpticalWorkflowDependencyDefinition[])
+        .filter((dependency) => !isOpticalWorkflowStageOutputDependency(code, dependency.sourceType));
+    }
   }
   const legacy = Array.isArray(legacyCodes) ? legacyCodes.filter((entry): entry is string => typeof entry === "string") : [];
   return createDefaultStageDependencies(code, legacy);
@@ -152,6 +156,17 @@ function affectedStageIds(
   if (!changedSources?.length) return new Set(stages.map(({ id }) => id));
   const affected = new Set<string>();
   const changed = new Set(changedSources);
+  for (const stage of stages) {
+    const hasSelfOutputDependency = Array.isArray(stage.dependencySnapshot) && stage.dependencySnapshot.some((entry) =>
+      entry && typeof entry === "object" && !Array.isArray(entry)
+      && typeof entry.sourceType === "string"
+      && isOpticalWorkflowStageOutputDependency(stage.code, entry.sourceType as OpticalWorkflowDependencyDefinition["sourceType"])
+    );
+    if (hasSelfOutputDependency) {
+      affected.add(stage.id);
+      changed.add(`TASK:${stage.code}`);
+    }
+  }
   if ([...changed].some((source) => source.startsWith("ISSUE:"))) {
     for (const stage of stages) affected.add(stage.id);
   }

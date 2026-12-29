@@ -4,6 +4,7 @@ import { requireAnyPermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 import { summarizeSaleableBatchStock } from "@/lib/inventory-batches";
+import { getRequiredOrderDocumentCategories } from "@/lib/optical-workflow";
 import { MyWorkspace } from "@/components/my-workspace";
 import { LocalizedText } from "@/components/language-provider";
 import {
@@ -536,6 +537,8 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       permissions: user.permissions,
       roles: user.roles,
     });
+    const requiredDocumentCategories = getRequiredOrderDocumentCategories(stage.order.workflowTemplateSnapshot, stage.order.warrantyIncluded);
+    const uploadedDocumentCategories = new Set(stage.order.workflowDocuments.map(({ category }) => category));
     return {
     id: stage.id,
     orderId: stage.orderId,
@@ -591,6 +594,8 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       paperworkInvoiceReference: stage.order.paperworkInvoiceReference,
       isHubOrder: stage.order.isHubOrder || stage.order.branch.isMainHub,
       warrantyIncluded: stage.order.warrantyIncluded,
+      requiredDocumentCategories,
+      missingRequiredDocumentCategories: requiredDocumentCategories.filter((category) => !uploadedDocumentCategories.has(category)),
       warrantyDetails: stage.order.warrantyDetails,
       warrantyExpiresAt: stage.order.warrantyExpiresAt?.toISOString() ?? null,
       labQueuedAt: stage.order.labQueuedAt?.toISOString() ?? null,

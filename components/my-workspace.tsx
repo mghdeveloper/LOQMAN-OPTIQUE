@@ -136,6 +136,8 @@ type WorkspaceTask = {
     paperworkInvoiceReference: string | null;
     isHubOrder?: boolean;
     warrantyIncluded?: boolean;
+    requiredDocumentCategories?: string[];
+    missingRequiredDocumentCategories?: string[];
     warrantyDetails?: string | null;
     warrantyExpiresAt?: string | null;
     labQueuedAt?: string | null;
@@ -927,7 +929,6 @@ export function MyWorkspace({
               const canResume = Boolean(task.canActByPermission) && task.status === "SUSPENDED";
               const canClaim = task.isClaimable && Boolean(task.canActByPermission);
               const canReportIssue = canManageWorkflow || Boolean(task.canActByPermission);
-              const isInProgress = task.status === "IN_PROGRESS";
               const pauseEvent = task.status === "SUSPENDED" ? order.workflowStages.find((stage) => stage.id === task.id)?.events.find((event) => event.action === "STAGE_PAUSED") : null;
               return <section className={`my-workspace-stage is-${task.status.toLowerCase().replaceAll("_", "-")}${isOverdue ? " is-overdue" : ""}`} key={task.id}>
                 <div className="my-workspace-stage-heading">
@@ -975,7 +976,18 @@ export function MyWorkspace({
                   </div>
                 ))}
                 {task.status === "REJECTED" && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>This stage was rejected. Ask the workflow manager to reopen it after correction.</LocalizedText></p>}
-                {task.code === "DOCUMENT_PREPARATION" && <p className="my-workspace-warning"><LocalizedText>Optional: attach frame/prescription card and optical prescription photos if available.</LocalizedText>{order.warrantyIncluded && <> · <strong><LocalizedText>Optional: attach warranty card document</LocalizedText></strong></>}</p>}
+                {task.code === "DOCUMENT_PREPARATION" && <div className="my-workspace-warning">
+                  <strong><LocalizedText>Required document categories</LocalizedText>:</strong>{" "}
+                  {order.requiredDocumentCategories?.length
+                    ? order.requiredDocumentCategories.map((category) => <span key={category}><LocalizedText>{category}</LocalizedText> </span>)
+                    : <LocalizedText>No additional documents are required for this order.</LocalizedText>}
+                  {Boolean(order.requiredDocumentCategories?.length) && <p><LocalizedText>Upload each file using its matching category. Documents marked OTHER do not satisfy these requirements.</LocalizedText></p>}
+                  {order.missingRequiredDocumentCategories?.length
+                    ? <p><strong><LocalizedText>Missing categories</LocalizedText>:</strong>{" "}{order.missingRequiredDocumentCategories.map((category) => <span key={category}><LocalizedText>{category}</LocalizedText> </span>)}</p>
+                    : order.requiredDocumentCategories?.length
+                      ? <p><LocalizedText>All required document categories are uploaded. Complete the checklist and finish this step.</LocalizedText></p>
+                      : null}
+                </div>}
                 {["LENS_SPECS_FORWARD", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"].includes(task.code) && rxSummary && <p className="my-workspace-warning"><strong><LocalizedText>Prescription specs</LocalizedText>:</strong> {rxSummary}</p>}
                 {task.code === "LAB_CUTTING_FITTING" && order.labQueuedAt && <p className="my-workspace-stage-meta"><LocalizedText>In lab queue since</LocalizedText>: {dateFormatter.format(new Date(order.labQueuedAt))}</p>}
                 {task.code === "FINAL_ASSEMBLY" && <p className="my-workspace-warning"><LocalizedText>Mount lenses into the frame, clean eyewear, place in case, and add accessories before marking complete.</LocalizedText>{order.warrantyIncluded && <> · <LocalizedText>Include warranty card in case.</LocalizedText></>}</p>}
@@ -983,7 +995,7 @@ export function MyWorkspace({
                 {task.code === "BRANCH_RECEPTION" && <p className="my-workspace-warning"><LocalizedText>Confirm the finished eyewear arrived at your branch in good condition. If damaged, report an issue below instead of confirming.</LocalizedText></p>}
                 {task.code === "FRAME_REQUEST" && <p className="my-workspace-warning"><LocalizedText>Optional: upload frame work or inspection evidence if available.</LocalizedText></p>}
                 {["DELIVERED", "CUSTOMER_DELIVERY"].includes(task.code) && balance > 0 && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>Do not hand over the order until the full balance is paid.</LocalizedText></p>}
-                {isInProgress && task.code === "INSURANCE_PROCESSING" && <InsuranceWorkflowAction
+                {canAct && task.code === "INSURANCE_PROCESSING" && <InsuranceWorkflowAction
                   orderId={order.id}
                   request={order.insuranceRequest}
                   canCreate={canCreateInsuranceRequests}
@@ -991,7 +1003,7 @@ export function MyWorkspace({
                   busy={busy}
                   runAction={run}
                 />}
-                {isInProgress && task.code === "FRAME_REQUEST" && <FrameProcurementAction
+                {canAct && task.code === "FRAME_REQUEST" && <FrameProcurementAction
                   orderId={order.id}
                   request={order.frameProcurement}
                   products={products}
@@ -1002,7 +1014,7 @@ export function MyWorkspace({
                   busy={busy}
                   runAction={run}
                 />}
-                {isInProgress && ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"].includes(task.code) && (lensRequirements.some((requirement) => requirement.orderNumber === order.number) || unregisteredLensRequests.some((request) => request.orderNumber === order.number)) && <LensProcurementWorkspace
+                {canAct && ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"].includes(task.code) && (lensRequirements.some((requirement) => requirement.orderNumber === order.number) || unregisteredLensRequests.some((request) => request.orderNumber === order.number)) && <LensProcurementWorkspace
                   requirements={lensRequirements.filter((requirement) => requirement.orderNumber === order.number)}
                   unregisteredRequests={unregisteredLensRequests.filter((request) => request.orderNumber === order.number)}
                   suppliers={suppliers}
@@ -1015,14 +1027,14 @@ export function MyWorkspace({
                     stageLabel: task.label,
                   })}
                 />}
-                {isInProgress && ["ASSEMBLY", "FINAL_QUALITY_CONTROL", "LAB_CUTTING_FITTING", "FINAL_QC"].includes(task.code) && order.labJob && <LabJobCard
+                {canAct && ["ASSEMBLY", "FINAL_QUALITY_CONTROL", "LAB_CUTTING_FITTING", "FINAL_QC"].includes(task.code) && order.labJob && <LabJobCard
                   job={order.labJob}
                   workstations={labWorkstations.filter((workstation) => workstation.branchId === order.branchId)}
                   busy={busy}
                   canEdit={canManageLabJobs}
                   onSave={(payload) => run(() => updateLabJobAction(payload))}
                 />}
-                {isInProgress && task.code === "ASSEMBLY" && !order.labJob && canManageLabJobs && <LabJobForm
+                {canAct && task.code === "ASSEMBLY" && !order.labJob && canManageLabJobs && <LabJobForm
                   orderId={order.id}
                   busy={busy}
                   onCancel={() => undefined}
@@ -1064,12 +1076,12 @@ export function MyWorkspace({
                     notes: String(form.get("note") ?? ""),
                   }), `#optical-order-${order.id}`);
                 }}>
-                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
                   <strong><LocalizedText>Confirm customer handover</LocalizedText>{order.warrantyIncluded ? <> · <LocalizedText>Include warranty card</LocalizedText></> : ""}</strong>
-                  <label><LocalizedText>Released by</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2}/></label>
-                  <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={order.customer} required minLength={2}/></label>
-                  <label><LocalizedText>Identity reference</LocalizedText><input name="identityRef" maxLength={100}/></label>
-                  <label><LocalizedText>Signed receipt reference</LocalizedText><input name="signatureRef" maxLength={200}/></label>
+                  <label><LocalizedText>Released by</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2} maxLength={120}/></label>
+                  <label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={order.customer} required minLength={2} maxLength={120}/></label>
+                  <label><LocalizedText>Identity reference</LocalizedText><input name="identityRef" required minLength={2} maxLength={100}/></label>
+                  <label><LocalizedText>Signed receipt reference</LocalizedText><input name="signatureRef" required minLength={2} maxLength={200}/></label>
                   <label className="span-two"><LocalizedText>Handover & warranty note</LocalizedText><input name="note" required minLength={3} maxLength={500}/></label>
                   <button className="primary-button action-button" disabled={busy}><LocalizedText>{getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
                 </form>}
@@ -1081,8 +1093,8 @@ export function MyWorkspace({
                   void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: packageCondition === "GOOD" ? "RECEIVE" : "REJECT", checklistResults, packageCondition, notes: String(form.get("notes") ?? ""), receivedByName: String(form.get("receivedByName") ?? "") }), `#optical-order-${order.id}`);
                 }}>
                   <p><LocalizedText>The assigned employee confirms this delivery once. No Start step is needed.</LocalizedText></p>
-                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
-                  <label><LocalizedText>Receiving employee</LocalizedText><input name="receivedByName" required minLength={2} defaultValue={employeeName}/></label>
+                  {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+                  <label><LocalizedText>Receiving employee</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120} defaultValue={employeeName}/></label>
                   <label><LocalizedText>Package condition</LocalizedText><SearchableSelect ariaLabel="Package condition" name="packageCondition" defaultValue="GOOD" options={["GOOD", "PARTIAL", "DAMAGED"].map((value) => ({ value, label: t(({ GOOD: "Complete and undamaged", PARTIAL: "Shortage or partial arrival", DAMAGED: "Damaged package" } as const)[value as "GOOD" | "PARTIAL" | "DAMAGED"]) }))}/></label>
                   <label><LocalizedText>Receipt notes or exception details</LocalizedText><textarea name="notes" rows={2} minLength={3} maxLength={1000} required/></label>
                   <button className="primary-button action-button" disabled={busy}><LocalizedText>Confirm receipt or report exception</LocalizedText></button>
@@ -1091,6 +1103,9 @@ export function MyWorkspace({
                   {["READY", "IN_PROGRESS"].includes(task.status) && <form className="my-workspace-complete-step" onSubmit={(event) => {
                     event.preventDefault();
                     const form = new FormData(event.currentTarget);
+                    const communicationOutcome = String(form.get("communicationOutcome") ?? "");
+                    const communicationMethod = String(form.get("communicationMethod") ?? "");
+                    const packageCondition = String(form.get("packageCondition") ?? "");
                     void run(() => updateOpticalOrderWorkflowStageAction({
                       stageId: task.id,
                       action: task.code === "CUSTOMER_NOTIFICATION" && form.get("communicationOutcome") !== "SUCCESSFUL_CONTACT" ? "RECORD_CONTACT_ATTEMPT" : task.code === "BRANCH_RECEPTION" && form.get("packageCondition") !== "GOOD" ? "REJECT" : "COMPLETE",
@@ -1100,25 +1115,25 @@ export function MyWorkspace({
                       receivedByName: String(form.get("receivedByName") ?? "") || undefined,
                       dispatchReference: String(form.get("dispatchReference") ?? "") || undefined,
                       supplierReference: String(form.get("supplierReference") ?? "") || undefined,
-                      communicationOutcome: String(form.get("communicationOutcome") ?? "") as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED" | undefined,
-                      communicationMethod: String(form.get("communicationMethod") ?? "") as "PHONE" | "SMS" | "WHATSAPP" | "EMAIL" | "IN_PERSON" | "OTHER" | undefined,
+                      communicationOutcome: communicationOutcome ? communicationOutcome as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED" : undefined,
+                      communicationMethod: communicationMethod ? communicationMethod as "PHONE" | "SMS" | "WHATSAPP" | "EMAIL" | "IN_PERSON" | "OTHER" : undefined,
                       messageReference: String(form.get("messageReference") ?? "") || undefined,
-                      packageCondition: String(form.get("packageCondition") ?? "") as "GOOD" | "PARTIAL" | "DAMAGED" | undefined,
+                      packageCondition: packageCondition ? packageCondition as "GOOD" | "PARTIAL" | "DAMAGED" : undefined,
                     }), `#optical-order-${order.id}`);
                   }}>
-                    {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required={!['BRANCH_RECEPTION'].includes(task.code)} defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
+                    {task.checklist.map((item) => <label className="workflow-checklist-item" key={item}><input type="checkbox" name={`check-${item}`} required={!["BRANCH_RECEPTION", "CUSTOMER_NOTIFICATION"].includes(task.code)} defaultChecked={task.checklistResults[item] === true}/><LocalizedText>{item}</LocalizedText></label>)}
                     {["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) && <>
-                      <label><LocalizedText>Courier / handed to</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2}/></label>
-                      <label><LocalizedText>Carrier receiving contact</LocalizedText><input name="receivedByName" required minLength={2}/></label>
-                      <label><LocalizedText>Package / dispatch reference</LocalizedText><input name="dispatchReference" required minLength={2} placeholder={`DSP-${order.number}`}/></label>
+                      <label><LocalizedText>Courier / handed to</LocalizedText><input name="handedToName" defaultValue={employeeName} required minLength={2} maxLength={120}/></label>
+                      <label><LocalizedText>Carrier receiving contact</LocalizedText><input name="receivedByName" required minLength={2} maxLength={120}/></label>
+                      <label><LocalizedText>Package / dispatch reference</LocalizedText><input name="dispatchReference" required minLength={2} maxLength={120} placeholder={`DSP-${order.number}`}/></label>
                     </>}
-                    {["MAIN_BRANCH_RECEPTION", "BRANCH_RECEPTION"].includes(task.code) && <><label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={employeeName} required minLength={2}/></label><label><LocalizedText>Package condition</LocalizedText><SearchableSelect ariaLabel="Package condition" name="packageCondition" defaultValue="GOOD" options={["GOOD", "PARTIAL", "DAMAGED"].map((value) => ({ value, label: t(({ GOOD: "Complete and undamaged", PARTIAL: "Shortage or partial arrival", DAMAGED: "Damaged package" } as const)[value as "GOOD" | "PARTIAL" | "DAMAGED"]) }))}/></label></>}
+                    {["MAIN_BRANCH_RECEPTION", "BRANCH_RECEPTION"].includes(task.code) && <><label><LocalizedText>Received by</LocalizedText><input name="receivedByName" defaultValue={employeeName} required minLength={2} maxLength={120}/></label><label><LocalizedText>Package condition</LocalizedText><SearchableSelect ariaLabel="Package condition" name="packageCondition" defaultValue="GOOD" options={["GOOD", "PARTIAL", "DAMAGED"].map((value) => ({ value, label: t(({ GOOD: "Complete and undamaged", PARTIAL: "Shortage or partial arrival", DAMAGED: "Damaged package" } as const)[value as "GOOD" | "PARTIAL" | "DAMAGED"]) }))}/></label></>}
                     {task.code === "LENS_SUPPLIER_ORDER" && <label><LocalizedText>Supplier order reference / invoice</LocalizedText><input name="supplierReference" required minLength={2} maxLength={120}/></label>}
                     {task.code === "CUSTOMER_NOTIFICATION" && <><label><LocalizedText>Communication outcome</LocalizedText><SearchableSelect ariaLabel="Communication outcome" name="communicationOutcome" defaultValue="SUCCESSFUL_CONTACT" options={["SUCCESSFUL_CONTACT", "NO_ANSWER", "FAILED_CONTACT", "RESCHEDULED"].map((value) => ({ value, label: t(({ SUCCESSFUL_CONTACT: "Successful contact", NO_ANSWER: "No answer", FAILED_CONTACT: "Failed contact", RESCHEDULED: "Rescheduled" } as const)[value as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED"]) }))}/></label><label><LocalizedText>Communication method</LocalizedText><SearchableSelect ariaLabel="Communication method" name="communicationMethod" required placeholder="Select method" options={["PHONE", "SMS", "WHATSAPP", "EMAIL", "IN_PERSON", "OTHER"].map((method) => ({ value: method, label: t(method) }))}/></label><label><LocalizedText>Message reference (optional)</LocalizedText><input name="messageReference" maxLength={160}/></label></>}
-                    {["FRAME_REQUEST", "CUSTOMER_NOTIFICATION", "LENS_VERIFICATION", "LAB_CUTTING_FITTING", "ASSEMBLY", "FINAL_ASSEMBLY", "FINAL_QC", "FINAL_QUALITY_CONTROL", "BRANCH_RECEPTION", "OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) && <label><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : task.code === "LENS_VERIFICATION" ? "Lens verification notes (checked OD/OS, coating, diameter vs order)" : task.code === "FINAL_ASSEMBLY" ? "Assembly, cleaning, case & accessories note" : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? "Final quality inspection notes" : task.code === "BRANCH_RECEPTION" ? "Arrival condition note" : ["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) ? "Package contents and carrier handover note" : task.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Technical work and inspection result"}</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "FRAME_REQUEST" ? 10 : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? 5 : 3} required placeholder={t("Add step notes")}/></label>}
+                    {["FRAME_REQUEST", "LENS_SPECS_FORWARD", "CUSTOMER_NOTIFICATION", "LENS_VERIFICATION", "LAB_CUTTING_FITTING", "ASSEMBLY", "FINAL_ASSEMBLY", "FINAL_QC", "FINAL_QUALITY_CONTROL", "BRANCH_RECEPTION", "OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) && <label><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : task.code === "LENS_VERIFICATION" ? "Lens verification notes (checked OD/OS, coating, diameter vs order)" : task.code === "FINAL_ASSEMBLY" ? "Assembly, cleaning, case & accessories note" : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? "Final quality inspection notes" : task.code === "BRANCH_RECEPTION" ? "Arrival condition note" : ["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) ? "Package contents and carrier handover note" : task.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Technical work and inspection result"}</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "FRAME_REQUEST" ? 10 : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? 5 : 3} required placeholder={t("Add step notes")}/></label>}
                     <button className="primary-button action-button" disabled={busy}><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Save contact outcome" : getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
                   </form>}
-                  {isInProgress && task.code === "LENS_VERIFICATION" && <button className="text-button danger-text" type="button" disabled={busy} onClick={() => {
+                  {canAct && task.code === "LENS_VERIFICATION" && <button className="text-button danger-text" type="button" disabled={busy} onClick={() => {
                     const reason = window.prompt(t("Describe lens mismatch or defect to return to supplier coordinator:"));
                     if (reason && reason.trim().length >= 3) {
                       void run(() => updateOpticalOrderWorkflowStageAction({ stageId: task.id, action: "REJECT", notes: reason.trim() }), `#optical-order-${order.id}`);
@@ -1199,6 +1214,7 @@ export function MyWorkspace({
             orderId={order.id}
             stages={canManageDocuments ? order.assignedStages : activeAssignedStages}
             documents={order.documents}
+            missingRequiredCategories={order.missingRequiredDocumentCategories}
             canManage={canManageDocuments}
             canUpload={canManageDocuments || activeAssignedStages.length > 0}
           />}

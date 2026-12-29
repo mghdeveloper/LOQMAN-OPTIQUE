@@ -23,12 +23,14 @@ export function OpticalWorkflowDocuments({
   orderId,
   stages,
   documents,
+  missingRequiredCategories = [],
   canManage,
   canUpload = canManage,
 }: {
   orderId: string;
   stages: StageOption[];
   documents: OpticalWorkflowDocumentItem[];
+  missingRequiredCategories?: string[];
   canManage: boolean;
   canUpload?: boolean;
 }) {
@@ -84,7 +86,7 @@ export function OpticalWorkflowDocuments({
       }}>
         <label><LocalizedText>Document version key</LocalizedText><input name="documentKey" required minLength={2} maxLength={40} pattern="[A-Za-z][A-Za-z0-9_]+" placeholder="INSURANCE_CLAIM"/></label>
         <label><LocalizedText>Document category</LocalizedText>
-          <select name="category" defaultValue="OTHER">
+          <select key={missingRequiredCategories.join(":")} name="category" defaultValue={missingRequiredCategories[0] ?? "OTHER"}>
             {["FRAME_CARD", "OPTICAL_PRESCRIPTION", "PRESCRIPTION", "FRAME", "INSURANCE", "ACCESSORY", "LAB_QC", "ORDER", "ORDER_PAYMENT", "WARRANTY", "OTHER"].map((category) => <option value={category} key={category}><LocalizedText>{category}</LocalizedText></option>)}
           </select>
         </label>
