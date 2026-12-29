@@ -7,7 +7,9 @@ import { requireAnyPermission, requirePermission } from "@/lib/auth";
 import { computePayrollEntryNetPay } from "@/lib/commission-math";
 import { getPrisma } from "@/lib/prisma";
 
-const amountSchema = z.string().trim().regex(/^\d+(?:\.\d{1,2})?$/, "Enter a valid non-negative amount.");
+const amountSchema = z.string().trim()
+  .regex(/^\d+(?:\.\d{1,2})?$/, "Enter a valid non-negative amount.")
+  .refine((value) => Number(value) <= 999999999999.99, "Enter an amount within the supported limit.");
 
 export async function resolvePendingSaleItemDetailsAction(input: {
   saleItemId: string;
@@ -32,13 +34,14 @@ export async function resolvePendingSaleItemDetailsAction(input: {
       id: parsed.data.saleItemId,
       sale: {
         organizationId: user.organizationId,
+        status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
         ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
       },
     },
-    include: { sale: { select: { id: true, branchId: true, number: true, opticalOrder: { select: { id: true } } } } },
+    include: { sale: { select: { id: true, branchId: true, number: true, manualCostTotal: true, opticalOrder: { select: { id: true } } } } },
   });
   if (!item) return { error: "Invoice line not found in your branch scope." };
-  if (!item.isCustomPending) return { error: "This invoice line has no pending supplier cost to resolve." };
+  if (item.sale.manualCostTotal !== null) return { error: "This invoice is using total-cost mode. Switch to per-item costs before recording a line cost." };
 
   if (parsed.data.supplierId) {
     const supplier = await prisma.supplier.findFirst({
@@ -52,11 +55,16 @@ export async function resolvePendingSaleItemDetailsAction(input: {
   const nextCostSnapshot = nextUnitCost.mul(item.quantity).toDecimalPlaces(2);
   const costDelta = nextCostSnapshot.minus(item.costSnapshot).toDecimalPlaces(2);
 
-  await prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
+    const currentSale = await tx.sale.findFirst({
+      where: { id: item.saleId, organizationId: user.organizationId, manualCostTotal: null },
+      select: { id: true },
+    });
+    if (!currentSale) return false;
     await tx.saleItem.update({
       where: { id: item.id },
       data: {
-        descriptionSnapshot: parsed.data.description,
+        ...(item.isCustomPending ? { descriptionSnapshot: parsed.data.description } : {}),
         unitCostSnapshot: nextUnitCost,
         costSnapshot: nextCostSnapshot,
         isCustomPending: false,
@@ -67,16 +75,20 @@ export async function resolvePendingSaleItemDetailsAction(input: {
       },
     });
     if (item.sale.opticalOrder) {
-      const orderItem = await tx.opticalOrderItem.findFirst({
+      const orderItems = await tx.opticalOrderItem.findMany({
         where: {
           orderId: item.sale.opticalOrder.id,
           productId: item.productId,
+          variantId: item.variantId,
           description: item.descriptionSnapshot ?? undefined,
-          isCustomPending: true,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          ...(item.isCustomPending ? { isCustomPending: true } : {}),
         },
         select: { id: true },
       });
-      if (!orderItem) throw new Error("The linked optical order line is no longer pending.");
+      const orderItem = orderItems.length === 1 ? orderItems[0] : null;
+      if (!orderItem) throw new Error("The linked optical order line could not be matched uniquely.");
       await tx.opticalOrderItem.update({
         where: { id: orderItem.id },
         data: {
@@ -110,7 +122,7 @@ export async function resolvePendingSaleItemDetailsAction(input: {
       data: {
         organizationId: user.organizationId,
         actorId: user.id,
-        action: "sale_item.pending_details_resolved",
+        action: item.isCustomPending ? "sale_item.pending_details_resolved" : "sale_item.cost_recorded",
         entity: "SaleItem",
         entityId: item.id,
         branchId: item.sale.branchId,
@@ -124,13 +136,129 @@ export async function resolvePendingSaleItemDetailsAction(input: {
         },
       },
     });
+    return true;
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return false;
+    throw error;
   });
+  if (!updated) return { error: "Invoice cost mode changed while saving. Refresh and retry." };
 
   revalidatePath(`/invoices/${item.saleId}`);
   revalidatePath("/invoices");
   revalidatePath("/finance");
   revalidatePath("/reports");
-  return { success: "Pending item details saved and profit updated." };
+  return { success: "Item cost recorded and invoice earnings updated." };
+}
+
+export async function recordManualInvoiceCostTotalAction(input: { saleId: string; costTotal: string }) {
+  const user = await requireAnyPermission(["view_finances", "manage_prices", "manage_accounting"]);
+  const parsed = z.object({
+    saleId: z.uuid(),
+    costTotal: amountSchema.refine((value) => Number(value) <= 999999999999.99, "Enter a cost within the supported invoice limit."),
+  }).safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Enter a valid invoice cost." };
+
+  const prisma = getPrisma();
+  const sale = await prisma.sale.findFirst({
+    where: {
+      id: parsed.data.saleId,
+      organizationId: user.organizationId,
+      ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+    },
+    select: { id: true, number: true, branchId: true, manualCostTotal: true, currencyCode: true },
+  });
+  if (!sale) return { error: "Invoice not found in your branch scope or is no longer active." };
+
+  const costTotal = new Prisma.Decimal(parsed.data.costTotal).toDecimalPlaces(2);
+  const updated = await prisma.$transaction(async (tx) => {
+    const currentSale = await tx.sale.findFirst({
+      where: { id: sale.id, organizationId: user.organizationId, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] } },
+      select: { manualCostTotal: true, number: true, branchId: true, currencyCode: true },
+    });
+    if (!currentSale) return false;
+    await tx.sale.update({ where: { id: sale.id }, data: { manualCostTotal: costTotal } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "sale.invoice_total_cost_recorded",
+        entity: "Sale",
+        entityId: sale.id,
+        branchId: currentSale.branchId,
+        metadata: {
+          saleNumber: currentSale.number,
+          currencyCode: currentSale.currencyCode,
+          previousCostTotal: currentSale.manualCostTotal?.toFixed(2) ?? null,
+          costTotal: costTotal.toFixed(2),
+          entryMode: "INVOICE_TOTAL",
+        },
+      },
+    });
+    return true;
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return false;
+    throw error;
+  });
+  if (!updated) return { error: "The invoice changed while saving its total cost. Refresh and retry." };
+
+  revalidatePath(`/invoices/${sale.id}`);
+  revalidatePath("/invoices");
+  revalidatePath("/dashboard");
+  revalidatePath("/finance");
+  revalidatePath("/reports");
+  return { success: "Invoice total cost saved. Earnings now use this recorded total." };
+}
+
+export async function clearManualInvoiceCostTotalAction(input: { saleId: string }) {
+  const user = await requireAnyPermission(["view_finances", "manage_prices", "manage_accounting"]);
+  const parsed = z.object({ saleId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { error: "Select a valid invoice." };
+
+  const prisma = getPrisma();
+  const sale = await prisma.sale.findFirst({
+    where: {
+      id: parsed.data.saleId,
+      organizationId: user.organizationId,
+      ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
+      status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+    },
+    select: { id: true, number: true, branchId: true, manualCostTotal: true },
+  });
+  if (!sale) return { error: "Invoice not found in your branch scope or is no longer active." };
+  if (sale.manualCostTotal === null) return { success: "This invoice is already using per-item cost details." };
+
+  const cleared = await prisma.$transaction(async (tx) => {
+    const currentSale = await tx.sale.findFirst({
+      where: { id: sale.id, organizationId: user.organizationId, manualCostTotal: { not: null }, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] } },
+      select: { manualCostTotal: true, number: true, branchId: true },
+    });
+    if (!currentSale || currentSale.manualCostTotal === null) return false;
+    await tx.sale.update({ where: { id: sale.id }, data: { manualCostTotal: null } });
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "sale.invoice_total_cost_cleared",
+        entity: "Sale",
+        entityId: sale.id,
+        branchId: currentSale.branchId,
+        metadata: { saleNumber: currentSale.number, previousCostTotal: currentSale.manualCostTotal.toFixed(2), entryMode: "PER_ITEM" },
+      },
+    });
+    return true;
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") return false;
+    throw error;
+  });
+  if (!cleared) return { error: "The invoice changed while switching cost mode. Refresh and retry." };
+
+  revalidatePath(`/invoices/${sale.id}`);
+  revalidatePath("/invoices");
+  revalidatePath("/dashboard");
+  revalidatePath("/finance");
+  revalidatePath("/reports");
+  return { success: "Invoice total cost cleared. Earnings will use item costs and remain pending for unresolved lines." };
 }
 
 export async function linkPendingSaleItemProductAction(input: { saleItemId: string; productId: string }) {

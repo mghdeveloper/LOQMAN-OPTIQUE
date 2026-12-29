@@ -18,7 +18,7 @@ type Branch = { id: string; name: string; paymentMethods: string[] };
 type Prescription = { id: string; customerId: string; label: string };
 type LensFamily = {
   id: string; sku: string; name: string; manufacturer: string | null; supplierId: string | null; lensSourcingType: string | null;
-  retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[];
+  retailPrice: string; taxRate: string; processingFee: string | null; specifications: { key: string; value: string }[];
 };
 type Frame = { id: string; sku: string; name: string; retailPrice: string; variants: { id: string; sku: string; retailPrice: string | null }[] };
 type Match = { availability: LensMatchResult; family: { name: string; manufacturer: string | null; retailPrice: string; processingFee: string | null; specifications: { key: string; value: string }[] } };
@@ -47,6 +47,7 @@ export function PosLensOrderForm({
   frames,
   bankAccounts,
   canEditPrescriptions,
+  canOverridePrices,
   currencyCode,
   onClose,
 }: {
@@ -58,6 +59,7 @@ export function PosLensOrderForm({
   frames: Frame[];
   bankAccounts: BankAccount[];
   canEditPrescriptions: boolean;
+  canOverridePrices: boolean;
   currencyCode: string;
   onClose: () => void;
 }) {
@@ -82,6 +84,7 @@ export function PosLensOrderForm({
   const [pricingFailure, setPricingFailure] = useState<LensPricingFailure | null>(null);
   const [manualPairSellingPrice, setManualPairSellingPrice] = useState("");
   const [supplierOfferDetails, setSupplierOfferDetails] = useState("");
+  const [manualPriceMode, setManualPriceMode] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
   const [depositMethod, setDepositMethod] = useState(branches[0]?.paymentMethods[0] ?? "CASH");
@@ -109,7 +112,11 @@ export function PosLensOrderForm({
   const currentBranch = branches.find((branch) => branch.id === branchId);
   const depositMethods = currentBranch?.paymentMethods.length ? currentBranch.paymentMethods : ["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"];
   const depositBankAccounts = bankAccounts.filter((account) => account.currencyCode === currencyCode && (account.branchId === null || account.branchId === branchId));
-  const lensTotal = selectedFamily?.lensSourcingType === "CUSTOM_MADE" ? Number(pricedLens?.total ?? 0) : match ? match.availability.options.length
+  const lensTotal = selectedFamily?.lensSourcingType === "CUSTOM_MADE"
+    ? manualPriceMode
+      ? Number(manualPairSellingPrice || 0) * (1 + Number(selectedFamily.taxRate) / 100)
+      : Number(pricedLens?.total ?? 0)
+    : match ? match.availability.options.length
     ? match.availability.options.reduce((total, option) => total + Number(option.unitPrice || match.family.retailPrice) * option.quantity, 0)
     : Number(match.family.retailPrice) * 2
     : 0;
@@ -239,7 +246,7 @@ export function PosLensOrderForm({
         prescriptionId,
         lensFamilyId,
         pricingCharacteristics: pricingChoices,
-        manualPricingException: activePricingFailure ? {
+        manualPricingException: manualPriceMode || (activePricingFailure && !pricedLens) ? {
           pairSellingPrice: manualPairSellingPrice,
           supplierOfferDetails,
         } : undefined,
@@ -287,12 +294,23 @@ export function PosLensOrderForm({
             </div>
             <button type="button" className="secondary-button action-button" disabled={busy || !customerId || !branchId} onClick={savePrescription}><ClipboardList size={14}/>{busy ? "Saving..." : "Save prescription"}</button>
           </div>}
-          <label>Lens family<SearchableSelect ariaLabel="Lens family" required placeholder="Select optical lens family" value={lensFamilyId} options={lensFamilies.map((family) => ({ value: family.id, label: `${family.name} · ${family.manufacturer ?? "Manufacturer not set"}`, keywords: family.sku }))} onChange={(value) => { setLensFamilyId(value); setMatch(null); setPricedLens(null); setPricingFailure(null); setManualPairSellingPrice(""); setSupplierOfferDetails(""); setPricingChoices({ baseTypeCode: "", materialCode: "", indexCode: "", tintCode: "", coatingCodes: [], customOptionCodes: [], fittingFeeCode: "" }); setProfessionalReviewConfirmed(false); }}/></label>
+          <label>Lens family<SearchableSelect ariaLabel="Lens family" required placeholder="Select optical lens family" value={lensFamilyId} options={lensFamilies.map((family) => ({ value: family.id, label: `${family.name} · ${family.manufacturer ?? "Manufacturer not set"}`, keywords: family.sku }))} onChange={(value) => { setLensFamilyId(value); setMatch(null); setPricedLens(null); setPricingFailure(null); setManualPairSellingPrice(""); setSupplierOfferDetails(""); setManualPriceMode(false); setPricingChoices({ baseTypeCode: "", materialCode: "", indexCode: "", tintCode: "", coatingCodes: [], customOptionCodes: [], fittingFeeCode: "" }); setProfessionalReviewConfirmed(false); }}/></label>
           {selectedFamily && <div className="pos-lens-family-details"><strong>{selectedFamily.sku} · {selectedFamily.lensSourcingType?.replaceAll("_", " ")}</strong>{selectedFamily.lensSourcingType !== "CUSTOM_MADE" && <><span>Base lens price {formatMoney(selectedFamily.retailPrice)}</span>{selectedFamily.specifications.map((spec) => <span key={spec.key}>{spec.key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}: {spec.value}</span>)}</>}</div>}
           {selectedFamily?.lensSourcingType === "CUSTOM_MADE" && <div className="pos-lens-family-details span-two">
             <strong>Made on demand lens characteristics</strong>
             <p><LocalizedText>Lens material, index, coatings and supplier options are separate from prescription values. Choose the supplier-offer characteristics even when they are not written on the prescription.</LocalizedText></p>
             {selectedFamily.specifications.length > 0 && <div><strong><LocalizedText>Supplier offer properties</LocalizedText></strong>{selectedFamily.specifications.map((spec) => <span key={spec.key}>{spec.key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}: {spec.value}</span>)}</div>}
+            {canOverridePrices && <label className="check-row"><input type="checkbox" checked={manualPriceMode} onChange={(event) => { setManualPriceMode(event.target.checked); setPricedLens(null); setPricingFailure(null); setMessage(""); }}/><LocalizedText>Enter manual pair selling price instead of using the pricing matrix</LocalizedText></label>}
+            {manualPriceMode && canOverridePrices ? <div className="panel span-two">
+              <p><LocalizedText>Select the lens family, enter the agreed pair price, and continue. The price is before tax; actual supplier cost remains pending until recorded on the invoice.</LocalizedText></p>
+              <label>{t("Pair selling price before tax")} ({currencyCode})
+                <input required type="number" min="0.01" max="999999999999.99" step="0.01" value={manualPairSellingPrice} onChange={(event) => setManualPairSellingPrice(event.target.value)} />
+              </label>
+              <label>{t("Supplier offer properties or quote details")}
+                <textarea maxLength={1500} rows={3} value={supplierOfferDetails} onChange={(event) => setSupplierOfferDetails(event.target.value)} placeholder={t("Record lens characteristics from the supplier offer, if available.")}/>
+              </label>
+              <p><LocalizedText>The invoice will show the manual selling price and keep profit pending until actual cost is recorded.</LocalizedText></p>
+            </div> : <>
             {(["BASE_TYPE", "MATERIAL", "INDEX", "TINT"] as const).map((category) => {
               const key = category === "BASE_TYPE" ? "baseTypeCode" : category === "MATERIAL" ? "materialCode" : category === "INDEX" ? "indexCode" : "tintCode";
               const options = pricingOptions(category);
@@ -306,13 +324,13 @@ export function PosLensOrderForm({
               <strong><LocalizedText>Pricing matrix rule missing</LocalizedText>: {activePricingFailure.missingCategory}</strong>
               <p>{activePricingFailure.message}</p>
               <p><LocalizedText>You may continue with the agreed selling price. The seller does not need to know supplier cost; cost and profit will remain pending until accounting records the supplier cost.</LocalizedText></p>
-              <label>{t("Pair selling price before tax")} ({currencyCode})
+              {canOverridePrices ? <><label>{t("Pair selling price before tax")} ({currencyCode})
                 <input required type="number" min="0.01" step="0.01" value={manualPairSellingPrice} onChange={(event) => setManualPairSellingPrice(event.target.value)} />
               </label>
               <label>{t("Supplier offer properties or quote details")}
                 <textarea maxLength={1500} rows={3} value={supplierOfferDetails} onChange={(event) => setSupplierOfferDetails(event.target.value)} placeholder={t("Record lens characteristics from the supplier offer, if available.")}/>
-              </label>
-              <p><LocalizedText>A pricing-matrix and accounting follow-up task will be linked to this order and invoice.</LocalizedText></p>
+              </label></> : <p><LocalizedText>You do not have permission to enter a manual selling price. Ask a manager to price this lens or grant the price override permission.</LocalizedText></p>}
+              <p><LocalizedText>An accounting follow-up task will be linked to this order and invoice.</LocalizedText></p>
             </div>}
             {pricedLens && <div className="pos-lens-family-details">
               <strong><LocalizedText>Calculated price breakdown</LocalizedText></strong>
@@ -326,6 +344,7 @@ export function PosLensOrderForm({
               <strong><LocalizedText>Total</LocalizedText> · {formatMoney(pricedLens.total)}</strong>
               {pricedLens.appliedVersions.map((version) => <small key={`${version.matrixName}-${version.version}`}><LocalizedText>Pricing source</LocalizedText>: {version.matrixName} · v{version.version}</small>)}
             </div>}
+            </>}
           </div>}
           <label>Minimum lens diameter (mm)<input type="number" min="1" step="0.1" value={minimumDiameter} onChange={(event) => { setMinimumDiameter(event.target.value); setMatch(null); setProfessionalReviewConfirmed(false); }} required/><small>Enter the measured requirement. Unspecified stock diameter is not treated as a match.</small></label>
           <label>Frame<SearchableSelect ariaLabel="Frame" placeholder="Customer-provided frame / no frame" value={frameProductId} options={[{ value: "", label: "Customer-provided frame / no frame" }, ...frames.map((frame) => ({ value: frame.id, label: `${frame.sku} · ${frame.name}` }))]} onChange={(value) => { setFrameProductId(value); setFrameVariantId(""); }}/></label>
@@ -347,7 +366,7 @@ export function PosLensOrderForm({
           <div className="pos-lens-review"><label><input type="checkbox" checked={professionalReviewConfirmed} onChange={(event) => setProfessionalReviewConfirmed(event.target.checked)}/><CheckCircle2 size={15}/>A qualified optical professional has verified this prescription and the selected lens family.</label></div>
         </section>}
         {message && <p className={failed ? "form-error" : "form-success"} role={failed ? "alert" : "status"}>{message}</p>}
-        <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary-button action-button" disabled={busy || !match?.availability.fulfillment || !professionalReviewConfirmed || manualPrescription || (selectedFamily?.lensSourcingType === "CUSTOM_MADE" && !pricedLens && (!activePricingFailure || !/^\d+(?:\.\d{1,2})?$/.test(manualPairSellingPrice) || Number(manualPairSellingPrice) <= 0))}>{busy ? "Creating order..." : "Confirm order and reserve stock"}</button></div>
+        <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary-button action-button" disabled={busy || !match?.availability.fulfillment || !professionalReviewConfirmed || manualPrescription || (selectedFamily?.lensSourcingType === "CUSTOM_MADE" && (manualPriceMode ? !/^\d+(?:\.\d{1,2})?$/.test(manualPairSellingPrice) || Number(manualPairSellingPrice) <= 0 : !pricedLens && (!activePricingFailure || !canOverridePrices || !/^\d+(?:\.\d{1,2})?$/.test(manualPairSellingPrice) || Number(manualPairSellingPrice) <= 0)))}>{busy ? "Creating order..." : "Confirm order and reserve stock"}</button></div>
       </form>
     </section>
   </div>;

@@ -256,6 +256,14 @@ button, input, select, textarea { font: inherit; }
 .invoice-totals-panel .invoice-total-line strong { color:#16334a; font-size:15px; }
 .invoice-totals-panel .invoice-balance-line { border:0; color:#b44b43; font-weight:800; }
 .invoice-totals-panel .invoice-balance-line strong { color:#b44b43; font-size:16px; }
+.invoice-totals-panel>.invoice-cost-summary { display:block; padding:12px 0 0; border:0; }
+.invoice-cost-summary>div { display:flex; justify-content:space-between; gap:15px; padding:8px 0; border-bottom:1px solid #edf1f5; color:#536b7e; font-size:12px; }
+.invoice-cost-summary>div strong { color:#263f54; white-space:nowrap; }
+.invoice-cost-summary>small { display:block; padding:7px 0; color:#718596; font-size:11px; }
+.invoice-cost-entry { display:block!important; padding-top:10px!important; border:0!important; }
+.invoice-cost-mode { display:flex; flex-wrap:wrap; gap:7px; padding:6px 0 10px; }
+.invoice-cost-mode .active { border-color:#1d67b3; color:#14558f; background:#edf6ff; }
+.invoice-cost-entry .invoice-advance-form { padding-top:4px; }
 .invoice-order-card { display:flex; justify-content:space-between; align-items:center; gap:16px; }
 .invoice-order-card p,.invoice-payments-panel .panel-head p { color:#7b8c9b; font-size:11px; margin:6px 0 0; }
 .invoice-items-panel .panel-head,.invoice-payments-panel .panel-head,.invoice-returns-panel .panel-head { justify-content:space-between; gap:12px; }

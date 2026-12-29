@@ -382,11 +382,11 @@ OPTICAL ORDER AND LENS FLOW
   ranges, custom options and fitting fees.
 - Range selection and lens calculations are server-side. Uncovered required
   ranges or inconsistent published currencies block a normal quote.
-- A manual pre-tax pair price may be used for a custom lens only when a required
-  matrix rule is missing. Supplier offer details, selected characteristics,
-  prescription and price are snapshotted. An audited pricing-matrix follow-up
-  is created, supplier cost remains pending, and profit reporting excludes the
-  unresolved sale.
+- Authorized price-override users may choose a manual pre-tax pair price for a
+  custom lens without configuring all pricing-matrix rules. Supplier offer
+  details, selected characteristics when supplied, prescription and price are
+  snapshotted. An audited cost follow-up is created; supplier cost remains
+  pending until entered on the invoice.
 - Custom-lens supplier procurement has quote, independent approval, purchase
   order, receipt and specification-verification steps. Supplier quote fields
   include reference, lead time, exchange rate and processing-cost treatment.
@@ -408,6 +408,11 @@ AD-HOC PRODUCT ACCOUNTING
 - The line has no fake product ID; it does not decrement inventory.
 - The invoice line stores an explicit product type, tax/pricing snapshot and
   pending-cost state. It is not treated as confirmed zero-cost profit.
+- Authorized finance, accounting or price-management users can record costs
+  for individual invoice lines, including catalog products whose catalog cost
+  is incomplete, or switch to one invoice-level pre-tax cost total. The total
+  is stored separately, audited and used for invoice/dashboard gross-profit
+  estimates without inventing a cost allocation for each product.
 - A POS_PRODUCT_CATALOG_LINK task is tied to invoice, optical order (when
   present), and pending invoice item IDs.
 - An authorized manager links each line to an active matching product type and
@@ -470,7 +475,7 @@ RECENT MOBILE OPTICAL/ACCOUNTING EXTENSIONS
   made-to-order lenses; missing rules return a structured missing-category
   response.
 - POST /api/mobile/v1/prescription-lens-orders: create prescription-driven
-  lens order; manual pair price is permitted only with a missing matrix rule.
+  lens order; server pricing and permissions remain authoritative.
 - GET /api/mobile/v1/orders/{id}/invoice: order invoice totals and line link/
   cost-pending state, without leaking cost to ordinary sellers.
 - POST /api/mobile/v1/sale-items/{id}/catalog-link: link a pending invoice line

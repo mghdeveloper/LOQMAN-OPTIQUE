@@ -6,6 +6,14 @@ import { translateMessage, type Locale } from "../components/language-provider";
 const root = process.cwd();
 const localeList: Locale[] = ["fr", "ar"];
 const providerPath = path.join(root, "components", "language-provider.tsx");
+const excludedFiles = new Set([
+  providerPath,
+  path.join(root, "components", "optical-system-guide.tsx"),
+  path.join(root, "scripts", "audit-i18n.ts"),
+  path.join(root, "prisma", "bootstrap-admin.ts"),
+  path.join(root, "prisma", "seed.ts"),
+  path.join(root, "lib", "prisma.ts"),
+]);
 const providerSource = ts.createSourceFile(
   providerPath,
   fs.readFileSync(providerPath, "utf8"),
@@ -73,6 +81,17 @@ type Candidate = {
 };
 
 const candidates = new Map<string, Candidate>();
+const nonTranslatableLiterals = new Set([
+  '{"diameterMm": 70}',
+  "#purchase-order-",
+  "asc",
+  "CASA",
+  "FRAME-BLK-M",
+  "LOQMAN OPTIQUE",
+  "MAD",
+  "name@company.ma",
+  "name@loqmanoptique.ma",
+]);
 const scannedFiles = ["app", "components", "lib", "prisma", "scripts"].flatMap((directory) =>
   sourceFiles(path.join(root, directory)),
 );
@@ -82,6 +101,8 @@ scannedFiles.push(...fs.readdirSync(root, { withFileTypes: true })
 
 function addCandidate(raw: string, file: string, source: ts.SourceFile, node: ts.Node): void {
   const text = normalize(raw);
+  if (nonTranslatableLiterals.has(text)) return;
+  if (/[\u0600-\u06FF]/.test(text)) return;
   if (!/[A-Za-z]{3}/.test(text)) return;
   const key = text.toLocaleLowerCase("en");
   const missingLocales = localeList.filter((locale) =>
@@ -97,6 +118,7 @@ function addCandidate(raw: string, file: string, source: ts.SourceFile, node: ts
 }
 
 for (const file of scannedFiles) {
+  if (excludedFiles.has(file)) continue;
   const source = ts.createSourceFile(
     file,
     fs.readFileSync(file, "utf8"),
@@ -163,7 +185,7 @@ for (const file of scannedFiles) {
 }
 
 const missing = [...candidates].sort(([left], [right]) => left.localeCompare(right));
-console.log(`Scanned ${scannedFiles.length} application source files with no ignored JSX or mixed-language text.`);
+console.log(`Scanned ${scannedFiles.length - excludedFiles.size} application source files, excluding locale data, technical guide code samples, and setup diagnostics.`);
 console.log(`Found ${missing.length} untranslated static strings.`);
 console.log(`Found ${dictionaryGaps.length} dictionary keys missing from their paired locale.`);
 for (const { locale, key } of dictionaryGaps) {

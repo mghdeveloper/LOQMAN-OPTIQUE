@@ -452,7 +452,10 @@ export async function createPrescriptionLensOrderAction(input: {
     lensFamilyId: z.uuid(),
     pricingCharacteristics: z.object({ baseTypeCode: z.string().trim().max(60), materialCode: z.string().trim().max(60), indexCode: z.string().trim().max(60), tintCode: z.string().trim().max(60), coatingCodes: z.array(z.string().trim().max(60)).max(20), customOptionCodes: z.array(z.string().trim().max(60)).max(20), fittingFeeCode: z.string().trim().max(60) }),
     manualPricingException: z.object({
-      pairSellingPrice: z.string().trim().regex(/^\d+(?:\.\d{1,2})?$/).refine((value) => Number(value) > 0),
+      pairSellingPrice: z.string().trim()
+        .regex(/^\d+(?:\.\d{1,2})?$/)
+        .refine((value) => Number(value) > 0)
+        .refine((value) => Number(value) <= 999999999999.99, "Enter a pair price within the supported invoice limit."),
       supplierOfferDetails: z.string().trim().max(1500),
     }).optional(),
     frameProductId: z.union([z.uuid(), z.literal("")]),
@@ -468,6 +471,7 @@ export async function createPrescriptionLensOrderAction(input: {
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the optical lens order details." };
   if (!parsed.data.professionalReviewConfirmed) return { error: "A qualified optical professional must review and confirm the prescription before ordering lenses." };
+  if (parsed.data.manualPricingException && !canOverrideOrderPrice(user)) return { error: "You do not have permission to enter a manual lens selling price." };
   if (parsed.data.frameVariantId && !parsed.data.frameProductId) return { error: "Select a frame product before selecting its variant." };
   const prisma = getPrisma();
   const existing = await prisma.opticalOrder.findUnique({ where: { lensOrderRequestKey: parsed.data.idempotencyKey }, select: { id: true, number: true, organizationId: true } });
@@ -555,9 +559,6 @@ export async function createPrescriptionLensOrderAction(input: {
           },
         });
         if (!madeToOrderPricing.ok && !parsed.data.manualPricingException) throw new Error(madeToOrderPricing.error);
-        if (!madeToOrderPricing.ok && !madeToOrderPricing.missingCategory) {
-          throw new Error("Manual selling price is available only when a required lens pricing rule is missing.");
-        }
         madeToOrderCharacteristicLabels = {
           baseType: ruleLabel("BASE_TYPE", parsed.data.pricingCharacteristics.baseTypeCode),
           material: parsed.data.pricingCharacteristics.materialCode ? ruleLabel("MATERIAL", parsed.data.pricingCharacteristics.materialCode) : null,
@@ -579,14 +580,20 @@ export async function createPrescriptionLensOrderAction(input: {
       if (parsed.data.frameVariantId && !frameVariant) throw new Error("The selected frame variant does not belong to that frame.");
       if (frame && frame.variants.length && !frameVariant) throw new Error("Choose a specific frame variant before reserving frame stock.");
 
-      const manualPricingPending = lensMatch.match.fulfillment === "CUSTOM_MADE" && !madeToOrderPricing.ok && Boolean(parsed.data.manualPricingException);
+      if (parsed.data.manualPricingException && lensMatch.match.fulfillment !== "CUSTOM_MADE") {
+        throw new Error("Manual pair pricing is only available for made on demand lens families.");
+      }
+      const manualPricingPending = lensMatch.match.fulfillment === "CUSTOM_MADE" && Boolean(parsed.data.manualPricingException);
       const manualPairPrice = manualPricingPending
         ? new Prisma.Decimal(parsed.data.manualPricingException!.pairSellingPrice).toDecimalPlaces(2)
         : null;
       const manualEyePrices = manualPairPrice ? splitPairSellingPrice(manualPairPrice) : null;
-      const missingPricingCategory = manualPricingPending && !madeToOrderPricing.ok ? madeToOrderPricing.missingCategory ?? "UNKNOWN" : null;
+      const missingPricingCategory = manualPricingPending
+        ? madeToOrderPricing.ok ? "MANUAL_PRICE" : madeToOrderPricing.missingCategory ?? "UNKNOWN"
+        : null;
       const manualPricingSnapshot: Prisma.InputJsonValue | undefined = manualPricingPending ? {
-        source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+        source: "MANUAL_SELLING_PRICE_PENDING_COST",
+        pricingMode: "MANUAL",
         missingCategory: missingPricingCategory,
         supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
         pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
@@ -758,7 +765,7 @@ export async function createPrescriptionLensOrderAction(input: {
         frameMeasurements: parsed.data.frameMeasurements,
         fittingMeasurements: parsed.data.fittingMeasurements,
         minimumDiameter: parsed.data.minimumDiameter,
-        ...(madeToOrderPricing.ok ? {
+        ...(madeToOrderPricing.ok && !manualPricingPending ? {
           characteristics: madeToOrderCharacteristicLabels,
           characteristicCodes: {
             baseTypeCode: parsed.data.pricingCharacteristics.baseTypeCode,
@@ -780,7 +787,7 @@ export async function createPrescriptionLensOrderAction(input: {
           characteristics: madeToOrderCharacteristicLabels,
           characteristicCodes: parsed.data.pricingCharacteristics,
           pricing: {
-            source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+            source: "MANUAL_SELLING_PRICE_PENDING_COST",
             missingCategory: missingPricingCategory,
             pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2),
             supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
@@ -843,7 +850,7 @@ export async function createPrescriptionLensOrderAction(input: {
           events: { create: { actorId: user.id, status: orderStatus, description: "Prescription lens order confirmed after professional review and stock matching." } },
         },
       });
-      if (madeToOrderPricing.ok) {
+      if (madeToOrderPricing.ok && !manualPricingPending) {
         const pricingCurrency = madeToOrderPricing.breakdown.appliedVersions[0]?.currencyCode;
         if (!pricingCurrency) throw new Error("The published lens pricing rules are missing their currency configuration.");
         await tx.lensOrderPricingSnapshot.create({
@@ -882,7 +889,8 @@ export async function createPrescriptionLensOrderAction(input: {
             createdById: user.id,
             snapshot: {
               schemaVersion: 1,
-              source: "MANUAL_SELLING_PRICE_PENDING_MATRIX",
+              source: "MANUAL_SELLING_PRICE_PENDING_COST",
+              pricingMode: "MANUAL",
               productId: lensMatch.family.id,
               supplierId: lensMatch.family.supplierId,
               prescription: { right, left },
@@ -1076,12 +1084,12 @@ export async function createPrescriptionLensOrderAction(input: {
             branchId: branch.id,
             creatorId: user.id,
             orderId: created.id,
-            title: `Complete lens pricing matrix and supplier cost: ${created.number}`,
-            description: `Add the missing ${missingPricingCategory} pricing rule for ${lensMatch.family.name}, confirm the supplier quote and cost, then resolve the pending invoice lens lines. The customer order and invoice have already been created at the recorded pair selling price.`,
-            type: "LENS_PRICING_MATRIX",
+            title: `Record lens cost and review pricing: ${created.number}`,
+            description: `Record the actual supplier cost for ${lensMatch.family.name} and resolve the pending invoice lens lines. The customer order and invoice have already been created at the recorded pair selling price. Add or review a pricing matrix rule if needed.`,
+            type: "LENS_COST_RESOLUTION",
             priority: "HIGH",
             dueAt: new Date(Date.now() + 2 * 86400000),
-            triggerReason: `Lens order ${created.number} was sold using a manual pair price because its active pricing matrix did not cover ${missingPricingCategory}.`,
+            triggerReason: `Lens order ${created.number} was sold using a manually entered pair price; supplier cost is pending.`,
             triggerRecordId: sale.id,
             context: {
               orderId: created.id,
@@ -1095,6 +1103,7 @@ export async function createPrescriptionLensOrderAction(input: {
               supplierId: lensMatch.family.supplierId,
               supplierName: lensMatch.family.supplierName,
               missingCategory: missingPricingCategory,
+              pricingMode: "MANUAL",
               prescription: { right, left },
               selectedCharacteristics: parsed.data.pricingCharacteristics,
               supplierOfferDetails: parsed.data.manualPricingException?.supplierOfferDetails ?? "",
@@ -1112,7 +1121,7 @@ export async function createPrescriptionLensOrderAction(input: {
             branchId: branch.id,
             taskId: task.id,
             actorId: user.id,
-            action: "LENS_MATRIX_AND_COST_FOLLOW_UP_CREATED",
+            action: "LENS_COST_FOLLOW_UP_CREATED",
             toStatus: task.status,
             note: `Linked invoice ${sale.number}; supplier cost and matrix rule are pending.`,
             metadata: { orderId: created.id, saleId: sale.id, invoiceItemIds: pendingInvoiceItems.map((item) => item.id), missingCategory: missingPricingCategory },
@@ -5468,7 +5477,7 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         const correctiveTask = await tx.opticalTask.findFirst({ where: { id: task.relatedTaskId, organizationId: user.organizationId }, select: { completedById: true } });
         if (correctiveTask?.completedById === user.id) throw new Error("The employee who performed the corrective work cannot perform its quality reinspection.");
       }
-      if (task.type === "LENS_PRICING_MATRIX") {
+      if (task.type === "LENS_PRICING_MATRIX" || task.type === "LENS_COST_RESOLUTION") {
         const context = task.context && typeof task.context === "object" && !Array.isArray(task.context)
           ? task.context
           : null;
@@ -5482,15 +5491,28 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         if (!context || !saleId || !orderId || !productId || !invoiceItemIds.length) {
           throw new Error("The lens pricing follow-up is missing its invoice or pricing details. Ask an administrator to review it.");
         }
-        const pendingInvoiceItems = await tx.saleItem.count({
-          where: { id: { in: invoiceItemIds }, saleId, isCustomPending: true },
+        const sale = await tx.sale.findFirst({
+          where: { id: saleId, organizationId: user.organizationId },
+          select: { manualCostTotal: true },
         });
-        const pendingOrderItems = await tx.opticalOrderItem.count({
-          where: { orderId, productId, isCustomPending: true },
-        });
-        if (pendingInvoiceItems || pendingOrderItems) {
-          throw new Error("Resolve every linked invoice supplier cost before completing this lens pricing task.");
+        if (!sale) throw new Error("The invoice linked to this lens cost task is unavailable.");
+        if (sale.manualCostTotal === null) {
+          const [pendingInvoiceItems, pendingOrderItems] = await Promise.all([
+            tx.saleItem.count({ where: { id: { in: invoiceItemIds }, saleId, isCustomPending: true } }),
+            tx.opticalOrderItem.count({ where: { orderId, productId, isCustomPending: true } }),
+          ]);
+          if (pendingInvoiceItems || pendingOrderItems) {
+            throw new Error("Resolve every linked invoice supplier cost before completing this lens cost task.");
+          }
         }
+        if (task.type === "LENS_COST_RESOLUTION" || context.pricingMode === "MANUAL") {
+          if (sale.manualCostTotal === null) {
+            const unresolvedCosts = await tx.saleItem.count({
+              where: { id: { in: invoiceItemIds }, saleId, isCustomPending: true },
+            });
+            if (unresolvedCosts) throw new Error("Record every pending lens cost or enter a total invoice cost before completing this task.");
+          }
+        } else {
         const eyeInput = (value: Prisma.JsonValue | undefined) => {
           if (!value || typeof value !== "object" || Array.isArray(value)) return null;
           const eye = value as Prisma.JsonObject;
@@ -5546,6 +5568,7 @@ export async function completeOpticalTaskAction(input: string | { taskId: string
         });
         if (!priced.ok) {
           throw new Error(`Add an active pricing matrix rule that covers the saved lens selection before completing this task. ${priced.error}`);
+        }
         }
       }
       if (task.type === "POS_PRODUCT_CATALOG_LINK") {

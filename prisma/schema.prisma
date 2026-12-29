@@ -1343,6 +1343,7 @@ model Sale {
   paidAmount        Decimal                    @default(0) @db.Decimal(14, 2)
   balanceAmount     Decimal                    @default(0) @db.Decimal(14, 2)
   costAmount        Decimal                    @default(0) @db.Decimal(14, 2)
+  manualCostTotal   Decimal?                   @db.Decimal(14, 2)
   currencyCode      String                     @default("MAD")
   exchangeRate      Decimal                    @default(1) @db.Decimal(18, 8)
   status            String                     @default("COMPLETED")

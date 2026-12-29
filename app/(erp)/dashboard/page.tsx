@@ -116,19 +116,19 @@ export default async function DashboardPage({ searchParams }: {
       SELECT COUNT(*)::int AS count,
         COALESCE(SUM(s."total" * s."exchangeRate"), 0)::numeric AS total,
         COALESCE(SUM(s."subtotal" * s."exchangeRate"), 0)::numeric AS net,
-        COALESCE(SUM(s."costAmount" * s."exchangeRate"), 0)::numeric AS cost,
+        COALESCE(SUM(COALESCE(s."manualCostTotal", s."costAmount") * s."exchangeRate"), 0)::numeric AS cost,
         COALESCE(SUM(CASE WHEN NOT EXISTS (
           SELECT 1 FROM "SaleItem" pending
           WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
-        ) THEN s."subtotal" * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedNet",
+        ) OR s."manualCostTotal" IS NOT NULL THEN s."subtotal" * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedNet",
         COALESCE(SUM(CASE WHEN NOT EXISTS (
           SELECT 1 FROM "SaleItem" pending
           WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
-        ) THEN s."costAmount" * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedCost",
+        ) OR s."manualCostTotal" IS NOT NULL THEN COALESCE(s."manualCostTotal", s."costAmount") * s."exchangeRate" ELSE 0 END), 0)::numeric AS "resolvedCost",
         COUNT(*) FILTER (WHERE EXISTS (
           SELECT 1 FROM "SaleItem" pending
           WHERE pending."saleId" = s."id" AND pending."isCustomPending" = TRUE
-        ))::int AS "pendingCostSales"
+        ) AND s."manualCostTotal" IS NULL)::int AS "pendingCostSales"
       FROM "Sale" s WHERE ${salesWhere(range)}
     `);
     return rows[0] ?? { count: 0, total: zero(), net: zero(), cost: zero(), resolvedNet: zero(), resolvedCost: zero(), pendingCostSales: 0 };

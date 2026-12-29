@@ -45,6 +45,7 @@ import { SystemSettingsWorkspace } from "@/components/system-settings-workspace"
 import { INSURANCE_TAX_SOURCE_TYPE } from "@/lib/insurance-tax";
 import { getFinanceDateRange } from "@/lib/finance-date-range";
 import { calculateCashSessionBalance, calculateMovementTotals, calculateOutstandingBalance, calculateSimplifiedOperatingResult } from "@/lib/finance-metrics";
+import { canOverrideOrderPrice } from "@/lib/optical-workflow-permissions";
 
 export const instant = false;
 
@@ -1257,7 +1258,7 @@ export default async function ModulePage({ params, searchParams }: {
         canViewPrescriptions ? prisma.product.findMany({
           where: { organizationId: user.organizationId, status: "ACTIVE", productType: "OPHTHALMIC_LENS", lensSourcingType: { not: null } },
           select: {
-            id: true, sku: true, name: true, manufacturer: true, supplierId: true, lensSourcingType: true, retailPrice: true, lensProcessingFee: true,
+            id: true, sku: true, name: true, manufacturer: true, supplierId: true, lensSourcingType: true, retailPrice: true, taxRate: true, lensProcessingFee: true,
             manufacturerOption: { select: { name: true } },
             attributes: { select: { key: true, textValue: true, numberValue: true, booleanValue: true, masterData: { select: { name: true } } } },
           },
@@ -1323,6 +1324,7 @@ export default async function ModulePage({ params, searchParams }: {
           supplierId: family.supplierId,
           lensSourcingType: family.lensSourcingType,
           retailPrice: family.retailPrice.toString(),
+          taxRate: family.taxRate.toString(),
           processingFee: family.lensProcessingFee?.toString() ?? null,
           specifications: family.attributes.map((attribute) => ({
             key: attribute.key,
@@ -1339,6 +1341,7 @@ export default async function ModulePage({ params, searchParams }: {
         }))}
         canCreateOpticalOrder={canViewPrescriptions}
         canEditPrescriptions={canEditPrescriptions}
+        canOverridePrices={canOverrideOrderPrice(user)}
       />;
     }
   } else if (module === "orders" || module === "laboratory") {
@@ -2065,9 +2068,36 @@ export default async function ModulePage({ params, searchParams }: {
         prisma.expense.findMany({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { incurredAt: dateFilter } : {}) }, orderBy: { incurredAt: "desc" }, take: 250 }),
         prisma.cashSession.findMany({ where: { organizationId: user.organizationId, ...branchFilter, OR: [{ status: { in: ["OPEN", "PENDING_APPROVAL"] } }, ...(dateFilter ? [{ openedAt: dateFilter }] : [])] }, include: { branch: { select: { name: true } }, openedBy: { select: { fullName: true } }, movements: { orderBy: { createdAt: "asc" } } }, orderBy: { openedAt: "desc" }, take: 100 }),
         prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { total: true } }),
-        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { none: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { costAmount: true } }),
-        prisma.sale.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { none: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, _sum: { total: true } }),
-        prisma.sale.count({ where: { organizationId: user.organizationId, ...branchFilter, status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] }, items: { some: { isCustomPending: true } }, ...(dateFilter ? { createdAt: dateFilter } : {}) } }),
+        prisma.sale.findMany({
+          where: {
+            organizationId: user.organizationId,
+            ...branchFilter,
+            status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+            OR: [{ manualCostTotal: { not: null } }, { items: { none: { isCustomPending: true } } }],
+            ...(dateFilter ? { createdAt: dateFilter } : {}),
+          },
+          select: { costAmount: true, manualCostTotal: true },
+        }),
+        prisma.sale.aggregate({
+          where: {
+            organizationId: user.organizationId,
+            ...branchFilter,
+            status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+            OR: [{ manualCostTotal: { not: null } }, { items: { none: { isCustomPending: true } } }],
+            ...(dateFilter ? { createdAt: dateFilter } : {}),
+          },
+          _sum: { total: true },
+        }),
+        prisma.sale.count({
+          where: {
+            organizationId: user.organizationId,
+            ...branchFilter,
+            status: { notIn: ["VOID", "CANCELLED", "REFUNDED"] },
+            manualCostTotal: null,
+            items: { some: { isCustomPending: true } },
+            ...(dateFilter ? { createdAt: dateFilter } : {}),
+          },
+        }),
         prisma.supplierInvoice.aggregate({ where: { organizationId: user.organizationId, ...branchFilter, status: { not: "VOID" }, ...(dateFilter ? { issuedAt: dateFilter } : {}) }, _sum: { baseCurrencyTotal: true } }),
         prisma.bankAccount.findMany({ where: accessibleBankAccountWhere, include: { branch: { select: { name: true } } }, orderBy: [{ branchId: "asc" }, { name: "asc" }] }),
         prisma.bankTransaction.groupBy({ by: ["bankAccountId"], where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) }, _sum: { amount: true } }),
@@ -2145,7 +2175,7 @@ export default async function ModulePage({ params, searchParams }: {
       ]);
       const zero = new Prisma.Decimal(0);
       const revenue = sales._sum.total ?? zero;
-      const costOfGoodsSold = salesCogs._sum.costAmount ?? zero;
+      const costOfGoodsSold = salesCogs.reduce((sum, sale) => sum.plus(sale.manualCostTotal ?? sale.costAmount), zero);
       const resolvedSalesRevenue = resolvedCostSales._sum.total ?? zero;
       const expenseTotal = (operatingExpenseEntries._sum.amount ?? zero).plus(legacyExpenseTotal._sum.amount ?? zero);
       const incomeTotal = otherIncomeEntries._sum.amount ?? zero;

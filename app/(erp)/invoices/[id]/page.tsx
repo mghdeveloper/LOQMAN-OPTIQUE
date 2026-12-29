@@ -4,6 +4,7 @@ import { InvoiceDetailWorkspace } from "@/components/invoice-detail-workspace";
 import { requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 import { getInvoicePaymentStatus } from "@/lib/invoice-status";
+import { getInvoiceCostSummary } from "@/lib/invoice-cost";
 
 export const instant = false;
 
@@ -81,6 +82,12 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
     || user.permissions.has("view_finances")
     || user.permissions.has("manage_prices")
     || user.permissions.has("manage_accounting");
+  const costSummary = getInvoiceCostSummary({
+    subtotal: sale.subtotal,
+    recordedCost: sale.costAmount,
+    manualCostTotal: sale.manualCostTotal,
+    hasPendingItemCosts: sale.items.some((item) => item.isCustomPending),
+  });
   const canLinkPendingProducts = user.roles.includes("Super Administrator")
     || user.permissions.has("manage_products")
     || user.permissions.has("manage_inventory")
@@ -120,6 +127,7 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
     canManageCredit={canManageCredit}
     canViewCosts={canViewCosts}
     canResolvePendingCosts={canResolvePendingCosts}
+    canRecordInvoiceCost={canResolvePendingCosts}
     canLinkPendingProducts={canLinkPendingProducts}
     suppliers={pendingCostSuppliers}
     catalogProducts={pendingLinkProducts}
@@ -156,6 +164,9 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
       discount: sale.discountAmount.toString(),
       tax: sale.tax.toString(),
       total: sale.total.toString(),
+      recordedCost: sale.costAmount.toString(),
+      manualCostTotal: sale.manualCostTotal?.toString() ?? null,
+      grossProfitEstimate: costSummary.grossProfit?.toString() ?? null,
       paid: sale.paidAmount.toString(),
       balance: sale.balanceAmount.toString(),
       items: sale.items.map((item) => {
