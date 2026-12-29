@@ -15,7 +15,7 @@ import {
 import { transitionUserAccessAction } from "@/app/onboarding-actions";
 import { SearchableSelect } from "@/components/searchable-select";
 import { useI18n } from "@/components/language-provider";
-import { ALL_WORKFLOW_PERMISSIONS } from "@/lib/optical-workflow-permissions";
+import { permissionAreaKey, permissionLabelKey, resourceForPermission } from "@/lib/permission-i18n";
 
 type Permission = { id: string; code: string; description: string | null };
 type UserRow = {
@@ -48,25 +48,6 @@ const actionColumns: { id: ActionColumn; label: string }[] = [
   { id: "view", label: "View" }, { id: "create", label: "Create" }, { id: "edit", label: "Edit" },
   { id: "delete", label: "Delete" }, { id: "approve", label: "Approve" }, { id: "export", label: "Export" },
 ];
-const resourceNames: Record<string, string> = {
-  dashboard: "Overview", branches: "Branches", products: "Products & pricing", inventory: "Inventory",
-  stock_transfers: "Stock transfers", suppliers: "Suppliers", purchase_orders: "Purchasing",
-  purchasing: "Purchasing", customers: "Customers", prescriptions: "Prescriptions", sales: "Sales & refunds",
-  account_requests: "Account requests", users: "Users & roles", finances: "Finance", payments: "Finance",
-  accounting: "Accounting", reports: "Reports", employees: "Human resources", audit_logs: "Audit logs",
-  company_settings: "Company settings", orders: "Customer orders", lab_jobs: "Laboratory",
-  appointments: "Appointments", returns: "Returns", notifications: "Notifications", all_branches: "Organization scope",
-  warehouses: "Warehouses", budgets: "Budgets", targets_commissions: "Targets & commissions",
-  commissions: "Targets & commissions", marketing_loyalty: "Marketing & loyalty", logistics: "Logistics",
-  workflows: "Workflow center", customer_support: "Customer support",
-};
-
-function resourceFor(code: string) {
-  if ((ALL_WORKFLOW_PERMISSIONS as readonly string[]).includes(code)) return "Optical workflow steps";
-  const resource = code.replace(/^(view|create|edit|manage|approve|export|invite|receive|adjust|transfer|delete)_/, "");
-  return resourceNames[resource] ?? resource.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
 function actionFor(code: string): ActionColumn {
   if (code.startsWith("view_")) return "view";
   if (code.startsWith("create_") || code.startsWith("invite_")) return "create";
@@ -79,10 +60,28 @@ function actionFor(code: string): ActionColumn {
 function groupPermissions(permissions: Permission[]) {
   const groups = new Map<string, Permission[]>();
   for (const permission of permissions) {
-    const resource = resourceFor(permission.code);
+    const resource = resourceForPermission(permission.code);
     groups.set(resource, [...(groups.get(resource) ?? []), permission]);
   }
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+
+function translatedPermissionLabel(code: string, t: (message: string) => string) {
+  const key = permissionLabelKey(code);
+  const translated = t(key);
+  if (translated !== key) return translated;
+  const humanized = code.replaceAll("_", " ");
+  if (humanized.startsWith("workflow step ")) {
+    const step = humanized.slice("workflow step ".length);
+    return `Workflow step: ${step.charAt(0).toUpperCase()}${step.slice(1)}`;
+  }
+  return `${humanized.charAt(0).toUpperCase()}${humanized.slice(1)}`;
+}
+
+function translatedPermissionArea(area: string, t: (message: string) => string) {
+  const key = permissionAreaKey(area);
+  const translated = t(key);
+  return translated === key ? area : translated;
 }
 
 function deviceLabel(userAgent: string | null) {
@@ -107,6 +106,11 @@ export function UserAccessManager({
 }) {
   const router = useRouter();
   const { t } = useI18n();
+  const roleLabel = (name: string) => {
+    const key = `System role: ${name}`;
+    const translated = t(key);
+    return translated === key ? name : translated;
+  };
   const [tab, setTab] = useState<"users" | "roles">("users");
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
@@ -224,7 +228,7 @@ export function UserAccessManager({
         <div className="user-access-avatar"><UserRoundCheck size={17}/></div>
         <div className="user-access-details">
           <strong>{user.fullName}</strong><span>{user.email} · {user.phone ?? "No phone"} · {user.position}</span>
-          <small>{user.branchNames.join(", ") || user.branch} · {user.roles.join(", ") || "No role"} · {user.onboardingStatus.replaceAll("_", " ")}</small>
+          <small>{user.branchNames.join(", ") || user.branch} · {user.roles.map(roleLabel).join(", ") || "No role"} · {user.onboardingStatus.replaceAll("_", " ")}</small>
           <small>User ID {user.id} · Created {new Date(user.createdAt).toLocaleDateString()}</small>
           <small>{user.activeSessions} active session{user.activeSessions === 1 ? "" : "s"} · Last login {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}</small>
           {!user.canManageAccount && <small className="scope-warning">This multi-branch account is managed by a group-wide administrator.</small>}
@@ -272,9 +276,9 @@ export function UserAccessManager({
           </div>
           {userWorkspaceOnly && !showAllWorkspacePermissions ? <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10, marginTop: 10 }}>
             {(workflowGroups[0]?.[1] ?? []).map((permission) => <div className="user-override" key={permission.id} title={permission.description ?? permission.code} style={{ padding: 10, border: "1px solid var(--line)", borderRadius: 10, background: "#fff" }}>
-              <strong style={{ display: "block", fontSize: 13 }}>{t(permission.code.replaceAll("_", " "))}</strong>
+              <strong style={{ display: "block", fontSize: 13 }}>{translatedPermissionLabel(permission.code, t)}</strong>
               {permission.description && <small style={{ display: "block", color: "#64748b", margin: "3px 0 8px" }}>{permission.description}</small>}
-              <div role="group" aria-label={`${t(permission.code.replaceAll("_", " "))} override`}>
+              <div role="group" aria-label={`${translatedPermissionLabel(permission.code, t)} override`}>
                 <button type="button" aria-pressed={userOverrides[permission.id] === null || userOverrides[permission.id] === undefined} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: null }))}>{t("Role")}</button>
                 <button type="button" aria-pressed={userOverrides[permission.id] === true} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: true }))}>{t("Allow")}</button>
                 <button type="button" aria-pressed={userOverrides[permission.id] === false} onClick={() => setUserOverrides((current) => ({ ...current, [permission.id]: false }))}>{t("Deny")}</button>
@@ -311,8 +315,8 @@ export function UserAccessManager({
         <label>Select role<SearchableSelect ariaLabel="Select role to configure" value={selectedRoleId} onChange={(roleId) => {
           setSelectedRoleId(roleId);
           setRolePermissionIds(roles.find((role) => role.id === roleId)?.permissionIds ?? []);
-        }} options={roles.map((role) => ({ value: role.id, label: `${role.name} · ${role.userCount} users` }))}/></label>
-        {selectedRole && <span>{selectedRole.description || "No role description"} · {selectedRole.userCount} assigned users</span>}
+        }} options={roles.map((role) => ({ value: role.id, label: `${roleLabel(role.name)} · ${role.userCount} ${t("users")}` }))}/></label>
+        {selectedRole && <span>{selectedRole.description || t("No role description")} · {selectedRole.userCount} {t("assigned users")}</span>}
       </div>
       {selectedRole && <div className="permission-matrix-wrap">
         {selectedRole.name === "Super Administrator" && <p className="notice">The Super Administrator role has full access and cannot be changed here.</p>}
@@ -336,13 +340,13 @@ function PermissionMatrix({
   return <div className="permission-matrix-scroll"><table className="permission-matrix">
     <thead><tr><th>{t("Permission area")}</th>{actionColumns.map((column) => <th key={column.id}>{t(column.label)}</th>)}</tr></thead>
     <tbody>{groups.map(([group, entries]) => <tr key={group}>
-      <th scope="row">{t(group)}</th>
+      <th scope="row">{translatedPermissionArea(group, t)}</th>
       {actionColumns.map((column) => {
         const cellPermissions = entries.filter((permission) => actionFor(permission.code) === column.id);
         return <td key={column.id}>
         {cellPermissions.length ? cellPermissions.map((permission) => mode === "role"
-          ? <label className="matrix-permission" key={permission.id} title={permission.description ?? permission.code}><input type="checkbox" checked={Boolean(values[permission.id])} onChange={(event) => onGrant?.(permission.id, event.target.checked)}/><span>{t(permission.code.replaceAll("_", " "))}</span></label>
-          : <div className="user-override" key={permission.id} title={permission.description ?? permission.code}><span>{t(permission.code.replaceAll("_", " "))}</span><div role="group" aria-label={`${t(permission.code.replaceAll("_", " "))} override`}>
+          ? <label className="matrix-permission" key={permission.id} title={permission.description ?? permission.code}><input type="checkbox" checked={Boolean(values[permission.id])} onChange={(event) => onGrant?.(permission.id, event.target.checked)}/><span>{translatedPermissionLabel(permission.code, t)}</span></label>
+          : <div className="user-override" key={permission.id} title={permission.description ?? permission.code}><span>{translatedPermissionLabel(permission.code, t)}</span><div role="group" aria-label={`${translatedPermissionLabel(permission.code, t)} override`}>
             <button type="button" aria-pressed={values[permission.id] === null || values[permission.id] === undefined} onClick={() => onOverride?.(permission.id, null)}>{t("Role")}</button>
             <button type="button" aria-pressed={values[permission.id] === true} onClick={() => onOverride?.(permission.id, true)}>{t("Allow")}</button>
             <button type="button" aria-pressed={values[permission.id] === false} onClick={() => onOverride?.(permission.id, false)}>{t("Deny")}</button>

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { translateMessage, type Locale } from "../components/language-provider";
+import { permissionI18nKeys } from "../lib/permission-i18n";
 
 const root = process.cwd();
 const localeList: Locale[] = ["fr", "ar"];
@@ -182,6 +183,16 @@ for (const file of scannedFiles) {
   }
 
   visit(source);
+}
+
+for (const key of permissionI18nKeys) {
+  const missingLocales = localeList.filter((locale) => translateMessage(locale, key) === key);
+  if (missingLocales.length > 0) {
+    candidates.set(key, {
+      locations: new Set(["lib/permission-i18n.ts (dynamic permission label)"]),
+      locales: missingLocales,
+    });
+  }
 }
 
 const missing = [...candidates].sort(([left], [right]) => left.localeCompare(right));
