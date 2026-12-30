@@ -1754,7 +1754,7 @@ export async function createOpticalOrderAction(input: {
     (branchTaxSettings as { standardRate: number }).standardRate >= 0 &&
     (branchTaxSettings as { standardRate: number }).standardRate <= 100
       ? new Prisma.Decimal((branchTaxSettings as { standardRate: number }).standardRate).toDecimalPlaces(2)
-      : new Prisma.Decimal(20);
+      : new Prisma.Decimal(0);
   const mappedLines = parsed.data.items.map((item) => {
     const product = item.productId ? productsById.get(item.productId) : null;
     const variant = item.variantId ? product?.variants.find((candidate) => candidate.id === item.variantId) : null;

@@ -95,7 +95,7 @@ function formatActiveTime(startedAt: string | null, events: { action: string; cr
   return hours ? `${hours}h ${remainder}m` : `${remainder}m`;
 }
 
-type WorkspaceBranch = { id: string; label: string; paymentMethods: string[] };
+type WorkspaceBranch = { id: string; label: string; defaultTaxRate?: number; paymentMethods: string[] };
 type WorkspaceAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 type WorkspaceEmployee = { id: string; label: string; branchId: string };
 type WorkspaceProduct = { id: string; sku: string; name: string; price: string; purchaseCost: string; taxRate: string; productType: string; lensSourcingType: string | null; inventoryTracked: boolean; inventory: { branchId: string; variantId: string | null; availableQuantity: number }[]; variants: { id: string; sku: string; color: string | null; size: string | null; price: string | null; purchaseCost: string | null; inventory: { branchId: string; availableQuantity: number }[] }[] };
@@ -1017,15 +1017,15 @@ export function MyWorkspace({
                 {task.instructions && <p className="my-workspace-warning"><strong><LocalizedText>Stage instructions</LocalizedText>:</strong> {task.instructions}</p>}
                 {task.status === "BLOCKED" && <p className="my-workspace-warning"><AlertTriangle size={15}/><LocalizedText>Waiting for earlier required stages to finish.</LocalizedText></p>}
                 {(task.readinessReasons?.length ?? 0) > 0 && <ul className="my-workspace-warning" aria-label="Workflow readiness requirements">
-                  {task.readinessReasons?.map((reason, index) => <li key={`${task.id}:readiness:${index}`}>{reason}</li>)}
+                  {task.readinessReasons?.map((reason, index) => <li key={`${task.id}:readiness:${index}`}>{t(reason)}</li>)}
                 </ul>}
                 {(task.dependencyRules?.length ?? 0) > 0 && <details className="my-workspace-dependencies">
                   <summary><LocalizedText>Task dependencies</LocalizedText> · {task.dependencyRules?.filter((dependency) => dependency.state === "SATISFIED" || dependency.state === "OVERRIDDEN").length}/{task.dependencyRules?.filter((dependency) => dependency.mandatory).length} <LocalizedText>required complete</LocalizedText></summary>
-                  <ul>{task.dependencyRules?.map((dependency) => <li key={dependency.id} className={`is-${(dependency.state ?? "missing").toLowerCase().replaceAll("_", "-")}`}><span aria-hidden="true">{dependency.state === "SATISFIED" || dependency.state === "OVERRIDDEN" ? "✓" : dependency.mandatory ? "!" : "○"}</span><span>{dependency.explanation}</span><small><LocalizedText>{dependency.state ?? "Not evaluated"}</LocalizedText></small></li>)}</ul>
+                  <ul>{task.dependencyRules?.map((dependency) => <li key={dependency.id} className={`is-${(dependency.state ?? "missing").toLowerCase().replaceAll("_", "-")}`}><span aria-hidden="true">{dependency.state === "SATISFIED" || dependency.state === "OVERRIDDEN" ? "✓" : dependency.mandatory ? "!" : "○"}</span><span>{t(dependency.explanation)}</span><small><LocalizedText>{dependency.state ?? "Not evaluated"}</LocalizedText></small></li>)}</ul>
                 </details>}
                 {canManageWorkflow && task.dependencyRules?.filter((dependency) => dependency.mandatory && dependency.state === "MISSING" && dependency.overridePermissions.length).map((dependency) => (
                   <div className="my-workspace-complete-step" key={`${task.id}:override:${dependency.id}`}>
-                    <p><LocalizedText>Formal exception review</LocalizedText>: {dependency.explanation}</p>
+                    <p><LocalizedText>Formal exception review</LocalizedText>: {t(dependency.explanation)}</p>
                     <button className="secondary-button" type="button" disabled={busy || !order.documents.length} onClick={() => {
                       const reason = window.prompt(t("Record the authorized override reason"));
                       const scope = window.prompt(t("Exception scope"));

@@ -53,7 +53,7 @@ import {
   type InlineOnDemandLensState,
 } from "@/components/inline-on-demand-lens-panel";
 
-type Branch = { id: string; label: string; isMainHub?: boolean; paymentMethods: string[] };
+type Branch = { id: string; label: string; isMainHub?: boolean; defaultTaxRate?: number; paymentMethods: string[] };
 type BankAccountOption = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 type LabWorkstationOption = { id: string; branchId: string; name: string; code: string };
 type OpticalTaskOption = { id: string; branchId: string; assigneeId: string | null; assignee: string | null; orderNumber: string | null; labJobNumber: string | null; title: string; description: string | null; type: string; status: string; priority: string; dueAt: string | null };
@@ -1108,36 +1108,72 @@ export function OrderForm({
   const [inlineLens, setInlineLens] = useState<InlineOnDemandLensState | null>(null);
   const inlineFamily = inlineLens?.mode === "REGISTERED" ? lensFamilies.find((family) => family.id === inlineLens.lensFamilyId) ?? null : null;
   const inlineLensEnabled = Boolean(lensFamilies.length > 0 || canUseUnregisteredLens);
-  const inlineLensTotalCents = (() => {
-    if (!inlineLens) return 0;
+  const selectedBranch = branches.find((branch) => branch.id === branchId);
+  const branchDefaultTaxRate =
+    typeof selectedBranch?.defaultTaxRate === "number" && Number.isFinite(selectedBranch.defaultTaxRate) && selectedBranch.defaultTaxRate >= 0
+      ? selectedBranch.defaultTaxRate
+      : 0;
+  const resolveProductTaxRate = (taxRate: string | null | undefined) => {
+    if (taxRate !== null && taxRate !== undefined && String(taxRate).trim() !== "") {
+      const parsedRate = Number(taxRate);
+      if (Number.isFinite(parsedRate) && parsedRate >= 0) return parsedRate;
+    }
+    return branchDefaultTaxRate;
+  };
+  const inlineLensAmounts = (() => {
+    if (!inlineLens) return { subtotalCents: 0, taxCents: 0 };
     if (inlineLens.mode === "UNREGISTERED") {
       const base = Number(inlineLens.pairSellingPrice) || 0;
-      return Math.round(base * 100) + Math.round(base * 20);
+      return {
+        subtotalCents: Math.round(base * 100),
+        taxCents: Math.round(base * branchDefaultTaxRate),
+      };
     }
-    if (!inlineFamily) return 0;
+    if (!inlineFamily) return { subtotalCents: 0, taxCents: 0 };
     if (inlineFamily.lensSourcingType === "CUSTOM_MADE") {
       if (inlineLens.manualPriceMode || (inlineLens.pricingFailure && canOverridePrices)) {
         const base = Number(inlineLens.pairSellingPrice) || 0;
-        const taxRate = Number(inlineFamily.taxRate) || 20;
-        return Math.round(base * 100) + Math.round(base * taxRate);
+        const taxRate = resolveProductTaxRate(inlineFamily.taxRate);
+        return {
+          subtotalCents: Math.round(base * 100),
+          taxCents: Math.round(base * taxRate),
+        };
       }
-      return Math.round((Number(inlineLens.pricedTotalInclTax) || 0) * 100);
+      const totalCents = Math.round((Number(inlineLens.pricedTotalInclTax) || 0) * 100);
+      const grossCents = inlineLens.pricedGrossSelling !== null
+        ? Math.round((Number(inlineLens.pricedGrossSelling) || 0) * 100)
+        : totalCents;
+      const taxCents = inlineLens.pricedTaxAmount !== null
+        ? Math.round((Number(inlineLens.pricedTaxAmount) || 0) * 100)
+        : Math.max(0, totalCents - grossCents);
+      return { subtotalCents: grossCents, taxCents };
     }
     const base = Number(inlineFamily.retailPrice) || 0;
     const fee = Number(inlineFamily.processingFee) || 0;
-    const taxRate = Number(inlineFamily.taxRate) || 20;
-    return Math.round((base + fee) * 100) + Math.round((base + fee) * taxRate);
+    const combined = base + fee;
+    const taxRate = resolveProductTaxRate(inlineFamily.taxRate);
+    return {
+      subtotalCents: Math.round(combined * 100),
+      taxCents: Math.round(combined * taxRate),
+    };
   })();
   const isEmptyPlaceholderLine = (line: Line) => !line.isUnregistered && !line.productId && !line.description.trim();
   const effectiveLines = inlineLens ? lines.filter((line) => !isEmptyPlaceholderLine(line)) : lines;
-  const total = (effectiveLines.reduce((sum, line) => {
+  const lineTotals = effectiveLines.reduce((acc, line) => {
     const product = products.find((entry) => entry.id === line.productId);
     const variant = product?.variants.find((entry) => entry.id === line.variantId);
     const catalogPrice = variant?.price ?? product?.price;
     const unitPrice = Number(line.productId && line.manualPriceOverride && line.unitPrice ? line.unitPrice : (catalogPrice ?? line.unitPrice)) || 0;
     const lineBase = unitPrice * line.quantity;
-    return sum + Math.round(lineBase * 100) + Math.round(lineBase * Number(product?.taxRate ?? (line.isUnregistered ? 20 : 0)));
-  }, 0) + inlineLensTotalCents) / 100;
+    const taxRate = product ? resolveProductTaxRate(product.taxRate) : branchDefaultTaxRate;
+    return {
+      subtotalCents: acc.subtotalCents + Math.round(lineBase * 100),
+      taxCents: acc.taxCents + Math.round(lineBase * taxRate),
+    };
+  }, { subtotalCents: 0, taxCents: 0 });
+  const subtotal = (lineTotals.subtotalCents + inlineLensAmounts.subtotalCents) / 100;
+  const totalTax = (lineTotals.taxCents + inlineLensAmounts.taxCents) / 100;
+  const total = (lineTotals.subtotalCents + lineTotals.taxCents + inlineLensAmounts.subtotalCents + inlineLensAmounts.taxCents) / 100;
   const linesReady = effectiveLines.every((line) => {
     if (line.isUnregistered) {
       const price = Number(line.unitPrice);
@@ -1378,7 +1414,7 @@ export function OrderForm({
       <p className="workflow-template-summary"><LocalizedText>Workflow steps are selected automatically from the branch template. Frames must be available in this branch; on-demand prescription lenses use the prescription lens workflow.</LocalizedText></p>
       <label><input type="checkbox" checked={warrantyIncluded} onChange={(event) => setWarrantyIncluded(event.target.checked)}/><LocalizedText>Store warranty included (auto-linked — replace or refund on defect, no state tax)</LocalizedText></label>
       {warrantyIncluded && <>
-        <label><LocalizedText>Store warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder={DEFAULT_STORE_WARRANTY_DETAILS}/></label>
+        <label><LocalizedText>Store warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder={t(DEFAULT_STORE_WARRANTY_DETAILS)}/></label>
         <label><LocalizedText>Store warranty expiry date</LocalizedText><input type="date" value={warrantyExpiresAt} onChange={(event) => setWarrantyExpiresAt(event.target.value)}/></label>
       </>}
       <label><input type="checkbox" checked={externalInsurance} onChange={(event) => setExternalInsurance(event.target.checked)}/><LocalizedText>External company insurance / mutuelle (MaCNSS, Wafa Assurance... — applies state tax)</LocalizedText></label>
@@ -1477,7 +1513,16 @@ export function OrderForm({
       )}
       <p className="workflow-template-summary"><LocalizedText>Add catalog or unregistered frames/items and optional on-demand lenses in this same order — no need to open a separate modal or reselect the customer.</LocalizedText></p>
     </div>
-    <div className="order-form-total"><span><LocalizedText>Order value</LocalizedText></span><strong>{money(total)}</strong></div>
+    <div className="order-form-total">
+      <div>
+        <span><LocalizedText>Order value</LocalizedText></span>
+        <small style={{ display: "block", color: "#567087", fontWeight: 400, marginTop: 2 }}>
+          <LocalizedText>Subtotal (excl. tax)</LocalizedText>: {money(subtotal)} · <LocalizedText>Included tax</LocalizedText>: {money(totalTax)} ({branchDefaultTaxRate}%{" "}
+          <LocalizedText>branch default</LocalizedText>)
+        </small>
+      </div>
+      <strong>{money(total)}</strong>
+    </div>
     <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={onCancel}><LocalizedText>Cancel</LocalizedText></button><button className="primary-button action-button" disabled={busy || !branchId || !customerId || total === 0 || !linesReady}><Save size={15}/>{busy ? t("Saving...") : needsMainHubReceiver ? t("Register order & assign main-branch receiver") : t("Register order and prepare order file")}</button></div>
   </form>;
 }

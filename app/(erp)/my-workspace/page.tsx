@@ -139,7 +139,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
   const [branches, transferBranchRows, customers, employees, products, prescriptionRows, templateRows, bankAccounts, suppliers, labWorkstations, organization, mainHubBranch, assignedStages, incomingTransferRows, operationalTaskRows, operationalOrders, lensFamilyRows, lensPricingRules] = await Promise.all([
     canCreateOrders || canViewWorkflow ? prisma.branch.findMany({
       where: branchesWhere,
-      select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
+      select: { id: true, name: true, isMainHub: true, taxSettings: true, operationalConfig: { select: { paymentMethods: true } } },
       orderBy: { name: "asc" },
     }) : Promise.resolve([]),
     canManageWorkflow
@@ -798,6 +798,14 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       id: branch.id,
       label: branch.name,
       isMainHub: branch.isMainHub,
+      defaultTaxRate:
+        typeof branch.taxSettings === "object" &&
+        branch.taxSettings !== null &&
+        !Array.isArray(branch.taxSettings) &&
+        typeof (branch.taxSettings as { standardRate?: unknown }).standardRate === "number" &&
+        Number.isFinite((branch.taxSettings as { standardRate: number }).standardRate)
+          ? (branch.taxSettings as { standardRate: number }).standardRate
+          : 0,
       paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
         ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
         : [],

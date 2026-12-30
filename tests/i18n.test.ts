@@ -108,4 +108,16 @@ test("backend response messages shown in the workspace use the selected locale",
     translateMessage("fr", "Authentication required."),
     "Authentification requise.",
   );
+  assert.equal(
+    translateMessage("ar", "Add on-demand lens"),
+    "إضافة عدسة حسب الطلب",
+  );
+  assert.equal(
+    translateMessage("fr", "External company insurance paperwork"),
+    "Dossier d'assurance / mutuelle externe",
+  );
+  assert.equal(
+    translateMessage("ar", "Laboratory start verified. 15-minute countdown is running."),
+    "تم تأكيد بدء المختبر. العد التنازلي لمدة 15 دقيقة يعمل الآن.",
+  );
 });

@@ -201,7 +201,7 @@ export function InlineOnDemandLensPanel({
       });
       if (result.error || !result.breakdown) {
         setFailed(true);
-        setMessage(result.error ?? "Could not calculate the lens price.");
+        setMessage(t(result.error ?? "Could not calculate the lens price."));
         onChange({
           pricedTotalInclTax: null,
           pricedGrossSelling: null,
@@ -249,7 +249,7 @@ export function InlineOnDemandLensPanel({
       });
       if (result.error || !result.availability) {
         setFailed(true);
-        setMessage(result.error ?? "Could not check availability.");
+        setMessage(t(result.error ?? "Could not check availability."));
         onChange({ availabilityStatus: null, availabilityRight: null, availabilityLeft: null, availabilityFulfillment: null });
         return;
       }
@@ -331,9 +331,9 @@ export function InlineOnDemandLensPanel({
           <label className="span-two">
             <LocalizedText>Lens family</LocalizedText>
             <SearchableSelect
-              ariaLabel="Lens family"
+              ariaLabel={t("Lens family")}
               required
-              placeholder="Select optical lens family"
+              placeholder={t("Select optical lens family")}
               value={state.lensFamilyId}
               options={lensFamilies.map((family) => ({
                 value: family.id,
@@ -648,7 +648,7 @@ export function InlineOnDemandLensPanel({
             maxLength={800}
             value={state.frameMeasurements}
             onChange={(event) => onChange({ frameMeasurements: event.target.value })}
-            placeholder="A, B, DBL, temple..."
+            placeholder={t("A, B, DBL, temple...")}
           />
         </label>
         <label>
@@ -658,12 +658,13 @@ export function InlineOnDemandLensPanel({
             maxLength={800}
             value={state.fittingMeasurements}
             onChange={(event) => onChange({ fittingMeasurements: event.target.value })}
-            placeholder="Fitting height..."
+            placeholder={t("Fitting height...")}
           />
         </label>
         <label className="span-two" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
           <input
             type="checkbox"
+            style={{ width: 18, height: 18, flexShrink: 0 }}
             checked={state.professionalReviewConfirmed}
             onChange={(event) => onChange({ professionalReviewConfirmed: event.target.checked })}
           />

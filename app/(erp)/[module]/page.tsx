@@ -1439,7 +1439,7 @@ export default async function ModulePage({ params, searchParams }: {
     const canManageWorkflow = user.roles.includes("Super Administrator") || user.permissions.has("manage_optical_workflow");
     const canViewPurchasing = user.roles.includes("Super Administrator") || user.permissions.has("view_purchasing") || user.permissions.has("create_purchase_orders");
     const [branches, transferBranchOptions, customers, employees, products, orders, prescriptionRows, suppliers, organization, bankAccounts, labWorkstations, opticalTasks, custodyEvents, mainHubBranch] = await Promise.all([
-      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
+      prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchFilter }, select: { id: true, name: true, isMainHub: true, taxSettings: true, operationalConfig: { select: { paymentMethods: true } } }, orderBy: { name: "asc" } }),
       canManageWorkflow
         ? prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" } })
         : Promise.resolve([]),
@@ -1731,6 +1731,14 @@ export default async function ModulePage({ params, searchParams }: {
         id: branch.id,
         label: branch.name,
         isMainHub: branch.isMainHub,
+        defaultTaxRate:
+          typeof branch.taxSettings === "object" &&
+          branch.taxSettings !== null &&
+          !Array.isArray(branch.taxSettings) &&
+          typeof (branch.taxSettings as { standardRate?: unknown }).standardRate === "number" &&
+          Number.isFinite((branch.taxSettings as { standardRate: number }).standardRate)
+            ? (branch.taxSettings as { standardRate: number }).standardRate
+            : 0,
         paymentMethods: Array.isArray(branch.operationalConfig?.paymentMethods)
           ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
           : [],
