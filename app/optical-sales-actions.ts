@@ -1591,7 +1591,7 @@ export async function createOpticalOrderAction(input: {
     prisma.customer.findFirst({ where: { ...scopedCustomer(user, parsed.data.customerId), status: "ACTIVE" }, select: { id: true, fullName: true } }),
     prisma.branch.findFirst({
       where: scopedBranch(user, parsed.data.branchId),
-      select: { id: true, isMainHub: true, operationalConfig: { select: { paymentMethods: true } } },
+      select: { id: true, isMainHub: true, taxSettings: true, operationalConfig: { select: { paymentMethods: true } } },
     }),
     prisma.organization.findUnique({ where: { id: user.organizationId }, select: { baseCurrencyCode: true } }),
     prisma.branch.findFirst({
@@ -1687,6 +1687,17 @@ export async function createOpticalOrderAction(input: {
   if (parsed.data.items.some((item) => item.productId && item.manualPriceOverride) && !allowPriceOverride) {
     return { error: "You do not have permission to manually override catalog prices." };
   }
+  const branchTaxSettings = branch.taxSettings;
+  const branchFallbackTaxRate =
+    typeof branchTaxSettings === "object" &&
+    branchTaxSettings !== null &&
+    !Array.isArray(branchTaxSettings) &&
+    typeof (branchTaxSettings as { standardRate?: unknown }).standardRate === "number" &&
+    Number.isFinite((branchTaxSettings as { standardRate: number }).standardRate) &&
+    (branchTaxSettings as { standardRate: number }).standardRate >= 0 &&
+    (branchTaxSettings as { standardRate: number }).standardRate <= 100
+      ? new Prisma.Decimal((branchTaxSettings as { standardRate: number }).standardRate).toDecimalPlaces(2)
+      : new Prisma.Decimal(20);
   const mappedLines = parsed.data.items.map((item) => {
     const product = item.productId ? productsById.get(item.productId) : null;
     const variant = item.variantId ? product?.variants.find((candidate) => candidate.id === item.variantId) : null;
@@ -1707,7 +1718,7 @@ export async function createOpticalOrderAction(input: {
       unitPrice,
       catalogUnitPrice,
       isManualPrice,
-      taxRate: product?.taxRate ?? new Prisma.Decimal(20),
+      taxRate: product?.taxRate ?? branchFallbackTaxRate,
       unitCostSnapshot,
       productType: product?.productType ?? item.customProductType,
       isCustomPending: !product,
@@ -1715,7 +1726,7 @@ export async function createOpticalOrderAction(input: {
       pricingSnapshot: product ? undefined : {
         source: item.customProductType === "OPHTHALMIC_LENS" ? "UNREGISTERED_MADE_TO_ORDER_LENS" : "OPTICAL_ORDER_UNREGISTERED_PRODUCT",
         productType: item.customProductType!,
-        taxRate: "20",
+        taxRate: branchFallbackTaxRate.toString(),
         unitSellingPriceBeforeTax: unitPrice.toFixed(2),
         ...(item.customProductType === "OPHTHALMIC_LENS" && parsed.data.unregisteredLens ? {
           lensName: parsed.data.unregisteredLens.lensName,

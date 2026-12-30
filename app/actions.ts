@@ -478,6 +478,133 @@ export async function updateBranchAction(branchId: string, input: {
   return { success: `${branch.code} updated.` };
 }
 
+export async function updateBranchOperatingSettingsAction(branchId: string, input: {
+  cashRegisterName: string;
+  paymentMethods: string[];
+  invoicePrefix: string;
+  taxRate: string;
+  applyToExistingProducts?: boolean;
+}) {
+  const user = await requirePermission("manage_branches");
+  const parsed = z.object({
+    branchId: z.uuid(),
+    cashRegisterName: z.string().trim().min(2, "Enter a cash register name (at least 2 characters).").max(100),
+    paymentMethods: z.array(z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"])).min(1, "Select at least one payment method.").max(4),
+    invoicePrefix: z.string().trim().min(2, "Enter an invoice prefix between 2 and 20 characters.").max(20).transform((value) => value.toUpperCase()),
+    taxRate: z.string().trim().regex(/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/, "Enter a valid tax rate from 0 to 100 (up to 2 decimal places)."),
+    applyToExistingProducts: z.boolean().optional(),
+  }).safeParse({ branchId, ...input });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the branch operating and tax settings." };
+  if (new Set(parsed.data.paymentMethods).size !== parsed.data.paymentMethods.length) {
+    return { error: "Choose each payment method only once." };
+  }
+  const taxRate = Number(parsed.data.taxRate);
+  if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+    return { error: "Tax rate must be between 0 and 100." };
+  }
+  const applyToExistingProducts = Boolean(parsed.data.applyToExistingProducts);
+  if (
+    applyToExistingProducts &&
+    !user.roles.includes("Super Administrator") &&
+    !user.permissions.has("manage_products") &&
+    !user.permissions.has("manage_company_settings")
+  ) {
+    return { error: "Product or company settings permission is required to update tax rate on all products." };
+  }
+
+  const prisma = getPrisma();
+  const branch = await prisma.branch.findFirst({
+    where: {
+      id: parsed.data.branchId,
+      organizationId: user.organizationId,
+      ...(!user.scopeAllBranches ? { userAccess: { some: { userId: user.id } } } : {}),
+    },
+    select: {
+      id: true,
+      code: true,
+      onboardingStatus: true,
+      taxSettings: true,
+      operationalConfig: { select: { cashRegisterName: true, paymentMethods: true, invoicePrefix: true } },
+    },
+  });
+  if (!branch) return { error: "Branch not found in your organization." };
+  if (branch.onboardingStatus === BranchOnboardingStatus.CLOSED) {
+    return { error: "Operating and tax settings cannot be changed for a closed branch." };
+  }
+
+  const previousTaxRate =
+    typeof branch.taxSettings === "object" &&
+    branch.taxSettings !== null &&
+    !Array.isArray(branch.taxSettings) &&
+    typeof (branch.taxSettings as { standardRate?: unknown }).standardRate === "number"
+      ? (branch.taxSettings as { standardRate: number }).standardRate
+      : null;
+
+  let updatedProductsCount = 0;
+  await prisma.$transaction(async (tx) => {
+    await tx.branch.update({
+      where: { id: branch.id },
+      data: { taxSettings: { enabled: true, standardRate: taxRate } },
+    });
+    await tx.branchOperationalConfig.upsert({
+      where: { branchId: branch.id },
+      create: {
+        branchId: branch.id,
+        cashRegisterName: parsed.data.cashRegisterName,
+        paymentMethods: parsed.data.paymentMethods,
+        invoicePrefix: parsed.data.invoicePrefix,
+        taxConfiguredAt: new Date(),
+        updatedById: user.id,
+      },
+      update: {
+        cashRegisterName: parsed.data.cashRegisterName,
+        paymentMethods: parsed.data.paymentMethods,
+        invoicePrefix: parsed.data.invoicePrefix,
+        taxConfiguredAt: new Date(),
+        updatedById: user.id,
+      },
+    });
+    if (applyToExistingProducts) {
+      const updated = await tx.product.updateMany({
+        where: { organizationId: user.organizationId },
+        data: { taxRate: new Prisma.Decimal(taxRate).toDecimalPlaces(2) },
+      });
+      updatedProductsCount = updated.count;
+    }
+    await tx.auditLog.create({
+      data: {
+        organizationId: user.organizationId,
+        actorId: user.id,
+        action: "branch.operating_settings_updated",
+        entity: "Branch",
+        entityId: branch.id,
+        branchId: branch.id,
+        metadata: {
+          previousTaxRate,
+          taxRate,
+          cashRegisterName: parsed.data.cashRegisterName,
+          invoicePrefix: parsed.data.invoicePrefix,
+          paymentMethods: parsed.data.paymentMethods,
+          applyToExistingProducts,
+          updatedProductsCount,
+        },
+      },
+    });
+  });
+
+  revalidatePath("/branches");
+  revalidatePath(`/branches/${branch.id}`);
+  revalidatePath("/setup");
+  revalidatePath("/pos");
+  revalidatePath("/my-workspace");
+  if (applyToExistingProducts) revalidatePath("/products");
+  return {
+    success: applyToExistingProducts
+      ? `${branch.code} operating & tax settings saved (${taxRate}%). Updated tax rate on ${updatedProductsCount} products.`
+      : `${branch.code} operating & tax settings saved (${taxRate}%).`,
+  };
+}
+
 export async function createWarehouseAction(input: { branchId: string; code: string; name: string; address: string }) {
   const user = await requireUser();
   if (!user.roles.includes("Super Administrator") && !user.permissions.has("manage_warehouses") && !user.permissions.has("manage_branches")) {

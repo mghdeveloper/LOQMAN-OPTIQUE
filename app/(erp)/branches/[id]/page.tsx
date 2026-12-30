@@ -15,7 +15,11 @@ export default async function BranchDetailsPage({ params }: { params: Promise<{ 
   const prisma = getPrisma();
   const branch = await prisma.branch.findFirst({
     where: { id, organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
-    include: { manager: { include: { user: { select: { fullName: true } } } }, deputyManager: { include: { user: { select: { fullName: true } } } } },
+    include: {
+      manager: { include: { user: { select: { fullName: true } } } },
+      deputyManager: { include: { user: { select: { fullName: true } } } },
+      operationalConfig: { select: { cashRegisterName: true, paymentMethods: true, invoicePrefix: true } },
+    },
   });
   if (!branch) notFound();
 
@@ -56,6 +60,18 @@ export default async function BranchDetailsPage({ params }: { params: Promise<{ 
   const stockValue = inventoryRows.reduce((sum, row) => sum + Number(row.variant?.purchaseCost ?? row.product.purchaseCost) * row.onHand, 0);
   const lowStock = inventoryRows.filter((row) => row.onHand <= row.reorderAt);
   const canManage = user.roles.includes("Super Administrator") || user.permissions.has("manage_branches");
+  const canBulkUpdateProductTax = user.roles.includes("Super Administrator") || user.permissions.has("manage_products") || user.permissions.has("manage_company_settings");
+  const taxSettings = branch.taxSettings;
+  const standardTaxRate =
+    typeof taxSettings === "object" &&
+    taxSettings !== null &&
+    !Array.isArray(taxSettings) &&
+    typeof (taxSettings as { standardRate?: unknown }).standardRate === "number"
+      ? String((taxSettings as { standardRate: number }).standardRate)
+      : "0";
+  const configuredPaymentMethods = Array.isArray(branch.operationalConfig?.paymentMethods)
+    ? branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
+    : [];
 
   return (
     <div className="workspace">
@@ -84,9 +100,17 @@ export default async function BranchDetailsPage({ params }: { params: Promise<{ 
         <div>
           <BranchDetailTools
             branch={{ id: branch.id, name: branch.name, city: branch.city, address: branch.address, phone: branch.phone, email: branch.email, status: branch.status === "ACTIVE" ? "ACTIVE" : "INACTIVE", isMainHub: branch.isMainHub, singleStaffManagerCashier: branch.singleStaffManagerCashier, managerId: branch.managerId, deputyManagerId: branch.deputyManagerId }}
+            operatingConfig={{
+              cashRegisterName: branch.operationalConfig?.cashRegisterName ?? "",
+              invoicePrefix: branch.operationalConfig?.invoicePrefix ?? "",
+              paymentMethods: configuredPaymentMethods,
+              taxRate: standardTaxRate,
+            }}
             warehouses={warehouses.map(({ id, code, name, address, status, _count }) => ({ id, code, name, address, status, productBalances: _count.inventory }))}
             employees={employees.filter((employee) => employee.status === "ACTIVE").map((employee) => ({ id: employee.id, name: employee.user?.fullName ?? employee.employeeNumber }))}
             canManage={canManage}
+            canBulkUpdateProductTax={canBulkUpdateProductTax}
+            isClosed={branch.onboardingStatus === "CLOSED"}
           />
           <section id="branch-operations" className="panel"><div className="panel-head"><div className="panel-title">Operations snapshot</div><CalendarDays size={16} color="#1d67b3"/></div>
             <div className="operations-snapshot"><div><ClipboardList size={15}/><span>Purchase orders this month</span><strong>{purchaseCount}</strong></div><div><ArrowUpRight size={15}/><span>Transfers this month</span><strong>{transferCount}</strong></div><div><CircleDollarSign size={15}/><span>Expenses this month</span><strong>{money(expenseAggregate._sum.amount)}</strong></div><div><ArrowUpRight size={15}/><span>Audited events this month</span><strong>{operationsCount}</strong></div></div>

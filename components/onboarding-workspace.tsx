@@ -283,15 +283,21 @@ export function OnboardingWorkspace({
                   <div className="onboarding-action-grid">
                     <form onSubmit={saveCashConfig} className="onboarding-config-form">
                       <h3>Cash, payments and tax</h3>
-                      <label>Cash register<input name="register" defaultValue={branch.cashRegisterName} placeholder="Main register" required/></label>
-                      <label>Invoice prefix<input name="prefix" defaultValue={branch.invoicePrefix} placeholder="CASA" required/></label>
-                      <label>Tax rate (%)<input name="taxRate" defaultValue={branch.taxRate} inputMode="decimal" placeholder="20" required/></label>
+                      {branch.onboardingStatus === "ACTIVE" && (
+                        <p className="onboarding-test-note">
+                          {t("This branch is already active. Edit tax, cash register, invoice prefix and payment methods from")}{" "}
+                          <Link href={`/branches/${branch.id}#branch-operating-settings`} className="text-button">{t("Branch details")}</Link>.
+                        </p>
+                      )}
+                      <label>Cash register<input name="register" defaultValue={branch.cashRegisterName} placeholder="Main register" required disabled={branch.onboardingStatus === "ACTIVE" || branch.onboardingStatus === "CLOSED"}/></label>
+                      <label>Invoice prefix<input name="prefix" defaultValue={branch.invoicePrefix} placeholder="CASA" required disabled={branch.onboardingStatus === "ACTIVE" || branch.onboardingStatus === "CLOSED"}/></label>
+                      <label>Tax rate (%)<input name="taxRate" defaultValue={branch.taxRate} inputMode="decimal" placeholder="20" required disabled={branch.onboardingStatus === "ACTIVE" || branch.onboardingStatus === "CLOSED"}/></label>
                       <div className="onboarding-payment-options">
                         {[
                           ["CASH", "Cash"], ["CARD", "Card"], ["BANK_TRANSFER", "Bank transfer"], ["DIGITAL", "Digital"],
-                        ].map(([value, label]) => <label key={value}><input type="checkbox" name={value} defaultChecked={branch.paymentMethods.includes(value)}/>{label}</label>)}
+                        ].map(([value, label]) => <label key={value}><input type="checkbox" name={value} defaultChecked={branch.paymentMethods.includes(value)} disabled={branch.onboardingStatus === "ACTIVE" || branch.onboardingStatus === "CLOSED"}/>{label}</label>)}
                       </div>
-                      <button className="secondary-button action-button" disabled={busy !== ""}><Warehouse size={14}/>Save operating setup</button>
+                      <button className="secondary-button action-button" disabled={busy !== "" || branch.onboardingStatus === "ACTIVE" || branch.onboardingStatus === "CLOSED"}><Warehouse size={14}/>Save operating setup</button>
                     </form>
 
                     {canManagePayments && <form onSubmit={openBranchRegister} className="onboarding-config-form onboarding-cash-opening-form">
