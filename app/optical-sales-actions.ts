@@ -412,6 +412,7 @@ export async function createPrescriptionLensOrderAction(input: {
   idempotencyKey: string;
   branchId: string;
   customerId: string;
+  assignedEmployeeId?: string;
   prescriptionId: string;
   lensFamilyId: string;
   pricingCharacteristics: { baseTypeCode: string; materialCode: string; indexCode: string; tintCode: string; coatingCodes: string[]; customOptionCodes: string[]; fittingFeeCode: string };
@@ -433,6 +434,7 @@ export async function createPrescriptionLensOrderAction(input: {
     idempotencyKey: z.uuid(),
     branchId: z.uuid(),
     customerId: z.uuid(),
+    assignedEmployeeId: z.union([z.uuid(), z.literal("")]).optional(),
     prescriptionId: z.uuid(),
     lensFamilyId: z.uuid(),
     pricingCharacteristics: z.object({ baseTypeCode: z.string().trim().max(60), materialCode: z.string().trim().max(60), indexCode: z.string().trim().max(60), tintCode: z.string().trim().max(60), coatingCodes: z.array(z.string().trim().max(60)).max(20), customOptionCodes: z.array(z.string().trim().max(60)).max(20), fittingFeeCode: z.string().trim().max(60) }),
@@ -784,12 +786,30 @@ export async function createPrescriptionLensOrderAction(input: {
         processingCost: processingCost.toString(),
         expectedLeadTimeDays: configuredLeadDays,
       };
+      const canReassign = user.roles.includes("Super Administrator") || user.permissions.has("reassign_attribution");
+      const actorEmployee = await tx.employee.findFirst({
+        where: { userId: user.id, branchId: branch.id, status: "ACTIVE" },
+        select: { id: true },
+      });
+      if (parsed.data.assignedEmployeeId && !canReassign && parsed.data.assignedEmployeeId !== actorEmployee?.id) {
+        throw new Error("Reassign attribution permission is required to record an order for another employee.");
+      }
+      const attributedEmployee = canReassign && parsed.data.assignedEmployeeId
+        ? await tx.employee.findFirst({
+            where: { id: parsed.data.assignedEmployeeId, branchId: branch.id, status: "ACTIVE" },
+            select: { id: true },
+          })
+        : actorEmployee;
+      if (parsed.data.assignedEmployeeId && !attributedEmployee) {
+        throw new Error("Select an active employee at the order branch.");
+      }
       const created = await tx.opticalOrder.create({
         data: {
           organizationId: user.organizationId,
           branchId: branch.id,
           customerId: customer.id,
           createdById: user.id,
+          assignedEmployeeId: attributedEmployee?.id ?? null,
           prescriptionId: prescription.id,
           workflowTemplateId: workflowTemplate?.id ?? null,
           workflowTemplateVersion: workflowTemplate?.revision ?? null,
@@ -902,10 +922,6 @@ export async function createPrescriptionLensOrderAction(input: {
             ? "IN_PROGRESS"
             : stage.status,
       }));
-      const actorEmployee = await tx.employee.findFirst({
-        where: { userId: user.id, branchId: branch.id, status: "ACTIVE" },
-        select: { id: true },
-      });
       const policyDepartmentIds = [...new Set(OPTICAL_WORKFLOW_STAGE_CODES.flatMap((code) => {
         const departmentId = getOpticalWorkflowStagePolicy(workflowTemplate?.stagePolicies, code).departmentId;
         return departmentId ? [departmentId] : [];
@@ -938,7 +954,7 @@ export async function createPrescriptionLensOrderAction(input: {
             assignedDepartment: (policy.departmentId ? policyDepartmentNames.get(policy.departmentId) : null) ?? workflowTemplate?.defaultDepartment ?? null,
             assignedDepartmentId: policy.departmentId ?? null,
             assignedRoleId: policy.roleId ?? null,
-            ...(["ORDER_REGISTRATION", "DOCUMENT_PREPARATION"].includes(stage.code) && actorEmployee ? { assignedEmployeeId: actorEmployee.id } : {}),
+            ...(["ORDER_REGISTRATION", "DOCUMENT_PREPARATION"].includes(stage.code) && attributedEmployee ? { assignedEmployeeId: attributedEmployee.id } : {}),
             ...(["READY", "IN_PROGRESS"].includes(stage.status) && workflowTemplate
               ? { dueAt: new Date(Date.now() + (policy.dueDays ?? workflowTemplate.defaultDueDays) * 86400000) }
               : {}),
@@ -1044,7 +1060,7 @@ export async function createPrescriptionLensOrderAction(input: {
         organizationId: user.organizationId,
         branchId: branch.id,
         customerId: customer.id,
-        salesEmployeeId: actorEmployee?.id ?? null,
+        salesEmployeeId: attributedEmployee?.id ?? null,
         createdById: user.id,
         currencyCode: organization.baseCurrencyCode,
         orderNumber: created.number,
@@ -1129,7 +1145,22 @@ export async function createPrescriptionLensOrderAction(input: {
       await tx.prescriptionAccessLog.create({ data: { prescriptionId: prescription.id, actorId: user.id, action: "LENS_ORDER_CREATED" } });
       await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: customer.id, branchId: branch.id, actorId: user.id, type: "ORDER", title: `Optical lens order ${created.number} created`, description: `Lens fulfillment: ${lensMatch.match.fulfillment.replaceAll("_", " ").toLowerCase()}.` });
       await recalculateOpticalWorkflowReadiness(tx, created.id);
-      await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "optical_lens_order.created", entity: "OpticalOrder", entityId: created.id, branchId: branch.id, metadata: { fulfillment: lensMatch.match.fulfillment, labJobId: labJob.id } } });
+      await tx.auditLog.create({
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "optical_lens_order.created",
+          entity: "OpticalOrder",
+          entityId: created.id,
+          branchId: branch.id,
+          metadata: {
+            fulfillment: lensMatch.match.fulfillment,
+            labJobId: labJob.id,
+            attributedEmployeeId: attributedEmployee?.id ?? null,
+            enteredOnBehalf: Boolean(attributedEmployee?.id && attributedEmployee.id !== actorEmployee?.id),
+          },
+        },
+      });
       return { id: created.id, number: created.number, jobNumber: labJob.number, status: orderStatus, pricingTaskId };
     }, { isolationLevel: "Serializable" });
     revalidatePath("/orders");
@@ -1154,6 +1185,8 @@ export async function createPrescriptionLensOrderAction(input: {
       if (duplicate?.organizationId === user.organizationId) return { success: `Optical order ${duplicate.number} was already created.`, orderId: duplicate.id, orderNumber: duplicate.number };
     }
     if (error instanceof Error && (
+      error.message.startsWith("Select an active employee at the order branch") ||
+      error.message.startsWith("Reassign attribution permission is required") ||
       error.message.startsWith("Select an active customer") ||
       error.message.startsWith("Select an active prescription") ||
       error.message.startsWith("You do not have access") ||
@@ -1573,7 +1606,17 @@ export async function createOpticalOrderAction(input: {
         orderBy: { branchId: "desc" },
       });
   if (parsed.data.workflowTemplateId && !workflowTemplate) return { error: "Choose an active workflow template available to this branch." };
-  const assignToCurrentEmployee = user.workspaceOnly || parsed.data.assignToCurrentEmployee === true;
+  const canReassign = user.roles.includes("Super Administrator") || user.permissions.has("reassign_attribution");
+  const assignToCurrentEmployee = (user.workspaceOnly && !canReassign) || parsed.data.assignToCurrentEmployee === true;
+  if (!canReassign && parsed.data.assignedEmployeeId && !assignToCurrentEmployee) {
+    const ownEmployee = await prisma.employee.findFirst({
+      where: { userId: user.id, branchId: branch.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
+      select: { id: true },
+    });
+    if (parsed.data.assignedEmployeeId !== ownEmployee?.id) {
+      return { error: "Reassign attribution permission is required to record an order for another employee." };
+    }
+  }
   const employee = assignToCurrentEmployee
     ? await prisma.employee.findFirst({
         where: { userId: user.id, branchId: branch.id, status: "ACTIVE", branch: { organizationId: user.organizationId } },
@@ -2138,6 +2181,8 @@ export async function createOpticalOrderAction(input: {
         branchId: branch.id,
         metadata: {
           workflowMode: resolvedWorkflowMode,
+          attributedEmployeeId: employee?.id ?? null,
+          enteredOnBehalf: Boolean(employee?.id && employee.id !== actorEmployee?.id),
           isHubOrder,
           warrantyIncluded,
           manualPriceLines: lines.filter((line) => line.isManualPrice).map((line) => ({
@@ -3315,12 +3360,15 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           }
         }
         if (stage.code === "FINAL_QC") {
-          const job = await tx.labJob.findFirst({
-            where: { orderId: stage.orderId },
-            select: { id: true, status: true },
-          });
-          if (!job || !["QUALITY_CONTROL", "READY"].includes(job.status)) {
-            throw new Error("A linked laboratory task must reach quality control before final inspection.");
+          const [labStage, assemblyStage] = await Promise.all([
+            tx.opticalOrderWorkflowStage.findFirst({ where: { orderId: stage.orderId, code: "LAB_CUTTING_FITTING" }, select: { status: true } }),
+            tx.opticalOrderWorkflowStage.findFirst({ where: { orderId: stage.orderId, code: "FINAL_ASSEMBLY" }, select: { status: true } }),
+          ]);
+          if (labStage && labStage.status !== "COMPLETED") {
+            throw new Error("Complete final assembly before running final quality inspection.");
+          }
+          if (assemblyStage && assemblyStage.status !== "COMPLETED") {
+            throw new Error("Complete final assembly before running final quality inspection.");
           }
         }
         if (stage.code === "DELIVERED" || stage.code === "CUSTOMER_DELIVERY") {
@@ -3936,6 +3984,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
       error.message.startsWith("Approve and receive the linked frame") ||
       error.message.startsWith("Replace the rejected frame") ||
       error.message.startsWith("Reserve the received frame") ||
+      error.message.startsWith("Complete final assembly before") ||
       error.message.startsWith("Laboratory is stopped for a technical problem") ||
       error.message.startsWith("Complete the linked laboratory job") ||
       error.message.startsWith("All recorded laboratory quality") ||

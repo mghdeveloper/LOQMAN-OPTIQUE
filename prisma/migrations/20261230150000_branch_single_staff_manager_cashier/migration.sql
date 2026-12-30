@@ -1,0 +1,1 @@
+ALTER TABLE "Branch" ADD COLUMN IF NOT EXISTS "singleStaffManagerCashier" BOOLEAN NOT NULL DEFAULT false;

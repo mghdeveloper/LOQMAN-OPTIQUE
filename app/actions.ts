@@ -401,6 +401,7 @@ export async function updateBranchAction(branchId: string, input: {
   email: string;
   status: "ACTIVE" | "INACTIVE";
   isMainHub?: boolean;
+  singleStaffManagerCashier?: boolean;
   managerId: string;
   deputyManagerId: string;
 }) {
@@ -413,6 +414,7 @@ export async function updateBranchAction(branchId: string, input: {
     email: z.union([z.email().max(254), z.literal("")]),
     status: z.enum(["ACTIVE", "INACTIVE"]),
     isMainHub: z.boolean().optional(),
+    singleStaffManagerCashier: z.boolean().optional(),
     managerId: z.union([z.uuid(), z.literal("")]),
     deputyManagerId: z.union([z.uuid(), z.literal("")]),
   }).safeParse(input);
@@ -449,6 +451,7 @@ export async function updateBranchAction(branchId: string, input: {
         email: parsed.data.email || null,
         status: parsed.data.status,
         ...(parsed.data.isMainHub !== undefined ? { isMainHub: parsed.data.isMainHub } : {}),
+        ...(parsed.data.singleStaffManagerCashier !== undefined ? { singleStaffManagerCashier: parsed.data.singleStaffManagerCashier } : {}),
         managerId: parsed.data.managerId || null,
         deputyManagerId: parsed.data.deputyManagerId || null,
       },
@@ -460,7 +463,13 @@ export async function updateBranchAction(branchId: string, input: {
         action: "branch.updated",
         entity: "Branch",
         entityId: branch.id,
-        metadata: { status: parsed.data.status, ...(parsed.data.isMainHub !== undefined ? { isMainHub: parsed.data.isMainHub } : {}), managerId: parsed.data.managerId || null, deputyManagerId: parsed.data.deputyManagerId || null },
+        metadata: {
+          status: parsed.data.status,
+          ...(parsed.data.isMainHub !== undefined ? { isMainHub: parsed.data.isMainHub } : {}),
+          ...(parsed.data.singleStaffManagerCashier !== undefined ? { singleStaffManagerCashier: parsed.data.singleStaffManagerCashier } : {}),
+          managerId: parsed.data.managerId || null,
+          deputyManagerId: parsed.data.deputyManagerId || null,
+        },
       },
     });
   });

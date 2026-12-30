@@ -313,6 +313,7 @@ model Branch {
   status                        Status                           @default(ACTIVE)
   onboardingStatus              BranchOnboardingStatus           @default(DRAFT)
   isMainHub                     Boolean                          @default(false)
+  singleStaffManagerCashier     Boolean                          @default(false)
   organization                  Organization                     @relation(fields: [organizationId], references: [id])
   entity                        LegalEntity                      @relation(fields: [entityId], references: [id])
   region                        Region?                          @relation(fields: [regionId], references: [id])

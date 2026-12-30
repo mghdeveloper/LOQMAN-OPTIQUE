@@ -77,7 +77,8 @@ export async function getBranchReadinessSnapshot(organizationId: string, branchI
       select: {
         address: true,
         managerId: true,
-        manager: { select: { status: true, user: { select: { status: true } } } },
+        singleStaffManagerCashier: true,
+        manager: { select: { userId: true, status: true, user: { select: { status: true } } } },
         taxSettings: true,
       },
     }),
@@ -91,6 +92,7 @@ export async function getBranchReadinessSnapshot(organizationId: string, branchI
     prisma.user.findMany({
       where: { organizationId, status: "ACTIVE", branches: { some: { branchId } } },
       select: {
+        id: true,
         roles: {
           select: {
             role: {
@@ -104,14 +106,18 @@ export async function getBranchReadinessSnapshot(organizationId: string, branchI
       },
     }),
   ]);
+  const singleStaffManagerCashier = Boolean(branch?.singleStaffManagerCashier);
+  const manager = branch?.manager;
   const activeCashier = users.some((account) => {
     const permissionCodes = account.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.code));
+    if (singleStaffManagerCashier && manager?.userId && account.id === manager.userId) {
+      return permissionCodes.includes("create_sales");
+    }
     const cashierRoleCanSell = account.roles.some(({ role }) =>
       role.name === "Cashier" && role.permissions.some(({ permission }) => permission.code === "create_sales"),
     );
     return cashierRoleCanSell && cashierPermissionsAreRestricted(permissionCodes);
   });
-  const manager = branch?.manager;
   const taxSettings = branch?.taxSettings;
   const taxConfigured = typeof taxSettings === "object" && taxSettings !== null && !Array.isArray(taxSettings);
   const paymentMethods = config?.paymentMethods;
@@ -132,6 +138,7 @@ export async function getBranchReadinessSnapshot(organizationId: string, branchI
     hasTaxConfiguration: taxConfigured && Boolean(config?.taxConfiguredAt),
     hasAccountingConfiguration: Boolean(config?.accountingConfiguredAt) && accounts >= 2 && periods > 0,
     hasActiveCashier: activeCashier,
+    singleStaffManagerCashier,
     hasIntegrationValidation: Boolean(config?.integrationsValidatedAt),
     hasTestSaleValidation: Boolean(config?.testSaleValidatedAt),
   };

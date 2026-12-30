@@ -66,3 +66,26 @@ test("branch operations require both active status and onboarding approval", () 
   assert.equal(isBranchOperational("ACTIVE", "APPROVED"), false);
   assert.equal(isBranchOperational("INACTIVE", "ACTIVE"), false);
 });
+
+test("single-staff branch mode gives a specific manager POS blocker when missing", () => {
+  const singleStaffMissingPos: BranchReadinessSnapshot = {
+    ...readyBranch,
+    singleStaffManagerCashier: true,
+    hasActiveCashier: false,
+  };
+  assert.equal(
+    getBranchSetupStepBlocker("management_users", singleStaffMissingPos),
+    "Give the assigned branch manager POS access (create_sales) for single-staff setup.",
+  );
+  assert.equal(
+    getBranchSetupStepBlocker("access_control", singleStaffMissingPos),
+    "Give the assigned branch manager POS access (create_sales) for single-staff setup.",
+  );
+  assert.ok(
+    collectBranchReadinessBlockers(singleStaffMissingPos).some((b) => /single-staff setup/.test(b)),
+  );
+  assert.deepEqual(
+    collectBranchReadinessBlockers({ ...readyBranch, singleStaffManagerCashier: true, hasActiveCashier: true }),
+    [],
+  );
+});

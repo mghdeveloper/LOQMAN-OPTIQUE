@@ -225,6 +225,7 @@ export function MyWorkspace({
   canCreateCustomers = false,
   canCreatePrescriptions = false,
   canOverridePrices = false,
+  canReassignAttribution = false,
   hasMainHub = false,
   mainHubBranchId,
   mainHubEmployees = [],
@@ -276,6 +277,7 @@ export function MyWorkspace({
   canCreateCustomers?: boolean;
   canCreatePrescriptions?: boolean;
   canOverridePrices?: boolean;
+  canReassignAttribution?: boolean;
   hasMainHub?: boolean;
   mainHubBranchId?: string | null;
   mainHubEmployees?: WorkspaceEmployee[];
@@ -322,6 +324,39 @@ export function MyWorkspace({
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<WorkspaceToast[]>([]);
   const alertedStartedSteps = useRef(new Set<string>());
+  const quickPanelRef = useRef<HTMLElement | null>(null);
+  const createOrderRef = useRef<HTMLElement | null>(null);
+  const lensOrderRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (quickPanel === "NONE") return;
+    const target = quickPanelRef.current;
+    if (!target) return;
+    const id = window.requestAnimationFrame(() => {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [quickPanel]);
+
+  useEffect(() => {
+    if (!creating) return;
+    const target = createOrderRef.current;
+    if (!target) return;
+    const id = window.requestAnimationFrame(() => {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [creating]);
+
+  useEffect(() => {
+    if (!lensOrderPrefill) return;
+    const target = lensOrderRef.current;
+    if (!target) return;
+    const id = window.requestAnimationFrame(() => {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [lensOrderPrefill]);
   const [now, setNow] = useState(() => new Date(asOf).getTime());
   const [search, setSearch] = useState(initialSearch);
   const [taskFilter, setTaskFilter] = useState<"ALL" | "READY" | "IN_PROGRESS" | "WAITING" | "BLOCKED" | "APPROVAL" | "OVERDUE" | "ISSUES" | "COMPLETED_TODAY" | "ORDER_RISK">("ALL");
@@ -584,7 +619,7 @@ export function MyWorkspace({
         />
       </article>)}
     </section>}
-    {quickPanel === "CUSTOMER" && canCreateCustomers && <section className="panel my-workspace-create-order">
+    {quickPanel === "CUSTOMER" && canCreateCustomers && <section ref={quickPanelRef} className="panel my-workspace-create-order">
       <div className="panel-head"><h2 className="panel-title"><LocalizedText>Add new customer</LocalizedText></h2><button className="text-button" type="button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Close</LocalizedText></button></div>
       <form className="prescription-form-grid" onSubmit={async (event) => {
         event.preventDefault();
@@ -624,7 +659,7 @@ export function MyWorkspace({
         <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Cancel</LocalizedText></button><button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Save customer</LocalizedText></button></div>
       </form>
     </section>}
-    {quickPanel === "PRESCRIPTION" && canCreatePrescriptions && <section className="panel my-workspace-create-order">
+    {quickPanel === "PRESCRIPTION" && canCreatePrescriptions && <section ref={quickPanelRef} className="panel my-workspace-create-order">
       <div className="panel-head"><h2 className="panel-title"><LocalizedText>Add detailed prescription</LocalizedText></h2><button className="text-button" type="button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Close</LocalizedText></button></div>
       <form className="prescription-form-grid" onSubmit={async (event) => {
         event.preventDefault();
@@ -689,7 +724,7 @@ export function MyWorkspace({
         <div className="prescription-form-actions"><button type="button" className="secondary-button" onClick={() => setQuickPanel("NONE")}><LocalizedText>Cancel</LocalizedText></button><button type="submit" className="primary-button action-button" disabled={busy}><LocalizedText>Save prescription</LocalizedText></button></div>
       </form>
     </section>}
-    {creating && canCreateOrders && <section className="panel my-workspace-create-order">
+    {creating && canCreateOrders && <section ref={createOrderRef} className="panel my-workspace-create-order">
       <div className="panel-head"><h2 className="panel-title"><LocalizedText>Create customer optical order</LocalizedText></h2><button className="text-button" type="button" onClick={() => setCreating(false)}><LocalizedText>Close</LocalizedText></button></div>
       <OrderForm
         branches={branches}
@@ -703,10 +738,13 @@ export function MyWorkspace({
         prescriptions={canViewPrescriptions || canCreatePrescriptions ? localPrescriptions : []}
         workflowTemplates={workflowTemplates}
         canOverridePrices={canOverridePrices}
+        canReassignAttribution={Boolean(canReassignAttribution || userRoles.includes("Super Administrator") || permissionSet.has("reassign_attribution"))}
         hasMainHub={hasMainHub}
+        lensFamilies={lensFamilies}
+        pricingRules={lensPricingRules}
+        canUseUnregisteredLens={Boolean(userPermissions?.includes("workflow_step_intake") || canOverridePrices)}
         busy={busy}
         onCancel={() => setCreating(false)}
-        onCreatePrescriptionLensOrder={canViewPrescriptions ? setLensOrderPrefill : undefined}
         currentEmployee={{ id: employeeId, label: employeeName, branchId: employeeBranchId }}
         onSave={async (payload) => {
           const result = await run(() => createOpticalOrderAction(payload));
@@ -715,7 +753,7 @@ export function MyWorkspace({
         }}
       />
     </section>}
-    {lensOrderPrefill && canCreateOrders && canViewPrescriptions && <PosLensOrderForm
+    {lensOrderPrefill && canCreateOrders && canViewPrescriptions && <div ref={lensOrderRef} className="my-workspace-create-order"><PosLensOrderForm
       branches={branches.map((branch) => ({ id: branch.id, name: branch.label, paymentMethods: branch.paymentMethods }))}
       customers={localCustomers.map((customer) => ({
         id: customer.id,
@@ -741,20 +779,27 @@ export function MyWorkspace({
       initialBranchId={lensOrderPrefill.branchId}
       initialCustomerId={lensOrderPrefill.customerId}
       onClose={() => setLensOrderPrefill(null)}
-    />}
+    /></div>}
 
-    {!!operationalTasks.length && <section className="panel" aria-label={t("Additional operational tasks")}>
-      <div className="panel-head"><div><span className="eyebrow"><LocalizedText>Triggered work</LocalizedText></span><h2 className="panel-title"><LocalizedText>Additional operational tasks</LocalizedText> · {operationalTasks.length}</h2><p><LocalizedText>Conditional tasks for rework, reinspection, exceptions, follow-up, and after-sales work.</LocalizedText></p></div></div>
-      <div className="order-payment-list">
-        {operationalTasks.map((task) => <article className="panel" key={task.id}>
-          <div className="panel-head"><div><strong>{t(task.title)}</strong><p><LocalizedText>{task.type.replaceAll("_", " ")}</LocalizedText> · <LocalizedText>{task.priority}</LocalizedText> · <LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></p></div>{task.dueAt && <span className="status-pill"><LocalizedText>Due</LocalizedText> {dateFormatter.format(new Date(task.dueAt))}</span>}</div>
-          {task.triggerReason && <p><strong><LocalizedText>Generated because</LocalizedText>:</strong> {t(task.triggerReason)}</p>}
-          {task.description && <p><strong><LocalizedText>Required work</LocalizedText>:</strong> {t(task.description)}</p>}
-          <p>
+    {!!operationalTasks.length && <details className="panel operational-tasks-disclosure" aria-label={t("Additional operational tasks")}>
+      <summary className="operational-tasks-summary">
+        <div>
+          <span className="eyebrow"><LocalizedText>Triggered work</LocalizedText></span>
+          <h2 className="panel-title"><LocalizedText>Additional operational tasks</LocalizedText> · {operationalTasks.length}</h2>
+          <p><LocalizedText>Conditional tasks for rework, reinspection, exceptions, follow-up, and after-sales work.</LocalizedText></p>
+        </div>
+        <ChevronDown size={18} className="operational-tasks-chevron" aria-hidden="true"/>
+      </summary>
+      <div className="operational-task-list">
+        {operationalTasks.map((task) => <article className="panel operational-task-card" key={task.id}>
+          <div className="panel-head"><div><strong dir="auto">{t(task.title)}</strong><p><LocalizedText>{task.type.replaceAll("_", " ")}</LocalizedText> · <LocalizedText>{task.priority}</LocalizedText> · <LocalizedText>{task.status.replaceAll("_", " ")}</LocalizedText></p></div>{task.dueAt && <span className="status-pill"><LocalizedText>Due</LocalizedText> {dateFormatter.format(new Date(task.dueAt))}</span>}</div>
+          {task.triggerReason && <p className="operational-task-copy"><strong><LocalizedText>Generated because</LocalizedText>:</strong> <bdi dir="auto">{t(task.triggerReason)}</bdi></p>}
+          {task.description && <p className="operational-task-copy"><strong><LocalizedText>Required work</LocalizedText>:</strong> <bdi dir="auto">{t(task.description)}</bdi></p>}
+          <p className="operational-task-meta">
             <LocalizedText>Responsible</LocalizedText>: {task.assignee ?? <LocalizedText>Unassigned</LocalizedText>}
-            {task.invoice ? <span> · <Link href={`/invoices/${task.invoice.id}`}><LocalizedText>Invoice</LocalizedText> {task.invoice.number}</Link></span> : null}
-            {task.order ? <span> · <Link href={`/orders#optical-order-${task.order.id}`}><LocalizedText>Order</LocalizedText> {task.order.number} · {task.order.customer}</Link></span> : null}
-            {task.issue ? <span> · <LocalizedText>Issue</LocalizedText> {task.issue.number}</span> : null}
+            {task.invoice ? <span> · <Link href={`/invoices/${task.invoice.id}`}><LocalizedText>Invoice</LocalizedText> <bdi dir="ltr">{task.invoice.number}</bdi></Link></span> : null}
+            {task.order ? <span> · <Link href={`/orders#optical-order-${task.order.id}`}><LocalizedText>Order</LocalizedText> <bdi dir="ltr">{task.order.number}</bdi> · <bdi dir="auto">{task.order.customer}</bdi></Link></span> : null}
+            {task.issue ? <span> · <LocalizedText>Issue</LocalizedText> <bdi dir="ltr">{task.issue.number}</bdi></span> : null}
           </p>
           {canManageWorkflow && <div className="workspace-form-grid"><label><LocalizedText>Handover to employee</LocalizedText><SearchableSelect ariaLabel="Handover to employee" value={operationalEvidence[`${task.id}:handover`] ?? ""} placeholder="Select receiving employee" options={[{ value: "", label: t("Select receiving employee") }, ...employees.filter((employee) => employee.branchId === employeeBranchId).map((employee) => ({ value: employee.id, label: employee.label }))]} onChange={(value) => setOperationalEvidence((current) => ({ ...current, [`${task.id}:handover`]: value }))}/></label><button type="button" className="secondary-button action-button" disabled={busy || !operationalEvidence[`${task.id}:handover`]} onClick={() => { const reason = window.prompt(t("Handover reason")); if (!reason?.trim()) return; void run(() => handoverOpticalTaskAction({ taskId: task.id, newAssigneeId: operationalEvidence[`${task.id}:handover`], reason })); }}><LocalizedText>Record handover</LocalizedText></button></div>}
           <div className="workspace-form-grid" style={{ margin: "12px 0" }}>
@@ -774,14 +819,14 @@ export function MyWorkspace({
             </>; })()}
           </form></details>}
           {task.approvalRequired && !task.approvedAt && canManageWorkflow && <button type="button" className="secondary-button action-button" disabled={busy} onClick={() => { const note = window.prompt(t("Approval reason")); if (!note?.trim()) return; const customerReference = task.type === "CUSTOMER_CHANGE_APPROVAL" ? window.prompt(t("Customer approval communication reference")) ?? undefined : undefined; void run(() => approveOpticalTaskAction(task.id, note, customerReference)); }}><LocalizedText>Approve task</LocalizedText></button>}
-          {(!task.approvalRequired || task.approvedAt) && <div className="workspace-form-grid"><label className="span-two"><LocalizedText>Completion notes</LocalizedText><textarea rows={2} minLength={5} value={operationalNotes[task.id] ?? ""} onChange={(event) => setOperationalNotes((current) => ({ ...current, [task.id]: event.target.value }))} placeholder={t("Describe the work and evidence recorded")}/></label>{["REWORK", "QUALITY_REINSPECTION", "MATERIAL_EXCEPTION", "RETURN_WARRANTY"].includes(task.type) && <label><LocalizedText>Supporting evidence</LocalizedText><SearchableSelect ariaLabel="Supporting evidence" value={operationalEvidence[task.id] ?? ""} placeholder="Select an uploaded order document" options={[{ value: "", label: t("Select an uploaded order document") }, ...(task.order?.documents ?? []).map((document) => ({ value: document.id, label: document.originalName }))]} onChange={(value) => setOperationalEvidence((current) => ({ ...current, [task.id]: value }))}/></label>}{["QUALITY_REINSPECTION", "CUSTOMER_FOLLOW_UP"].includes(task.type) && <label><LocalizedText>{task.type === "QUALITY_REINSPECTION" ? "Inspection result" : "Customer contact outcome"}</LocalizedText><SearchableSelect ariaLabel={task.type === "QUALITY_REINSPECTION" ? t("Inspection result") : t("Customer contact outcome")} value={operationalEvidence[`${task.id}:result`] ?? ""} placeholder="Select result" options={[
+          {(!task.approvalRequired || task.approvedAt) && <div className="workspace-form-grid operational-task-complete-grid"><label className="span-two"><LocalizedText>Completion notes</LocalizedText><textarea rows={2} minLength={5} value={operationalNotes[task.id] ?? ""} onChange={(event) => setOperationalNotes((current) => ({ ...current, [task.id]: event.target.value }))} placeholder={t("Describe the work and evidence recorded")}/></label>{["REWORK", "QUALITY_REINSPECTION", "MATERIAL_EXCEPTION", "RETURN_WARRANTY"].includes(task.type) && <label><LocalizedText>Supporting evidence</LocalizedText><SearchableSelect ariaLabel="Supporting evidence" value={operationalEvidence[task.id] ?? ""} placeholder="Select an uploaded order document" options={[{ value: "", label: t("Select an uploaded order document") }, ...(task.order?.documents ?? []).map((document) => ({ value: document.id, label: document.originalName }))]} onChange={(value) => setOperationalEvidence((current) => ({ ...current, [task.id]: value }))}/></label>}{["QUALITY_REINSPECTION", "CUSTOMER_FOLLOW_UP"].includes(task.type) && <label><LocalizedText>{task.type === "QUALITY_REINSPECTION" ? "Inspection result" : "Customer contact outcome"}</LocalizedText><SearchableSelect ariaLabel={task.type === "QUALITY_REINSPECTION" ? t("Inspection result") : t("Customer contact outcome")} value={operationalEvidence[`${task.id}:result`] ?? ""} placeholder="Select result" options={[
               { value: "", label: t("Select result") },
               { value: "PASS", label: t(task.type === "QUALITY_REINSPECTION" ? "Pass" : "Customer satisfied") },
               { value: "FAIL", label: t(task.type === "QUALITY_REINSPECTION" ? "Fail" : "Issue reported") },
             ]} onChange={(value) => setOperationalEvidence((current) => ({ ...current, [`${task.id}:result`]: value }))}/></label>}<button type="button" className="primary-button action-button" disabled={busy || (operationalNotes[task.id] ?? "").trim().length < 5 || (["REWORK", "QUALITY_REINSPECTION", "MATERIAL_EXCEPTION", "RETURN_WARRANTY"].includes(task.type) && !operationalEvidence[task.id]) || (["QUALITY_REINSPECTION", "CUSTOMER_FOLLOW_UP"].includes(task.type) && !operationalEvidence[`${task.id}:result`])} onClick={() => void run(() => completeOpticalTaskAction({ taskId: task.id, notes: operationalNotes[task.id] ?? "", evidenceDocumentId: operationalEvidence[task.id], result: ["QUALITY_REINSPECTION", "CUSTOMER_FOLLOW_UP"].includes(task.type) ? operationalEvidence[`${task.id}:result`] as "PASS" | "FAIL" : undefined }))}><LocalizedText>Record completion</LocalizedText></button></div>}
         </article>)}
       </div>
-    </section>}
+    </details>}
 
     {!tasks.length && !operationalTasks.length && !incomingTransfers.length && <section className="panel my-workspace-empty">
       <CheckCircle2 size={26}/>
@@ -1001,8 +1046,8 @@ export function MyWorkspace({
                 </div>}
                 {["LENS_SPECS_FORWARD", "LENS_SUPPLIER_ORDER", "LENS_VERIFICATION"].includes(task.code) && rxSummary && <p className="my-workspace-warning"><strong><LocalizedText>Prescription specs</LocalizedText>:</strong> {rxSummary}</p>}
                 {task.code === "LAB_CUTTING_FITTING" && order.labQueuedAt && <p className="my-workspace-stage-meta"><LocalizedText>In lab queue since</LocalizedText>: {dateFormatter.format(new Date(order.labQueuedAt))}</p>}
-                {task.code === "FINAL_ASSEMBLY" && <p className="my-workspace-warning"><LocalizedText>Mount lenses into the frame, clean eyewear, place in case, and add accessories before marking complete.</LocalizedText>{order.warrantyIncluded && <> · <LocalizedText>Include warranty card in case.</LocalizedText></>}</p>}
-                {task.code === "FINAL_QC" && <p className="my-workspace-warning"><LocalizedText>Inspect lenses, frame fit, cleanliness, case, and accessories. Passing routes main-branch orders to sales or satellite orders to return delivery.</LocalizedText></p>}
+                {task.code === "FINAL_ASSEMBLY" && <p className="my-workspace-warning"><LocalizedText>Separate step after lab cutting: mount lenses into the frame, clean eyewear, place in case, and add accessories before marking complete.</LocalizedText>{order.warrantyIncluded && <> · <LocalizedText>Include warranty card in case.</LocalizedText></>}</p>}
+                {task.code === "FINAL_QC" && <p className="my-workspace-warning"><LocalizedText>Final check outside the laboratory step. Inspect lenses, frame fit, cleanliness, case, and accessories. Passing routes main-branch orders to sales or satellite orders to return delivery.</LocalizedText></p>}
                 {task.code === "BRANCH_RECEPTION" && <p className="my-workspace-warning"><LocalizedText>Confirm the finished eyewear arrived at your branch in good condition. If damaged, report an issue below instead of confirming.</LocalizedText></p>}
                 {task.code === "FRAME_REQUEST" && <p className="my-workspace-warning"><LocalizedText>Optional: upload frame work or inspection evidence if available.</LocalizedText></p>}
                 {["DELIVERED", "CUSTOMER_DELIVERY"].includes(task.code) && balance > 0 && <p className="my-workspace-warning danger"><AlertTriangle size={15}/><LocalizedText>Do not hand over the order until the full balance is paid.</LocalizedText></p>}
@@ -1057,7 +1102,7 @@ export function MyWorkspace({
                     if (kind === "success") router.refresh();
                   }}
                 />}
-                {canAct && ["ASSEMBLY", "FINAL_QUALITY_CONTROL", "LAB_CUTTING_FITTING", "FINAL_QC"].includes(task.code) && order.labJob && <LabJobCard
+                {canAct && ["ASSEMBLY", "LAB_CUTTING_FITTING"].includes(task.code) && order.labJob && <LabJobCard
                   job={order.labJob}
                   workstations={labWorkstations.filter((workstation) => workstation.branchId === order.branchId)}
                   busy={busy}

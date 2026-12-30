@@ -57,6 +57,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
   const canCreateCustomers = user.permissions.has("create_customers") || user.permissions.has("create_sales") || user.permissions.has("workflow_step_intake");
   const canCreatePrescriptions = user.permissions.has("edit_customers") || user.permissions.has("workflow_step_intake");
   const canOverridePrices = canOverrideOrderPrice(user);
+  const canReassignAttribution = user.roles.includes("Super Administrator") || user.permissions.has("reassign_attribution");
   const canViewPrescriptions = user.permissions.has("view_prescriptions") || user.permissions.has("workflow_step_forward_lens_specs") || user.permissions.has("workflow_step_verify_lenses") || user.permissions.has("workflow_step_supplier_lens_order");
   const canViewWorkflow = user.permissions.has("view_optical_workflow") || user.permissions.has("manage_optical_workflow") || hasStepPerm;
   const canManageWorkflow = user.permissions.has("manage_optical_workflow");
@@ -162,8 +163,13 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
       orderBy: { fullName: "asc" },
       take: 500,
     }) : Promise.resolve([]),
-    canCreateOrders || canManageWorkflow ? prisma.employee.findMany({
-      where: { status: "ACTIVE", ...(hasGlobalBranchScope ? {} : { branchId: { in: scopedBranchIds } }), ...(user.workspaceOnly ? { id: employee.id } : {}), branch: { organizationId: user.organizationId } },
+    canCreateOrders || canManageWorkflow || canReassignAttribution ? prisma.employee.findMany({
+      where: {
+        status: "ACTIVE",
+        ...(hasGlobalBranchScope || (canReassignAttribution && user.scopeAllBranches) ? {} : { branchId: { in: user.branchIds.length ? user.branchIds : scopedBranchIds } }),
+        ...(user.workspaceOnly && !canReassignAttribution ? { id: employee.id } : {}),
+        branch: { organizationId: user.organizationId },
+      },
       include: { user: { select: { fullName: true } } },
       orderBy: { employeeNumber: "asc" },
       take: 300,
@@ -850,6 +856,7 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     canCreateCustomers={canCreateCustomers}
     canCreatePrescriptions={canCreatePrescriptions}
     canOverridePrices={canOverridePrices}
+    canReassignAttribution={canReassignAttribution}
     hasMainHub={Boolean(mainHubBranch)}
     mainHubBranchId={mainHubBranch?.id ?? null}
     mainHubEmployees={mainHubBranch?.employees.map((record) => ({ id: record.id, label: record.user?.fullName ?? record.fullName ?? record.employeeNumber, branchId: record.branchId })) ?? []}

@@ -15,6 +15,7 @@ export type BranchReadinessSnapshot = {
   hasTaxConfiguration: boolean;
   hasAccountingConfiguration: boolean;
   hasActiveCashier: boolean;
+  singleStaffManagerCashier?: boolean;
   hasIntegrationValidation: boolean;
   hasTestSaleValidation: boolean;
 };
@@ -46,7 +47,10 @@ export function getBranchSetupStepBlocker(stepKey: string, snapshot: BranchReadi
     case "management_users":
       if (!snapshot.hasManager) return "Assign a branch manager.";
       if (!snapshot.hasActiveManager) return "The assigned branch manager needs an active user account.";
-      return snapshot.hasActiveCashier ? null : "Invite and activate a branch-scoped cashier with POS access.";
+      if (snapshot.hasActiveCashier) return null;
+      return snapshot.singleStaffManagerCashier
+        ? "Give the assigned branch manager POS access (create_sales) for single-staff setup."
+        : "Invite and activate a branch-scoped cashier with POS access.";
     case "suppliers":
       return snapshot.hasSupplier ? null : "Register at least one active supplier.";
     case "catalog":
@@ -57,7 +61,10 @@ export function getBranchSetupStepBlocker(stepKey: string, snapshot: BranchReadi
       if (!snapshot.hasInvoiceConfiguration) return "Configure the branch invoice prefix.";
       return snapshot.hasTaxConfiguration ? null : "Configure the branch tax settings.";
     case "access_control":
-      return snapshot.hasActiveCashier ? null : "Activate a branch-scoped Cashier role with POS access.";
+      if (snapshot.hasActiveCashier) return null;
+      return snapshot.singleStaffManagerCashier
+        ? "Give the assigned branch manager POS access (create_sales) for single-staff setup."
+        : "Activate a branch-scoped Cashier role with POS access.";
     default:
       return undefined;
   }
@@ -79,7 +86,13 @@ export function collectBranchReadinessBlockers(snapshot: BranchReadinessSnapshot
   if (!snapshot.hasInvoiceConfiguration) blockers.push("Configure the branch invoice prefix.");
   if (!snapshot.hasTaxConfiguration) blockers.push("Configure the branch tax settings.");
   if (!snapshot.hasAccountingConfiguration) blockers.push("Configure the chart of accounts and an open fiscal period.");
-  if (!snapshot.hasActiveCashier) blockers.push("Invite and activate a branch-scoped cashier with POS access.");
+  if (!snapshot.hasActiveCashier) {
+    blockers.push(
+      snapshot.singleStaffManagerCashier
+        ? "Give the assigned branch manager POS access (create_sales) for single-staff setup."
+        : "Invite and activate a branch-scoped cashier with POS access.",
+    );
+  }
   if (!snapshot.hasIntegrationValidation) blockers.push("Validate the branch inventory and financial integrations.");
   if (!snapshot.hasTestSaleValidation) blockers.push("Run and record an isolated POS test (it will not post a real sale).");
   return blockers;
