@@ -168,7 +168,7 @@ type WorkspaceTask = {
     }[];
     documents: OpticalWorkflowDocumentItem[];
     assignedStages: { id: string; label: string }[];
-    insuranceRequest: { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null } | null;
+    insuranceRequest: { id: string; number: string; status: string; insurerName: string; policyNumber?: string | null; memberNumber?: string | null; claimReference: string | null; notes: string | null } | null;
     frameProcurement: {
       id: string; status: string; productId: string; variantId: string | null; quantity: number; productName: string; productSku: string;
       supplierName: string; purchaseOrderId: string | null; purchaseOrderItemId: string | null; purchaseOrderNumber: string | null;

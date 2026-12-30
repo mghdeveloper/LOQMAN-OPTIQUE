@@ -682,6 +682,8 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
         number: stage.order.insuranceRequests[0].number,
         status: stage.order.insuranceRequests[0].status,
         insurerName: stage.order.insuranceRequests[0].insurerName,
+        policyNumber: stage.order.insuranceRequests[0].policyNumber,
+        memberNumber: stage.order.insuranceRequests[0].memberNumber,
         claimReference: stage.order.insuranceRequests[0].claimReference,
         notes: stage.order.insuranceRequests[0].notes,
       } : null,

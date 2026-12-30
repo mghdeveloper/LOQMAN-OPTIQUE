@@ -14,9 +14,9 @@ import { reserveOrderInventory } from "@/lib/lens-reservations";
 import { addLineToOpticalInvoice, cancelUnpaidOpticalInvoice, createOpticalOrderInvoice, priceOpticalInvoiceLines } from "@/lib/optical-invoice";
 import { decrementInventoryWithBatches } from "@/lib/inventory-batches";
 import { type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
-import { canUpdateInsuranceRequestStatus } from "@/lib/insurance-request-workflow";
+import { canUpdateInsuranceRequestStatus, DEFAULT_STORE_WARRANTY_DETAILS, getDefaultStoreWarrantyExpiry } from "@/lib/insurance-request-workflow";
 import { recordAutomaticInsuranceTax } from "@/lib/insurance-tax";
-import { ALL_WORKFLOW_STAGE_CODES, OPTICAL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canTransitionOpticalIssue, createDefaultStageDependencies, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, getRequiredOrderDocumentCategories, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, OPTICAL_WORKFLOW_DEPENDENCY_TYPES, validateOpticalWorkflowDependencies, type OpticalWorkflowDependencyDefinition } from "@/lib/optical-workflow";
+import { ALL_WORKFLOW_STAGE_CODES, OPTICAL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canTransitionOpticalIssue, createDefaultStageDependencies, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, OPTICAL_WORKFLOW_DEPENDENCY_TYPES, validateOpticalWorkflowDependencies, type OpticalWorkflowDependencyDefinition } from "@/lib/optical-workflow";
 import { readinessMessage, recalculateOpticalWorkflowReadiness } from "@/lib/optical-workflow-engine";
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
 import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canSkipPriceApproval, canUserWorkCrossBranchAtHub, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
@@ -431,6 +431,13 @@ export async function createPrescriptionLensOrderAction(input: {
   deposit: string;
   depositMethod: string;
   depositBankAccountId?: string;
+  warrantyIncluded?: boolean;
+  warrantyDetails?: string;
+  warrantyExpiresAt?: string;
+  externalInsurance?: boolean;
+  externalInsurerName?: string;
+  externalPolicyNumber?: string;
+  externalMemberNumber?: string;
   notes: string;
 }) {
   const user = await requireAnyPermission(["create_sales", "workflow_step_intake"]);
@@ -460,6 +467,13 @@ export async function createPrescriptionLensOrderAction(input: {
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
     depositMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "DIGITAL"]),
     depositBankAccountId: z.union([z.uuid(), z.literal("")]).optional(),
+    warrantyIncluded: z.boolean().optional(),
+    warrantyDetails: z.string().trim().max(500).optional(),
+    warrantyExpiresAt: z.union([z.iso.date(), z.literal("")]).optional(),
+    externalInsurance: z.boolean().optional(),
+    externalInsurerName: z.string().trim().max(160).optional(),
+    externalPolicyNumber: z.string().trim().max(100).optional(),
+    externalMemberNumber: z.string().trim().max(100).optional(),
     notes: z.string().trim().max(1000),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the optical lens order details." };
@@ -811,6 +825,12 @@ export async function createPrescriptionLensOrderAction(input: {
       if (parsed.data.assignedEmployeeId && !attributedEmployee) {
         throw new Error("Select an active employee at the order branch.");
       }
+      const lensWarrantyIncluded = parsed.data.warrantyIncluded ?? true;
+      const lensWarrantyDetails = lensWarrantyIncluded ? (parsed.data.warrantyDetails?.trim() || DEFAULT_STORE_WARRANTY_DETAILS) : null;
+      const lensWarrantyExpiresAt = lensWarrantyIncluded
+        ? new Date(`${parsed.data.warrantyExpiresAt || getDefaultStoreWarrantyExpiry()}T00:00:00.000Z`)
+        : null;
+      const lensRequiresInsurance = Boolean(parsed.data.externalInsurance) || (workflowTemplate?.requiresInsurance ?? false);
       const created = await tx.opticalOrder.create({
         data: {
           organizationId: user.organizationId,
@@ -821,20 +841,21 @@ export async function createPrescriptionLensOrderAction(input: {
           prescriptionId: prescription.id,
           workflowTemplateId: workflowTemplate?.id ?? null,
           workflowTemplateVersion: workflowTemplate?.revision ?? null,
-          workflowTemplateSnapshot: workflowTemplate
-            ? {
-                name: workflowTemplate.name,
-                revision: workflowTemplate.revision,
-                requiresFrame: workflowTemplate.requiresFrame,
-                requiresInsurance: workflowTemplate.requiresInsurance,
-                requiresLens: lensMatch.match.fulfillment === "CUSTOM_MADE",
-                requiresAccessories: workflowTemplate.requiresAccessories,
-                defaultDueDays: workflowTemplate.defaultDueDays,
-                escalationAfterDays: workflowTemplate.escalationAfterDays,
-                defaultDepartment: workflowTemplate.defaultDepartment,
-                stagePolicies: workflowTemplate.stagePolicies,
-              }
-            : Prisma.JsonNull,
+          warrantyIncluded: lensWarrantyIncluded,
+          warrantyDetails: lensWarrantyDetails,
+          warrantyExpiresAt: lensWarrantyExpiresAt,
+          workflowTemplateSnapshot: {
+            name: workflowTemplate?.name ?? "Prescription lens order",
+            revision: workflowTemplate?.revision ?? 1,
+            requiresFrame: workflowTemplate?.requiresFrame ?? false,
+            requiresInsurance: lensRequiresInsurance,
+            requiresLens: lensMatch.match.fulfillment === "CUSTOM_MADE",
+            requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
+            defaultDueDays: workflowTemplate?.defaultDueDays ?? 3,
+            escalationAfterDays: workflowTemplate?.escalationAfterDays ?? 2,
+            defaultDepartment: workflowTemplate?.defaultDepartment ?? null,
+            stagePolicies: (workflowTemplate?.stagePolicies ?? {}) as Prisma.InputJsonValue,
+          },
           number,
           lensOrderRequestKey: parsed.data.idempotencyKey,
           status: orderStatus,
@@ -919,7 +940,7 @@ export async function createPrescriptionLensOrderAction(input: {
 
       const workflowDefinitions = createOpticalWorkflowStages({
         requiresFrame: workflowTemplate?.requiresFrame ?? false,
-        requiresInsurance: workflowTemplate?.requiresInsurance ?? false,
+        requiresInsurance: lensRequiresInsurance,
         requiresLens: lensMatch.match.fulfillment === "CUSTOM_MADE",
         requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
       }).map((stage) => ({
@@ -1148,6 +1169,34 @@ export async function createPrescriptionLensOrderAction(input: {
             taskId: task.id,
             metadata: { saleId: sale.id, saleNumber: sale.number, missingCategory: missingPricingCategory, pairSellingPriceBeforeTax: manualPairPrice!.toFixed(2), supplierCostPending: true },
           },
+        });
+      }
+      if (lensRequiresInsurance) {
+        if (parsed.data.externalInsurerName && parsed.data.externalInsurerName.length >= 2) {
+          const insNumber = `INS-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+          await tx.insuranceClaimRequest.create({
+            data: {
+              organizationId: user.organizationId,
+              branchId: branch.id,
+              customerId: customer.id,
+              saleId: sale.id,
+              opticalOrderId: created.id,
+              createdById: user.id,
+              number: insNumber,
+              insurerName: parsed.data.externalInsurerName,
+              policyNumber: parsed.data.externalPolicyNumber || null,
+              memberNumber: parsed.data.externalMemberNumber || null,
+              notes: "External insurance dossier created with order. Complete paperwork details in the insurance step.",
+            },
+          });
+        }
+        await recordAutomaticInsuranceTax(tx, {
+          organizationId: user.organizationId,
+          branchId: branch.id,
+          orderId: created.id,
+          orderNumber: created.number,
+          customerName: customer.fullName,
+          actorId: user.id,
         });
       }
       await tx.prescriptionAccessLog.create({ data: { prescriptionId: prescription.id, actorId: user.id, action: "LENS_ORDER_CREATED" } });
@@ -1504,6 +1553,10 @@ export async function createOpticalOrderAction(input: {
   warrantyIncluded?: boolean;
   warrantyDetails?: string;
   warrantyExpiresAt?: string;
+  externalInsurance?: boolean;
+  externalInsurerName?: string;
+  externalPolicyNumber?: string;
+  externalMemberNumber?: string;
   expectedAt: string;
   notes: string;
   deposit: string;
@@ -1536,6 +1589,10 @@ export async function createOpticalOrderAction(input: {
     warrantyIncluded: z.boolean().optional(),
     warrantyDetails: z.string().trim().max(500).optional(),
     warrantyExpiresAt: z.union([z.iso.date(), z.literal("")]).optional(),
+    externalInsurance: z.boolean().optional(),
+    externalInsurerName: z.string().trim().max(160).optional(),
+    externalPolicyNumber: z.string().trim().max(100).optional(),
+    externalMemberNumber: z.string().trim().max(100).optional(),
     expectedAt: z.union([z.iso.date(), z.literal("")]),
     notes: z.string().trim().max(1000),
     deposit: z.string().regex(/^\d+(?:\.\d{1,2})?$/),
@@ -1753,9 +1810,12 @@ export async function createOpticalOrderAction(input: {
   if (resolvedWorkflowMode === "HUB_SPOKE" && !isHubOrder && (!parsed.data.mainHubReceiverEmployeeId || !mainHubReceiver)) {
     return { error: "Choose an active employee at the main branch to receive this order." };
   }
-  const warrantyIncluded = Boolean(parsed.data.warrantyIncluded);
-  const warrantyDetails = warrantyIncluded ? (parsed.data.warrantyDetails || null) : null;
-  const warrantyExpiresAt = warrantyIncluded && parsed.data.warrantyExpiresAt ? new Date(`${parsed.data.warrantyExpiresAt}T00:00:00.000Z`) : null;
+  const warrantyIncluded = parsed.data.warrantyIncluded ?? true;
+  const warrantyDetails = warrantyIncluded ? (parsed.data.warrantyDetails?.trim() || DEFAULT_STORE_WARRANTY_DETAILS) : null;
+  const warrantyExpiresAt = warrantyIncluded
+    ? new Date(`${parsed.data.warrantyExpiresAt || getDefaultStoreWarrantyExpiry()}T00:00:00.000Z`)
+    : null;
+  const requiresExternalInsurance = Boolean(parsed.data.externalInsurance) || (workflowTemplate?.requiresInsurance ?? false);
   const invoice = priceOpticalInvoiceLines(lines);
   const total = invoice.total;
   const deposit = new Prisma.Decimal(parsed.data.deposit).toDecimalPlaces(2);
@@ -1831,7 +1891,7 @@ export async function createOpticalOrderAction(input: {
           isHubOrder,
           mainHubBranchId: mainHubBranch?.id ?? null,
           requiresFrame: false,
-          requiresInsurance: workflowTemplate?.requiresInsurance ?? false,
+          requiresInsurance: requiresExternalInsurance,
           requiresLens,
           requiresAccessories: workflowTemplate?.requiresAccessories ?? false,
           defaultDueDays: workflowTemplate?.defaultDueDays ?? 3,
@@ -1883,7 +1943,7 @@ export async function createOpticalOrderAction(input: {
       },
     });
     const requiresFrame = false;
-    const requiresInsurance = workflowTemplate?.requiresInsurance ?? false;
+    const requiresInsurance = requiresExternalInsurance;
     const requiresAccessories = workflowTemplate?.requiresAccessories ?? false;
     const workflowStages = (resolvedWorkflowMode === "HUB_SPOKE"
       ? createHubSpokeWorkflowStages({
@@ -2190,6 +2250,24 @@ export async function createOpticalOrderAction(input: {
       });
     }
     if (requiresInsurance) {
+      if (parsed.data.externalInsurerName && parsed.data.externalInsurerName.length >= 2) {
+        const insNumber = `INS-${new Date().getFullYear()}-${randomBytes(4).toString("hex").toUpperCase()}`;
+        await tx.insuranceClaimRequest.create({
+          data: {
+            organizationId: user.organizationId,
+            branchId: branch.id,
+            customerId: customer.id,
+            saleId: sale.id,
+            opticalOrderId: created.id,
+            createdById: user.id,
+            number: insNumber,
+            insurerName: parsed.data.externalInsurerName,
+            policyNumber: parsed.data.externalPolicyNumber || null,
+            memberNumber: parsed.data.externalMemberNumber || null,
+            notes: "External insurance dossier created with order. Complete paperwork details in the insurance step.",
+          },
+        });
+      }
       await recordAutomaticInsuranceTax(tx, {
         organizationId: user.organizationId,
         branchId: branch.id,
@@ -3235,13 +3313,6 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         }
         if (stage.code === "DOCUMENT_PREPARATION") {
           if (!stage.order.customerId) throw new Error("A valid customer identity must be linked before preparing the order file.");
-          const requiredCategories = getRequiredOrderDocumentCategories(stage.order.workflowTemplateSnapshot, stage.order.warrantyIncluded);
-          if (requiredCategories.length) {
-            const records = await tx.opticalWorkflowDocument.findMany({ where: { orderId: stage.orderId, organizationId: user.organizationId, category: { in: requiredCategories } }, select: { category: true } });
-            const available = new Set(records.map((record) => record.category));
-            const missing = requiredCategories.filter((category) => !available.has(category));
-            if (missing.length) throw new Error(`Upload required order-file documents: ${missing.join(", ")}.`);
-          }
         }
         const dependencies = Array.isArray(stage.dependsOnCodes) ? stage.dependsOnCodes.filter((code): code is string => typeof code === "string") : [];
         const completedCodes = new Set((await tx.opticalOrderWorkflowStage.findMany({
@@ -7532,6 +7603,7 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
   insurerName: string;
   policyNumber: string;
   memberNumber: string;
+  claimReference?: string;
   notes: string;
 }) {
   const user = await requirePermission("create_insurance_requests");
@@ -7540,6 +7612,7 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
     insurerName: z.string().trim().min(2).max(160),
     policyNumber: z.string().trim().max(100),
     memberNumber: z.string().trim().max(100),
+    claimReference: z.string().trim().max(100).optional().default(""),
     notes: z.string().trim().max(500),
   }).safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Review the insurance request." };
@@ -7551,7 +7624,7 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
       status: { notIn: ["CANCELLED", "DELIVERED"] },
       branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } },
     },
-    select: { id: true, number: true, branchId: true, customerId: true },
+    select: { id: true, number: true, branchId: true, customerId: true, saleId: true },
   });
   if (!order) return { error: "Optical order not found in your branch scope or is already closed." };
   if (!await hasWorkspaceOrderAssignment(prisma, user, order.id, { stageCodes: ["INSURANCE_PROCESSING"] })) {
@@ -7572,12 +7645,14 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
           organizationId: user.organizationId,
           branchId: order.branchId,
           customerId: order.customerId,
+          saleId: order.saleId,
           opticalOrderId: order.id,
           createdById: user.id,
           number,
           insurerName: parsed.data.insurerName,
           policyNumber: parsed.data.policyNumber || null,
           memberNumber: parsed.data.memberNumber || null,
+          claimReference: parsed.data.claimReference || null,
           notes: parsed.data.notes || null,
         },
       });
@@ -7610,10 +7685,11 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
           metadata: { opticalOrderId: order.id, number },
         },
       });
-    await recalculateOpticalWorkflowReadiness(tx, created.id);
+      await recalculateOpticalWorkflowReadiness(tx, order.id, ["INSURANCE:INSURANCE_CLAIM"]);
       return created;
     }, { isolationLevel: "Serializable" });
     revalidatePath("/orders");
+    revalidatePath("/my-workspace");
     revalidatePath("/insurance");
     revalidatePath("/customers");
     revalidatePath("/finance");
@@ -7633,11 +7709,22 @@ export async function createOpticalOrderInsuranceRequestAction(input: {
   }
 }
 
-export async function updateInsuranceClaimRequestAction(input: { requestId: string; status: InsuranceRequestStatus; claimReference: string; notes: string }) {
+export async function updateInsuranceClaimRequestAction(input: {
+  requestId: string;
+  status: InsuranceRequestStatus;
+  insurerName?: string;
+  policyNumber?: string;
+  memberNumber?: string;
+  claimReference: string;
+  notes: string;
+}) {
   const user = await requirePermission("manage_insurance_requests");
   const parsed = z.object({
     requestId: z.uuid(),
     status: z.nativeEnum(InsuranceRequestStatus),
+    insurerName: z.string().trim().min(2).max(160).optional(),
+    policyNumber: z.string().trim().max(100).optional(),
+    memberNumber: z.string().trim().max(100).optional(),
     claimReference: z.string().trim().max(100),
     notes: z.string().trim().max(500),
   }).safeParse(input);
@@ -7647,23 +7734,53 @@ export async function updateInsuranceClaimRequestAction(input: { requestId: stri
   const prisma = getPrisma();
   const request = await prisma.insuranceClaimRequest.findFirst({
     where: { id: parsed.data.requestId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
-    select: { id: true, number: true, status: true, customerId: true, branchId: true, opticalOrderId: true },
+    select: {
+      id: true,
+      number: true,
+      status: true,
+      customerId: true,
+      branchId: true,
+      opticalOrderId: true,
+      opticalOrder: { select: { number: true, customer: { select: { fullName: true } } } },
+    },
   });
   if (!request) return { error: "Insurance request not found in your branch scope." };
-  if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId ?? "", { stageCodes: ["INSURANCE_PROCESSING"] })) {
+  if (request.opticalOrderId && !await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["INSURANCE_PROCESSING"] })) {
     return { error: "The insurance-processing step is not assigned to your employee profile." };
   }
   if (!canUpdateInsuranceRequestStatus(request.status, parsed.data.status)) return { error: `Cannot move an insurance request from ${request.status.toLowerCase()} to ${parsed.data.status.toLowerCase().replaceAll("_", " ")}.` };
   await prisma.$transaction(async (tx) => {
     await tx.insuranceClaimRequest.update({
       where: { id: request.id },
-      data: { status: parsed.data.status, claimReference: parsed.data.claimReference || null, notes: parsed.data.notes || null, completedAt: parsed.data.status === "COMPLETED" ? new Date() : null },
+      data: {
+        status: parsed.data.status,
+        ...(parsed.data.insurerName !== undefined ? { insurerName: parsed.data.insurerName } : {}),
+        ...(parsed.data.policyNumber !== undefined ? { policyNumber: parsed.data.policyNumber || null } : {}),
+        ...(parsed.data.memberNumber !== undefined ? { memberNumber: parsed.data.memberNumber || null } : {}),
+        claimReference: parsed.data.claimReference || null,
+        notes: parsed.data.notes || null,
+        completedAt: parsed.data.status === "COMPLETED" ? new Date() : null,
+      },
     });
+    if (request.opticalOrderId && request.opticalOrder && parsed.data.status !== "CANCELLED") {
+      await recordAutomaticInsuranceTax(tx, {
+        organizationId: user.organizationId,
+        branchId: request.branchId,
+        orderId: request.opticalOrderId,
+        orderNumber: request.opticalOrder.number,
+        customerName: request.opticalOrder.customer.fullName,
+        actorId: user.id,
+      });
+    }
     await writeCustomerEvent(tx, { organizationId: user.organizationId, customerId: request.customerId, branchId: request.branchId, actorId: user.id, type: "INSURANCE", title: `Insurance request ${request.number} ${parsed.data.status.toLowerCase().replaceAll("_", " ")}`, description: parsed.data.claimReference || parsed.data.notes });
     await tx.auditLog.create({ data: { organizationId: user.organizationId, actorId: user.id, action: "insurance_claim.updated", entity: "InsuranceClaimRequest", entityId: request.id, branchId: request.branchId, metadata: { status: parsed.data.status } } });
-      if (request.opticalOrderId) await recalculateOpticalWorkflowReadiness(tx, request.opticalOrderId, ["INSURANCE:INSURANCE_CLAIM"]);
+    if (request.opticalOrderId) await recalculateOpticalWorkflowReadiness(tx, request.opticalOrderId, ["INSURANCE:INSURANCE_CLAIM"]);
   });
   revalidatePath("/customers");
   revalidatePath("/insurance");
+  revalidatePath("/orders");
+  revalidatePath("/my-workspace");
+  revalidatePath("/finance");
+  revalidatePath("/accounting");
   return { success: `Insurance request ${request.number} updated.` };
 }

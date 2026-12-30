@@ -40,6 +40,11 @@ import {
 import { receivePurchaseOrderAction } from "@/app/actions";
 import { getWorkflowStageCompletionLabel } from "@/lib/optical-workflow";
 import {
+  DEFAULT_STORE_WARRANTY_DETAILS,
+  EXTERNAL_INSURANCE_PROVIDERS,
+  getDefaultStoreWarrantyExpiry,
+} from "@/lib/insurance-request-workflow";
+import {
   createInitialInlineOnDemandLens,
   InlineOnDemandLensPanel,
   isInlineOnDemandLensReady,
@@ -92,7 +97,7 @@ type Order = {
   branchTransfer: OpticalBranchTransferOption | null;
 };
 type WorkflowEvent = { id: string; action: string; actorName: string; role: string | null; previousStatus: string | null; newStatus: string | null; notes: string | null; createdAt: string; relatedEventId: string | null; previousDueAt: string | null; newDueAt: string | null; previousAssignee: string | null; newAssignee: string | null };
-type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; claimReference: string | null; notes: string | null };
+type InsuranceRequest = { id: string; number: string; status: string; insurerName: string; policyNumber?: string | null; memberNumber?: string | null; claimReference: string | null; notes: string | null };
 type WorkflowStage = { id: string; code: string; label: string; status: string; effectiveState?: string; readinessReasons?: string[]; dependencyRules?: { id: string; explanation: string; state?: string; mandatory: boolean; overridePermissions: string[] }[]; required: boolean; assignedEmployeeId: string | null; assignedEmployeeName: string | null; assignedDepartment: string | null; assignedDepartmentId: string | null; assignedRoleId: string | null; assignedRoleName: string | null; dueAt: string | null; instructions: string; checklist: string[]; checklistResults: Record<string, boolean>; events: WorkflowEvent[] };
 type WorkflowIssue = { id: string; issueNumber: string; category: string; subcategory: string | null; severity: string; status: string; blockScope: string; affectedResources: unknown; affectedTaskCodes: unknown; supplierReference: string | null; customerReference: string | null; shipmentReference: string | null; recurrenceOfId: string | null; description: string; stageId: string | null; linkedEventId: string | null; reporterName: string; assignedEmployeeId: string | null; assignedEmployeeName: string | null; rootCause: string | null; rootCauseCategory: string | null; investigationFindings: string | null; correctionPerformed: string | null; correctiveAction: string | null; preventiveAction: string | null; resolutionNotes: string | null; verificationMethod: string | null; verificationResult: string | null; evidence: { id: string; documentId: string; documentName: string; evidenceType: string; description: string | null; uploadedBy: string; createdAt: string }[]; correctiveActions: { id: string; type: string; title: string; description: string; status: string; assigneeName: string | null; dueAt: string | null; completionNotes: string | null }[] };
 type ManualOrderProductType =
@@ -837,48 +842,107 @@ export function InsuranceWorkflowAction({
   runAction: (action: () => Promise<{ error?: string; success?: string }>) => void;
 }) {
   const { t } = useI18n();
+  const knownProvider = (name: string | null | undefined) =>
+    Boolean(name && (EXTERNAL_INSURANCE_PROVIDERS as readonly string[]).includes(name));
+  const [selectedProvider, setSelectedProvider] = useState(
+    request?.insurerName
+      ? knownProvider(request.insurerName) ? request.insurerName : "OTHER"
+      : "",
+  );
+  const [customInsurerName, setCustomInsurerName] = useState(
+    request?.insurerName && !knownProvider(request.insurerName) ? request.insurerName : "",
+  );
   const nextStatuses = request?.status === "REQUESTED"
     ? ["IN_PROGRESS", "CANCELLED"]
     : request?.status === "IN_PROGRESS"
       ? ["COMPLETED", "CANCELLED"]
       : [];
+  const [selectedStatus, setSelectedStatus] = useState(nextStatuses[0] ?? "IN_PROGRESS");
+  const effectiveStatus = nextStatuses.includes(selectedStatus) ? selectedStatus : (nextStatuses[0] ?? "IN_PROGRESS");
+  const resolvedInsurerName = selectedProvider === "OTHER" ? customInsurerName.trim() : selectedProvider;
+  const requiresClaimReference = effectiveStatus === "IN_PROGRESS" || effectiveStatus === "COMPLETED";
+  const requiresDecisionNotes = effectiveStatus === "COMPLETED";
+
   return <section className="workflow-insurance-action">
+    <h4><LocalizedText>External company insurance paperwork</LocalizedText></h4>
+    <p className="helper-text"><LocalizedText>For external insurers/mutuelles that refund the customer (e.g., MaCNSS, CNOPS, Wafa Assurance). Triggers the configured state insurance tax in Finance. Internal store warranty is auto-linked separately.</LocalizedText></p>
     {request ? <>
-      <p><strong>{request.number}</strong> · <LocalizedText>{request.status.replaceAll("_", " ")}</LocalizedText> · {request.insurerName}</p>
-      {request.claimReference && <p><LocalizedText>Claim reference</LocalizedText>: {request.claimReference}</p>}
+      <p><strong>{request.number}</strong> · <LocalizedText>{request.status.replaceAll("_", " ")}</LocalizedText> · <strong>{request.insurerName}</strong></p>
+      <p className="helper-text">
+        <LocalizedText>Policy number</LocalizedText>: {request.policyNumber || "—"} ·{" "}
+        <LocalizedText>Member number</LocalizedText>: {request.memberNumber || "—"} ·{" "}
+        <LocalizedText>Claim reference</LocalizedText>: {request.claimReference || t("Pending")}
+      </p>
       {canManage && nextStatuses.length > 0 && <form onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         runAction(() => updateInsuranceClaimRequestAction({
           requestId: request.id,
-          status: String(form.get("status")) as "IN_PROGRESS" | "COMPLETED" | "CANCELLED",
+          status: effectiveStatus as "IN_PROGRESS" | "COMPLETED" | "CANCELLED",
+          insurerName: resolvedInsurerName || request.insurerName,
+          policyNumber: String(form.get("policyNumber") ?? ""),
+          memberNumber: String(form.get("memberNumber") ?? ""),
           claimReference: String(form.get("claimReference") ?? ""),
           notes: String(form.get("notes") ?? ""),
         }));
       }}>
-        <SearchableSelect name="status" defaultValue={nextStatuses[0]} options={nextStatuses.map((status) => ({ value: status, label: t(status.replaceAll("_", " ")) }))}/>
-        <input name="claimReference" maxLength={100} defaultValue={request.claimReference ?? ""} placeholder={t("Claim reference")}/>
-        <input name="notes" maxLength={500} defaultValue={request.notes ?? ""} placeholder={t("Insurance processing notes")}/>
-        <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Update insurance request</LocalizedText></button>
+        <SearchableSelect
+          ariaLabel={t("Status")}
+          name="status"
+          value={effectiveStatus}
+          options={nextStatuses.map((status) => ({ value: status, label: t(status.replaceAll("_", " ")) }))}
+          onChange={setSelectedStatus}
+        />
+        <SearchableSelect
+          ariaLabel={t("Insurance company")}
+          value={selectedProvider}
+          placeholder={t("Select insurance company")}
+          options={[
+            ...EXTERNAL_INSURANCE_PROVIDERS.map((provider) => ({ value: provider, label: provider })),
+            { value: "OTHER", label: t("Other insurer") },
+          ]}
+          onChange={setSelectedProvider}
+        />
+        {selectedProvider === "OTHER" && <input value={customInsurerName} onChange={(event) => setCustomInsurerName(event.target.value)} required minLength={2} maxLength={160} placeholder={t("Enter insurance company name")}/>}
+        <input name="policyNumber" maxLength={100} defaultValue={request.policyNumber ?? ""} placeholder={t("Policy number")}/>
+        <input name="memberNumber" maxLength={100} defaultValue={request.memberNumber ?? ""} placeholder={t("Member / immatriculation number")}/>
+        <input name="claimReference" required={requiresClaimReference} minLength={requiresClaimReference ? 2 : undefined} maxLength={100} defaultValue={request.claimReference ?? ""} placeholder={t(requiresClaimReference ? "Claim / dossier reference (required)" : "Claim / dossier reference")}/>
+        <input name="notes" required={requiresDecisionNotes} minLength={requiresDecisionNotes ? 3 : undefined} maxLength={500} defaultValue={request.notes ?? ""} placeholder={t(requiresDecisionNotes ? "Insurer decision / outcome (required)" : "Paperwork details / notes")}/>
+        <button type="submit" className="secondary-button" disabled={busy || !resolvedInsurerName}><LocalizedText>Update insurance request</LocalizedText></button>
       </form>}
     </> : canCreate ? <form onSubmit={(event) => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
+      if (!resolvedInsurerName) return;
       runAction(() => createOpticalOrderInsuranceRequestAction({
         orderId,
-        insurerName: String(form.get("insurerName") ?? ""),
+        insurerName: resolvedInsurerName,
         policyNumber: String(form.get("policyNumber") ?? ""),
         memberNumber: String(form.get("memberNumber") ?? ""),
+        claimReference: String(form.get("claimReference") ?? ""),
         notes: String(form.get("notes") ?? ""),
       }));
       event.currentTarget.reset();
+      setSelectedProvider("");
+      setCustomInsurerName("");
     }}>
-      <h4><LocalizedText>Create linked insurance request</LocalizedText></h4>
-      <input name="insurerName" required minLength={2} maxLength={160} placeholder={t("Insurer name")}/>
+      <SearchableSelect
+        ariaLabel={t("Insurance company")}
+        value={selectedProvider}
+        required
+        placeholder={t("Select insurance company (MaCNSS, Wafa Assurance...)")}
+        options={[
+          ...EXTERNAL_INSURANCE_PROVIDERS.map((provider) => ({ value: provider, label: provider })),
+          { value: "OTHER", label: t("Other insurer") },
+        ]}
+        onChange={setSelectedProvider}
+      />
+      {selectedProvider === "OTHER" && <input value={customInsurerName} onChange={(event) => setCustomInsurerName(event.target.value)} required minLength={2} maxLength={160} placeholder={t("Enter insurance company name")}/>}
       <input name="policyNumber" maxLength={100} placeholder={t("Policy number")}/>
-      <input name="memberNumber" maxLength={100} placeholder={t("Member number")}/>
-      <input name="notes" maxLength={500} placeholder={t("Insurance processing notes")}/>
-      <button type="submit" className="secondary-button" disabled={busy}><LocalizedText>Create insurance request</LocalizedText></button>
+      <input name="memberNumber" maxLength={100} placeholder={t("Member / immatriculation number")}/>
+      <input name="claimReference" maxLength={100} placeholder={t("Claim / dossier reference (optional now)")}/>
+      <input name="notes" maxLength={500} placeholder={t("Paperwork details / notes")}/>
+      <button type="submit" className="secondary-button" disabled={busy || !resolvedInsurerName}><LocalizedText>Create insurance request</LocalizedText></button>
     </form> : <p><LocalizedText>No linked insurance request. Ask an authorized insurance user to create one.</LocalizedText></p>}
   </section>;
 }
@@ -1029,9 +1093,15 @@ export function OrderForm({
   const [prescriptionId, setPrescriptionId] = useState("");
   const [expiredRxConfirmed, setExpiredRxConfirmed] = useState(false);
   const [pendingExpiredRx, setPendingExpiredRx] = useState<PrescriptionOption | null>(null);
-  const [warrantyIncluded, setWarrantyIncluded] = useState(false);
-  const [warrantyDetails, setWarrantyDetails] = useState("");
-  const [warrantyExpiresAt, setWarrantyExpiresAt] = useState("");
+  const [warrantyIncluded, setWarrantyIncluded] = useState(true);
+  const [warrantyDetails, setWarrantyDetails] = useState(DEFAULT_STORE_WARRANTY_DETAILS);
+  const [warrantyExpiresAt, setWarrantyExpiresAt] = useState(() => getDefaultStoreWarrantyExpiry());
+  const [externalInsurance, setExternalInsurance] = useState(false);
+  const [externalInsurerChoice, setExternalInsurerChoice] = useState("");
+  const [externalInsurerCustom, setExternalInsurerCustom] = useState("");
+  const [externalPolicyNumber, setExternalPolicyNumber] = useState("");
+  const [externalMemberNumber, setExternalMemberNumber] = useState("");
+  const resolvedExternalInsurerName = externalInsurerChoice === "OTHER" ? externalInsurerCustom.trim() : externalInsurerChoice;
   const [workflowMode, setWorkflowMode] = useState<"STANDARD" | "HUB_SPOKE">(hasMainHub ? "HUB_SPOKE" : "STANDARD");
   const needsMainHubReceiver = workflowMode === "HUB_SPOKE" && Boolean(mainHubBranchId) && branchId !== mainHubBranchId;
   const [lines, setLines] = useState<Line[]>([{ key: 1, productId: "", variantId: "", description: "", quantity: 1, unitPrice: "", manualPriceOverride: false, isUnregistered: false }]);
@@ -1158,6 +1228,13 @@ export function OrderForm({
         deposit: String(form.get("deposit") ?? "0"),
         depositMethod,
         depositBankAccountId,
+        warrantyIncluded,
+        warrantyDetails,
+        warrantyExpiresAt,
+        externalInsurance,
+        externalInsurerName: externalInsurance ? resolvedExternalInsurerName : undefined,
+        externalPolicyNumber: externalInsurance ? externalPolicyNumber : undefined,
+        externalMemberNumber: externalInsurance ? externalMemberNumber : undefined,
         notes: String(form.get("notes") ?? ""),
       });
       setSubmitError(result.error ?? "");
@@ -1176,6 +1253,10 @@ export function OrderForm({
       mainHubReceiverEmployeeId: needsMainHubReceiver ? mainHubReceiverEmployeeId : "",
       paperworkInvoiceReference: String(form.get("paperworkInvoiceReference") ?? "").trim(),
       warrantyIncluded, warrantyDetails, warrantyExpiresAt,
+      externalInsurance,
+      externalInsurerName: externalInsurance ? resolvedExternalInsurerName : undefined,
+      externalPolicyNumber: externalInsurance ? externalPolicyNumber : undefined,
+      externalMemberNumber: externalInsurance ? externalMemberNumber : undefined,
       expectedAt: String(form.get("expectedAt") ?? ""), notes: String(form.get("notes") ?? ""),
       deposit: String(form.get("deposit") ?? "0"), depositMethod, depositBankAccountId,
       ...(inlineLens?.mode === "UNREGISTERED" ? {
@@ -1287,7 +1368,7 @@ export function OrderForm({
       <label className="span-two"><LocalizedText>Order notes</LocalizedText><textarea name="notes" rows={2}/></label>
     </div>
     <fieldset className="optical-workflow-requirements">
-      <legend><LocalizedText>Workflow & warranty</LocalizedText></legend>
+      <legend><LocalizedText>Workflow, store warranty & external insurance</LocalizedText></legend>
       <label><LocalizedText>Workflow mode</LocalizedText>
         <SearchableSelect ariaLabel="Workflow mode" value={workflowMode} options={[
           { value: "HUB_SPOKE", label: t("Multi-branch hub workflow (delivery, main lab, assembly & QC)") },
@@ -1295,10 +1376,24 @@ export function OrderForm({
         ]} onChange={(value) => setWorkflowMode(value as "STANDARD" | "HUB_SPOKE")}/>
       </label>
       <p className="workflow-template-summary"><LocalizedText>Workflow steps are selected automatically from the branch template. Frames must be available in this branch; on-demand prescription lenses use the prescription lens workflow.</LocalizedText></p>
-      <label><input type="checkbox" checked={warrantyIncluded} onChange={(event) => setWarrantyIncluded(event.target.checked)}/><LocalizedText>Warranty included (attach warranty card in next step)</LocalizedText></label>
+      <label><input type="checkbox" checked={warrantyIncluded} onChange={(event) => setWarrantyIncluded(event.target.checked)}/><LocalizedText>Store warranty included (auto-linked — replace or refund on defect, no state tax)</LocalizedText></label>
       {warrantyIncluded && <>
-        <label><LocalizedText>Warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder="e.g. 2-year frame & coating warranty"/></label>
-        <label><LocalizedText>Warranty expiry date</LocalizedText><input type="date" value={warrantyExpiresAt} onChange={(event) => setWarrantyExpiresAt(event.target.value)}/></label>
+        <label><LocalizedText>Store warranty details / terms</LocalizedText><input value={warrantyDetails} onChange={(event) => setWarrantyDetails(event.target.value)} maxLength={500} placeholder={DEFAULT_STORE_WARRANTY_DETAILS}/></label>
+        <label><LocalizedText>Store warranty expiry date</LocalizedText><input type="date" value={warrantyExpiresAt} onChange={(event) => setWarrantyExpiresAt(event.target.value)}/></label>
+      </>}
+      <label><input type="checkbox" checked={externalInsurance} onChange={(event) => setExternalInsurance(event.target.checked)}/><LocalizedText>External company insurance / mutuelle (MaCNSS, Wafa Assurance... — applies state tax)</LocalizedText></label>
+      {externalInsurance && <>
+        <p className="helper-text"><LocalizedText>This adds an external insurance paperwork step to the workflow and automatically records the configured state insurance tax (e.g., 50 DH) as a Finance expense deducted from earnings.</LocalizedText></p>
+        <label><LocalizedText>Insurance company</LocalizedText>
+          <SearchableSelect ariaLabel={t("Insurance company")} value={externalInsurerChoice} placeholder={t("Select later in insurance step or choose now")} options={[
+            { value: "", label: t("Choose later in insurance step") },
+            ...EXTERNAL_INSURANCE_PROVIDERS.map((provider) => ({ value: provider, label: provider })),
+            { value: "OTHER", label: t("Other insurer") },
+          ]} onChange={setExternalInsurerChoice}/>
+        </label>
+        {externalInsurerChoice === "OTHER" && <label><LocalizedText>Other insurance company</LocalizedText><input value={externalInsurerCustom} onChange={(event) => setExternalInsurerCustom(event.target.value)} maxLength={160} placeholder={t("Enter insurance company name")}/></label>}
+        <label><LocalizedText>Policy number (optional now)</LocalizedText><input value={externalPolicyNumber} onChange={(event) => setExternalPolicyNumber(event.target.value)} maxLength={100}/></label>
+        <label><LocalizedText>Member / immatriculation number (optional now)</LocalizedText><input value={externalMemberNumber} onChange={(event) => setExternalMemberNumber(event.target.value)} maxLength={100}/></label>
       </>}
     </fieldset>
     {submitError && <p className="form-error" role="alert">{t(submitError)}</p>}

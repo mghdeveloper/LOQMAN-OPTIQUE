@@ -1816,6 +1816,8 @@ export default async function ModulePage({ params, searchParams }: {
             number: order.insuranceRequests[0].number,
             status: order.insuranceRequests[0].status,
             insurerName: order.insuranceRequests[0].insurerName,
+            policyNumber: order.insuranceRequests[0].policyNumber,
+            memberNumber: order.insuranceRequests[0].memberNumber,
             claimReference: order.insuranceRequests[0].claimReference,
             notes: order.insuranceRequests[0].notes,
           } : null,

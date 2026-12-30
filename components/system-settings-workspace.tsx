@@ -84,7 +84,7 @@ export function SystemSettingsWorkspace({
         </div>
       </div>
       <p style={{ color: "#567087", marginBottom: 16 }}>
-        <LocalizedText>When an optical order includes insurance, the system automatically records this mandatory fee owed to the state as an approved Finance expense (category INSURANCE_TAX) linked directly to the order.</LocalizedText>
+        <LocalizedText>When an optical order uses external company insurance (e.g., MaCNSS, CNOPS, Wafa Assurance), the system automatically records this mandatory fee owed to the state as an approved Finance expense (category INSURANCE_TAX) deducted from earnings. Internal store warranty (product replacement/refund) does not trigger this tax.</LocalizedText>
       </p>
       {message && <p className={isError ? "form-error" : "form-success"} role={isError ? "alert" : "status"}>{t(message)}</p>}
       <form onSubmit={save} className="management-form" style={{ maxWidth: 640 }}>
