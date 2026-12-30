@@ -8,6 +8,7 @@ import { requireAnyPermission, requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 import { opticalOrderLineSchema } from "@/lib/optical-order-line-schema";
 import { prescriptionAttachmentUrlSchema } from "@/lib/prescription-attachment";
+import { PRESCRIPTION_SOURCES } from "@/lib/prescription-source";
 import { areLensProcurementRequirementsFulfilled, areOpticalOrderLensRequirementsFulfilled, customLensReceiptMismatches, isLensSupplierPurchaseOrderValid, matchLensAvailability, type LensMatchResult, type LensVariantCandidate, type PrescriptionEye } from "@/lib/lens-fulfillment";
 import { reserveOrderInventory } from "@/lib/lens-reservations";
 import { addLineToOpticalInvoice, cancelUnpaidOpticalInvoice, createOpticalOrderInvoice, priceOpticalInvoiceLines } from "@/lib/optical-invoice";
@@ -266,7 +267,7 @@ async function findLensAvailability(
   };
 }
 
-export async function checkLensAvailabilityAction(input: { branchId: string; prescriptionId: string; productId: string; minimumDiameter: string }) {
+export async function checkLensAvailabilityAction(input: { branchId: string; prescriptionId: string; productId: string; minimumDiameter: string; allowExpiredPrescription?: boolean }) {
   const user = await requirePermission("create_sales");
   await requirePermission("view_prescriptions");
   if (user.workspaceOnly) return { error: "Use the assigned My Workspace steps for optical order work." };
@@ -275,6 +276,7 @@ export async function checkLensAvailabilityAction(input: { branchId: string; pre
     prescriptionId: z.uuid(),
     productId: z.uuid(),
     minimumDiameter: z.string().regex(/^\d+(?:\.\d{1,2})?$/).refine((value) => Number(value) > 0),
+    allowExpiredPrescription: z.boolean().optional(),
   }).safeParse(input);
   if (!parsed.success) return { error: "Select a branch, prescription, and lens family." };
   const prisma = getPrisma();
@@ -287,7 +289,9 @@ export async function checkLensAvailabilityAction(input: { branchId: string; pre
   ]);
   if (!branch) return { error: "Select an active branch within your access." };
   if (!prescription) return { error: "Prescription not found in your organization." };
-  if (isPrescriptionExpired(prescription.expiresAt)) return { error: "Select a current, unexpired prescription for lens matching." };
+  if (isPrescriptionExpired(prescription.expiresAt) && !parsed.data.allowExpiredPrescription) {
+    return { error: "Select a current, unexpired prescription for lens matching." };
+  }
   if (prescription.branchId && !user.scopeAllBranches && !user.branchIds.includes(prescription.branchId)) return { error: "You do not have access to this prescription's branch." };
   const customer = await prisma.customer.findFirst({ where: scopedCustomer(user, prescription.customerId), select: { id: true } });
   if (!customer) return { error: "You do not have access to this customer's prescription." };
@@ -414,6 +418,7 @@ export async function createPrescriptionLensOrderAction(input: {
   customerId: string;
   assignedEmployeeId?: string;
   prescriptionId: string;
+  allowExpiredPrescription?: boolean;
   lensFamilyId: string;
   pricingCharacteristics: { baseTypeCode: string; materialCode: string; indexCode: string; tintCode: string; coatingCodes: string[]; customOptionCodes: string[]; fittingFeeCode: string };
   manualPricingException?: { pairSellingPrice: string; supplierOfferDetails: string };
@@ -436,6 +441,7 @@ export async function createPrescriptionLensOrderAction(input: {
     customerId: z.uuid(),
     assignedEmployeeId: z.union([z.uuid(), z.literal("")]).optional(),
     prescriptionId: z.uuid(),
+    allowExpiredPrescription: z.boolean().optional(),
     lensFamilyId: z.uuid(),
     pricingCharacteristics: z.object({ baseTypeCode: z.string().trim().max(60), materialCode: z.string().trim().max(60), indexCode: z.string().trim().max(60), tintCode: z.string().trim().max(60), coatingCodes: z.array(z.string().trim().max(60)).max(20), customOptionCodes: z.array(z.string().trim().max(60)).max(20), fittingFeeCode: z.string().trim().max(60) }),
     manualPricingException: z.object({
@@ -483,11 +489,13 @@ export async function createPrescriptionLensOrderAction(input: {
       if (Number(parsed.data.deposit) > 0 && !allowedMethods.includes(parsed.data.depositMethod)) throw new Error("Select a payment method enabled for this branch.");
       const prescription = await tx.customerPrescription.findFirst({
         where: { id: parsed.data.prescriptionId, customerId: customer.id, status: "ACTIVE", customer: { organizationId: user.organizationId } },
-        select: { id: true, branchId: true, od: true, os: true, pd: true, date: true, expiresAt: true },
+        select: { id: true, branchId: true, source: true, od: true, os: true, pd: true, date: true, expiresAt: true },
       });
       if (!prescription) throw new Error("Select an active prescription belonging to this customer.");
       if (prescription.branchId && !user.scopeAllBranches && !user.branchIds.includes(prescription.branchId)) throw new Error("You do not have access to this prescription's branch.");
-      if (isPrescriptionExpired(prescription.expiresAt)) throw new Error("This prescription has expired and cannot be used for a lens order.");
+      if (isPrescriptionExpired(prescription.expiresAt) && !parsed.data.allowExpiredPrescription) {
+        throw new Error("This prescription has expired and cannot be used for a lens order.");
+      }
       const right = prescriptionEye(prescription.od);
       const left = prescriptionEye(prescription.os);
       if (!right || !left) throw new Error("Record valid SPH and CYL values (enter 0 when absent) and AXIS for each eye with non-zero CYL before ordering lenses.");
@@ -835,7 +843,7 @@ export async function createPrescriptionLensOrderAction(input: {
           paidAmount: deposit,
           expectedAt,
           notes: parsed.data.notes || null,
-          prescriptionSnapshot: { od: prescription.od, os: prescription.os, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() },
+          prescriptionSnapshot: { od: prescription.od, os: prescription.os, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString(), source: prescription.source },
           lensOrderDetails: details,
           items: {
             create: items.map((item) => ({
@@ -1234,6 +1242,7 @@ const prescriptionInput = z.object({
   expiresAt: z.union([z.iso.date(), z.literal("")]).optional(),
   nextExamAt: z.union([z.iso.date(), z.literal("")]).optional(),
   doctorName: z.string().trim().max(120).optional(),
+  source: z.enum(PRESCRIPTION_SOURCES).optional().default("DOCTOR"),
   pd: z.string().trim().max(12).optional(),
   attachmentUrl: prescriptionAttachmentUrlSchema.optional(),
   notes: z.string().trim().max(1000).optional(),
@@ -1273,6 +1282,7 @@ export async function createCustomerPrescriptionAction(input: z.input<typeof pre
         expiresAt: parsed.data.expiresAt ? new Date(`${parsed.data.expiresAt}T00:00:00.000Z`) : null,
         nextExamAt: parsed.data.nextExamAt ? new Date(`${parsed.data.nextExamAt}T00:00:00.000Z`) : null,
         doctorName: parsed.data.doctorName || null,
+        source: parsed.data.source,
         attachmentUrl: parsed.data.attachmentUrl || null,
         notes: parsed.data.notes || null,
       },
@@ -1296,6 +1306,7 @@ export async function updateCustomerPrescriptionAction(input: {
   expiresAt: string;
   nextExamAt: string;
   doctorName: string;
+  source?: (typeof PRESCRIPTION_SOURCES)[number];
   pd: string;
   attachmentUrl: string;
   notes: string;
@@ -1311,6 +1322,7 @@ export async function updateCustomerPrescriptionAction(input: {
     expiresAt: z.union([z.iso.date(), z.literal("")]),
     nextExamAt: z.union([z.iso.date(), z.literal("")]),
     doctorName: z.string().trim().max(120),
+    source: z.enum(PRESCRIPTION_SOURCES).optional().default("DOCTOR"),
     pd: z.string().trim().max(12),
     attachmentUrl: prescriptionAttachmentUrlSchema,
     notes: z.string().trim().max(1000),
@@ -1322,7 +1334,7 @@ export async function updateCustomerPrescriptionAction(input: {
   const prisma = getPrisma();
   const existing = await prisma.customerPrescription.findFirst({
     where: { id: parsed.data.prescriptionId, customer: { organizationId: user.organizationId } },
-    select: { id: true, customerId: true, branchId: true, od: true, os: true, pd: true, date: true, expiresAt: true, nextExamAt: true, doctorName: true, status: true, attachmentUrl: true, notes: true },
+    select: { id: true, customerId: true, branchId: true, source: true, od: true, os: true, pd: true, date: true, expiresAt: true, nextExamAt: true, doctorName: true, status: true, attachmentUrl: true, notes: true },
   });
   if (!existing) return { error: "Prescription not found in your organization." };
   if (existing.branchId && !user.scopeAllBranches && !user.branchIds.includes(existing.branchId)) return { error: "You do not have access to this prescription's branch." };
@@ -1340,6 +1352,7 @@ export async function updateCustomerPrescriptionAction(input: {
           expiresAt: existing.expiresAt?.toISOString() ?? null,
           nextExamAt: existing.nextExamAt?.toISOString() ?? null,
           doctorName: existing.doctorName,
+          source: existing.source,
           status: existing.status,
           attachmentUrl: existing.attachmentUrl,
           notes: existing.notes,
@@ -1356,6 +1369,7 @@ export async function updateCustomerPrescriptionAction(input: {
         expiresAt: parsed.data.expiresAt ? new Date(`${parsed.data.expiresAt}T00:00:00.000Z`) : null,
         nextExamAt: parsed.data.nextExamAt ? new Date(`${parsed.data.nextExamAt}T00:00:00.000Z`) : null,
         doctorName: parsed.data.doctorName || null,
+        source: parsed.data.source,
         attachmentUrl: parsed.data.attachmentUrl || null,
         notes: parsed.data.notes || null,
       },
@@ -1484,6 +1498,7 @@ export async function createOpticalOrderAction(input: {
   paperworkInvoiceReference?: string;
   assignToCurrentEmployee?: boolean;
   prescriptionId: string;
+  allowExpiredPrescription?: boolean;
   workflowTemplateId?: string;
   workflowMode?: "STANDARD" | "HUB_SPOKE";
   warrantyIncluded?: boolean;
@@ -1515,6 +1530,7 @@ export async function createOpticalOrderAction(input: {
     paperworkInvoiceReference: z.string().trim().max(100).optional().default(""),
     assignToCurrentEmployee: z.boolean().optional(),
     prescriptionId: z.union([z.uuid(), z.literal("")]),
+    allowExpiredPrescription: z.boolean().optional(),
     workflowTemplateId: z.union([z.uuid(), z.literal("")]).optional(),
     workflowMode: z.enum(["STANDARD", "HUB_SPOKE"]).optional(),
     warrantyIncluded: z.boolean().optional(),
@@ -1630,7 +1646,7 @@ export async function createOpticalOrderAction(input: {
       : null;
   if (assignToCurrentEmployee && !employee) return { error: "An active employee profile linked to your account is required to create an assigned order at this branch." };
   if (!assignToCurrentEmployee && parsed.data.assignedEmployeeId && !employee) return { error: "Select an active employee at the order branch." };
-  let prescription: { id: string; od: Prisma.JsonValue; os: Prisma.JsonValue; pd: Prisma.Decimal | null; date: Date; expiresAt: Date | null } | null = null;
+  let prescription: { id: string; source: (typeof PRESCRIPTION_SOURCES)[number]; od: Prisma.JsonValue; os: Prisma.JsonValue; pd: Prisma.Decimal | null; date: Date; expiresAt: Date | null } | null = null;
   if (parsed.data.prescriptionId) {
     prescription = await prisma.customerPrescription.findFirst({
       where: {
@@ -1639,10 +1655,12 @@ export async function createOpticalOrderAction(input: {
         status: "ACTIVE",
         ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}),
       },
-      select: { id: true, od: true, os: true, pd: true, date: true, expiresAt: true },
+      select: { id: true, source: true, od: true, os: true, pd: true, date: true, expiresAt: true },
     });
     if (!prescription) return { error: "Select a current prescription belonging to this customer." };
-    if (isPrescriptionExpired(prescription.expiresAt)) return { error: "The selected prescription has expired and cannot be used for an optical order." };
+    if (isPrescriptionExpired(prescription.expiresAt) && !parsed.data.allowExpiredPrescription) {
+      return { error: "The selected prescription has expired and cannot be used for an optical order." };
+    }
   }
   if (parsed.data.items.some((item) => ["OPHTHALMIC_LENS", "COMPLETE_PRESCRIPTION_GLASSES", "CONTACT_LENSES"].includes(item.customProductType ?? "")) && !prescription) {
     return { error: "Select a current customer prescription for complete prescription glasses or contact lenses." };
@@ -1816,7 +1834,7 @@ export async function createOpticalOrderAction(input: {
         total,
         deposit,
         paidAmount: deposit,
-        prescriptionSnapshot: prescription ? { od: prescription.od as Prisma.InputJsonValue, os: prescription.os as Prisma.InputJsonValue, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString() } : Prisma.JsonNull,
+        prescriptionSnapshot: prescription ? { od: prescription.od as Prisma.InputJsonValue, os: prescription.os as Prisma.InputJsonValue, pd: prescription.pd?.toString() ?? null, date: prescription.date.toISOString(), source: prescription.source } : Prisma.JsonNull,
         ...(parsed.data.unregisteredLens ? {
           lensSpecifications: {
             source: "UNREGISTERED_CUSTOM_MADE",
@@ -3189,11 +3207,18 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         }
         if (stage.code === "LENS_SPECS_FORWARD") {
           const lensDetails = jsonRecord(stage.order.lensOrderDetails);
-          const right = jsonRecord(lensDetails?.right);
-          const left = jsonRecord(lensDetails?.left);
-          const rightComplete = Boolean(right && typeof right.sph === "string" && right.sph.trim() && typeof right.cyl === "string" && right.cyl.trim());
-          const leftComplete = Boolean(left && typeof left.sph === "string" && left.sph.trim() && typeof left.cyl === "string" && left.cyl.trim());
-          if (!stage.order.prescriptionId || !rightComplete || !leftComplete || !lensDetails?.family || !lensDetails.minimumDiameter) {
+          const rxSnapshot = jsonRecord(stage.order.prescriptionSnapshot);
+          const right = jsonRecord(lensDetails?.right) ?? jsonRecord(rxSnapshot?.od);
+          const left = jsonRecord(lensDetails?.left) ?? jsonRecord(rxSnapshot?.os);
+          const hasEyeValue = (eye: Prisma.JsonObject | null, key: "sph" | "cyl") => {
+            const value = eye?.[key];
+            if (typeof value === "number") return Number.isFinite(value);
+            if (typeof value === "string") return value.trim().length > 0;
+            return false;
+          };
+          const rightComplete = hasEyeValue(right, "sph") && hasEyeValue(right, "cyl");
+          const leftComplete = hasEyeValue(left, "sph") && hasEyeValue(left, "cyl");
+          if (!stage.order.prescriptionId || !rightComplete || !leftComplete) {
             throw new Error("A saved prescription and complete right/left lens characteristics are required before coordinator handover.");
           }
         }

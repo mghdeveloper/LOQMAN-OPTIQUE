@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, PackageCheck, Plus, RotateCcw } from "lucide-react";
+import { getPrescriptionSourceLabel } from "@/lib/prescription-source";
 import { requestCustomerReturnAction, transitionCustomerReturnAction } from "@/app/optical-sales-actions";
 import { SearchableSelect } from "@/components/searchable-select";
 
@@ -29,6 +30,7 @@ type ReturnRecord = {
   branch: string;
   saleNumber: string;
   opticalOrderNumber: string | null;
+  prescriptionSource?: string | null;
   creditNoteNumber: string | null;
   resolution: string | null;
   items: { id: string; quantity: number; sku: string; name: string; restock: boolean; itemCondition: string }[];
@@ -66,7 +68,7 @@ export function ReturnsWorkspace({ sales, returns, canManage, canIssueRefunds, b
     <div className="return-list">
       {returns.map((record) => <article className="return-card" key={record.id}>
         <div className="return-card-head"><div className="return-icon"><RotateCcw size={17}/></div><div className="return-title"><span className="eyebrow">{record.number} · {record.saleNumber}{record.opticalOrderNumber ? ` · ${record.opticalOrderNumber}` : ""} · {record.branch}</span><h2>{record.customer}</h2><p>{record.type} · {new Date(record.createdAt).toLocaleDateString()}{record.creditNoteNumber ? ` · Credit note ${record.creditNoteNumber}` : ""}</p></div><span className={`status-pill status-${record.status.toLowerCase()}`}>{record.status}</span></div>
-        <div className="return-reason"><strong>Reason</strong><p>{record.reason}</p></div>
+        <div className="return-reason"><strong>Reason</strong><p>{record.reason}</p>{record.prescriptionSource && <p><small>Prescription source: <strong>{getPrescriptionSourceLabel(record.prescriptionSource)}</strong></small></p>}</div>
         <div className="return-items">{record.items.map((item) => <div key={item.id}><span>{item.sku} · {item.name} × {item.quantity}</span><span>{record.status === "COMPLETED" ? item.itemCondition.replaceAll("_", " ") : "Inspection pending"}</span></div>)}</div>
         {Number(record.refundAmount) > 0 && <div className="return-refund">Requested refund: <strong>{money(record.refundAmount)}</strong></div>}
         {record.resolution && <p className="return-resolution">Resolution: {record.resolution}</p>}

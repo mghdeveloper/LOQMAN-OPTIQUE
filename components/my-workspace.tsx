@@ -45,11 +45,12 @@ import { canTransitionOpticalIssue, getOpticalWorkspaceOrderPriority } from "@/l
 import { getWorkflowStageCompletionLabel } from "@/lib/optical-workflow";
 import { opticalIssueBlocksStage } from "@/lib/optical-issue-impact";
 import { WORKSPACE_QUEUE_META, type WorkspaceQueueKey } from "@/lib/optical-workflow-permissions";
+import { PRESCRIPTION_SOURCE_LABELS, PRESCRIPTION_SOURCES, getPrescriptionSourceLabel, type PrescriptionSourceValue } from "@/lib/prescription-source";
 
 function formatPrescriptionSummary(raw: string | null): string | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as { od?: Record<string, unknown>; os?: Record<string, unknown>; pd?: unknown };
+    const parsed = JSON.parse(raw) as { od?: Record<string, unknown>; os?: Record<string, unknown>; pd?: unknown; source?: string };
     const fmtEye = (label: string, eye?: Record<string, unknown>) => {
       if (!eye) return "";
       const parts = [
@@ -61,6 +62,7 @@ function formatPrescriptionSummary(raw: string | null): string | null {
       return parts.length ? `${label}: ${parts.join(" ")}` : "";
     };
     const bits = [
+      parsed.source ? `Source: ${getPrescriptionSourceLabel(parsed.source)}` : "",
       fmtEye("OD (Right)", parsed.od),
       fmtEye("OS (Left)", parsed.os),
       parsed.pd !== null && parsed.pd !== undefined && parsed.pd !== "" ? `PD: ${parsed.pd}` : "",
@@ -97,7 +99,7 @@ type WorkspaceBranch = { id: string; label: string; paymentMethods: string[] };
 type WorkspaceAccount = { id: string; branchId: string | null; name: string; accountLastFour: string | null; currencyCode: string };
 type WorkspaceEmployee = { id: string; label: string; branchId: string };
 type WorkspaceProduct = { id: string; sku: string; name: string; price: string; purchaseCost: string; taxRate: string; productType: string; lensSourcingType: string | null; inventoryTracked: boolean; inventory: { branchId: string; variantId: string | null; availableQuantity: number }[]; variants: { id: string; sku: string; color: string | null; size: string | null; price: string | null; purchaseCost: string | null; inventory: { branchId: string; availableQuantity: number }[] }[] };
-type WorkspacePrescription = { id: string; customerId: string; label: string };
+type WorkspacePrescription = { id: string; customerId: string; label: string; isExpired?: boolean; expiresAt?: string | null };
 type WorkspaceToast = { id: string; kind: "success" | "error" | "warning"; message: string; href?: string; orderNumber?: string; stageLabel?: string };
 type WorkspaceTask = {
   id: string;
@@ -686,6 +688,7 @@ export function MyWorkspace({
             expiresAt: text("expiresAt"),
             nextExamAt: text("nextExamAt"),
             doctorName: text("doctorName"),
+            source: (PRESCRIPTION_SOURCES.includes(text("source") as PrescriptionSourceValue) ? text("source") : "DOCTOR") as PrescriptionSourceValue,
             pd: text("pd"),
             attachmentUrl: "",
             notes: text("notes"),
@@ -712,6 +715,7 @@ export function MyWorkspace({
         <label><LocalizedText>Prescription date</LocalizedText><input type="date" name="date" required defaultValue={new Date().toISOString().slice(0, 10)}/></label>
         <label><LocalizedText>Expiry date</LocalizedText><input type="date" name="expiresAt"/></label>
         <label><LocalizedText>Next exam</LocalizedText><input type="date" name="nextExamAt"/></label>
+        <label><LocalizedText>Prescription source</LocalizedText><SearchableSelect ariaLabel="Prescription source" name="source" required defaultValue="DOCTOR" options={PRESCRIPTION_SOURCES.map((value) => ({ value, label: t(PRESCRIPTION_SOURCE_LABELS[value]) }))}/></label>
         <label><LocalizedText>Doctor / specialist</LocalizedText><input name="doctorName" maxLength={120}/></label>
         <label><LocalizedText>Binocular PD</LocalizedText><input name="pd" inputMode="decimal" maxLength={12}/></label>
         <fieldset className="eye-inputs"><legend><LocalizedText>Right eye · OD</LocalizedText></legend>

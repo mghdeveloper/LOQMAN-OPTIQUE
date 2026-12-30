@@ -99,6 +99,7 @@ export async function GET(request: Request) {
           pd: p.pd?.toString() ?? null,
           date: p.date.toISOString(),
           expiresAt: p.expiresAt?.toISOString() ?? null,
+          source: p.source,
         };
       }),
     );

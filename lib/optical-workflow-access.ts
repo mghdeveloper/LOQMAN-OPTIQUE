@@ -99,6 +99,7 @@ export function findAccessibleOpticalWorkflowStage(
           status: true,
           customerId: true,
           prescriptionId: true,
+          prescriptionSnapshot: true,
           lensOrderDetails: true,
           total: true,
           paidAmount: true,

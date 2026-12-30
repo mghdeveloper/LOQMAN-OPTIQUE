@@ -7,6 +7,7 @@ import { createCustomerPrescriptionAction, updateCustomerPrescriptionAction } fr
 import { LocalizedText } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
 import { isStoredPrescriptionAttachmentUrl } from "@/lib/prescription-attachment";
+import { getPrescriptionSourceLabel, PRESCRIPTION_SOURCE_LABELS, PRESCRIPTION_SOURCES, type PrescriptionSourceValue } from "@/lib/prescription-source";
 
 type EyeValues = { sph: string; cyl: string; axis: string; add: string; pd: string; nearPd: string; prism: string; base: string };
 type Prescription = {
@@ -19,6 +20,7 @@ type Prescription = {
   expiresAt: string | null;
   nextExamAt: string | null;
   doctorName: string | null;
+  source?: PrescriptionSourceValue;
   pd: string | null;
   attachmentUrl: string | null;
   notes: string | null;
@@ -35,6 +37,7 @@ type PrescriptionFields = {
   expiresAt: string;
   nextExamAt: string;
   doctorName: string;
+  source: PrescriptionSourceValue;
   pd: string;
   attachmentUrl: string;
   notes: string;
@@ -98,6 +101,7 @@ export function PrescriptionWorkspace({
             expiresAt: payload.expiresAt,
             nextExamAt: payload.nextExamAt,
             doctorName: payload.doctorName,
+            source: payload.source,
             pd: payload.pd,
             attachmentUrl: payload.attachmentUrl,
             notes: payload.notes,
@@ -105,7 +109,7 @@ export function PrescriptionWorkspace({
             os: payload.os,
           })}/> : <div className="prescription-details">
             <EyeTable title="Right eye · OD" values={prescription.od}/><EyeTable title="Left eye · OS" values={prescription.os}/>
-            <div className="prescription-meta"><div><span>Doctor / specialist</span><strong>{prescription.doctorName || "—"}</strong></div><div><span>Binocular PD</span><strong>{prescription.pd || "—"}</strong></div><div><span>Expiry</span><strong>{prescription.expiresAt ? new Date(prescription.expiresAt).toLocaleDateString() : "No expiry recorded"}</strong></div><div><span>Next exam</span><strong>{prescription.nextExamAt ? new Date(prescription.nextExamAt).toLocaleDateString() : "—"}</strong></div></div>
+            <div className="prescription-meta"><div><span><LocalizedText>Prescription source</LocalizedText></span><strong><LocalizedText>{getPrescriptionSourceLabel(prescription.source)}</LocalizedText></strong></div><div><span>Doctor / specialist</span><strong>{prescription.doctorName || "—"}</strong></div><div><span>Binocular PD</span><strong>{prescription.pd || "—"}</strong></div><div><span>Expiry</span><strong>{prescription.expiresAt ? new Date(prescription.expiresAt).toLocaleDateString() : "No expiry recorded"}</strong></div><div><span>Next exam</span><strong>{prescription.nextExamAt ? new Date(prescription.nextExamAt).toLocaleDateString() : "—"}</strong></div></div>
             {prescription.notes && <p className="prescription-notes">{prescription.notes}</p>}
             {prescription.attachmentUrl && <a className="text-button" href={prescription.attachmentUrl} target="_blank" rel="noreferrer">View prescription attachment</a>}
             <details className="prescription-revisions"><summary><FileClock size={14}/>Revision history ({prescription.revisions.length})</summary>{prescription.revisions.length ? prescription.revisions.map((revision) => <details className="prescription-revision-entry" key={revision.id}><summary>{new Date(revision.createdAt).toLocaleString()} · {revision.changedBy} · {revision.reason || "Updated"}</summary><p>Previous prescription date: {revision.date ? new Date(revision.date).toLocaleDateString() : "—"} · PD {revision.pd || "—"}</p><div className="revision-eye-grid"><EyeTable title="Previous right eye · OD" values={revision.od}/><EyeTable title="Previous left eye · OS" values={revision.os}/></div></details>) : <p>No revisions recorded.</p>}</details>
@@ -151,6 +155,7 @@ function PrescriptionForm({
       expiresAt: text("expiresAt"),
       nextExamAt: text("nextExamAt"),
       doctorName: text("doctorName"),
+      source: (PRESCRIPTION_SOURCES.includes(text("source") as PrescriptionSourceValue) ? text("source") : "DOCTOR") as PrescriptionSourceValue,
       pd: text("pd"),
       attachmentUrl: form.get("removeAttachment") === "on" ? "" : text("attachmentUrl"),
       notes: text("notes"),
@@ -215,6 +220,7 @@ function PrescriptionForm({
       <label>Prescription date<input type="date" name="date" required defaultValue={prescription?.date.slice(0, 10) ?? new Date().toISOString().slice(0, 10)}/></label>
       <label>Expiry date<input type="date" name="expiresAt" defaultValue={prescription?.expiresAt?.slice(0, 10) ?? ""}/></label>
       <label>Next exam<input type="date" name="nextExamAt" defaultValue={prescription?.nextExamAt?.slice(0, 10) ?? ""}/></label>
+      <label><LocalizedText>Prescription source</LocalizedText><SearchableSelect ariaLabel="Prescription source" name="source" required defaultValue={prescription?.source ?? "DOCTOR"} options={PRESCRIPTION_SOURCES.map((value) => ({ value, label: PRESCRIPTION_SOURCE_LABELS[value] }))}/></label>
       <label>Doctor / specialist<input name="doctorName" defaultValue={prescription?.doctorName ?? ""}/></label>
       <label>Binocular PD<input name="pd" inputMode="decimal" defaultValue={prescription?.pd ?? ""}/></label>
       <label className="span-two"><LocalizedText>Prescription attachment (optional; PDF, JPEG, PNG, or WebP, up to 10 MB)</LocalizedText><input name="attachmentFile" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"/></label>

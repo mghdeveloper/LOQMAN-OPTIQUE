@@ -58,7 +58,7 @@ type Employee = { id: string; label: string; branchId: string };
 type CatalogItem = { id: string; sku: string; name: string; price: string; purchaseCost: string; taxRate: string; productType: string; lensSourcingType: string | null; inventoryTracked: boolean; inventory: { branchId: string; variantId: string | null; availableQuantity: number }[]; variants: { id: string; sku: string; color: string | null; size: string | null; price: string | null; purchaseCost: string | null; inventory: { branchId: string; availableQuantity: number }[] }[] };
 type SupplierOption = { id: string; label: string; currencyCode: string };
 type FrameProcurement = { id: string; status: string; productId: string; variantId: string | null; quantity: number; productName: string; productSku: string; supplierName: string; purchaseOrderId: string | null; purchaseOrderItemId: string | null; purchaseOrderNumber: string | null; purchaseOrderStatus: string | null; remainingQuantity: number; stockReserved: boolean };
-type PrescriptionOption = { id: string; customerId: string; label: string };
+type PrescriptionOption = { id: string; customerId: string; label: string; isExpired?: boolean; expiresAt?: string | null };
 type LabQualityCheck = { prescriptionVerified: boolean; rightLeftVerified: boolean; markingsVerified: boolean; edgingAndFitVerified: boolean; opticalQualityPassed: boolean; physicalQualityPassed: boolean; notes: string };
 type LabJob = { id: string; number: string; status: string; cost: string; dueDate: string | null; trackingNumber: string | null; lensSpecifications: string; qualityCheck: LabQualityCheck | null; events: { id: string; status: string; note: string | null; createdAt: string }[] };
 type Order = {
@@ -1027,6 +1027,8 @@ export function OrderForm({
   const [employeeId, setEmployeeId] = useState(currentEmployee?.id ?? "");
   const [mainHubReceiverEmployeeId, setMainHubReceiverEmployeeId] = useState("");
   const [prescriptionId, setPrescriptionId] = useState("");
+  const [expiredRxConfirmed, setExpiredRxConfirmed] = useState(false);
+  const [pendingExpiredRx, setPendingExpiredRx] = useState<PrescriptionOption | null>(null);
   const [warrantyIncluded, setWarrantyIncluded] = useState(false);
   const [warrantyDetails, setWarrantyDetails] = useState("");
   const [warrantyExpiresAt, setWarrantyExpiresAt] = useState("");
@@ -1140,6 +1142,7 @@ export function OrderForm({
         customerId,
         assignedEmployeeId: canReassignAttribution ? employeeId : undefined,
         prescriptionId,
+        allowExpiredPrescription: expiredRxConfirmed,
         lensFamilyId: inlineLens.lensFamilyId,
         pricingCharacteristics: inlineLens.pricingChoices,
         manualPricingException: inlineLens.manualPriceMode || (inlineLens.pricingFailure && !inlineLens.pricedTotalInclTax) ? {
@@ -1168,7 +1171,7 @@ export function OrderForm({
     }
     const result = await onSave({
       idempotencyKey,
-      customerId, branchId, assignedEmployeeId: canReassignAttribution ? employeeId : (currentEmployee?.id ?? String(form.get("employeeId") ?? "")), assignToCurrentEmployee: Boolean(currentEmployee && !canReassignAttribution), prescriptionId,
+      customerId, branchId, assignedEmployeeId: canReassignAttribution ? employeeId : (currentEmployee?.id ?? String(form.get("employeeId") ?? "")), assignToCurrentEmployee: Boolean(currentEmployee && !canReassignAttribution), prescriptionId, allowExpiredPrescription: expiredRxConfirmed,
       workflowTemplateId, workflowMode,
       mainHubReceiverEmployeeId: needsMainHubReceiver ? mainHubReceiverEmployeeId : "",
       paperworkInvoiceReference: String(form.get("paperworkInvoiceReference") ?? "").trim(),
@@ -1240,7 +1243,42 @@ export function OrderForm({
             )}
           </label>}
       {needsMainHubReceiver && <label className="span-two"><LocalizedText>Main-branch receiving employee</LocalizedText><SearchableSelect ariaLabel="Main-branch receiving employee" required value={mainHubReceiverEmployeeId} placeholder="Select the employee who will receive this order" options={(mainHubEmployees ?? []).map((employee) => ({ value: employee.id, label: employee.label }))} onChange={setMainHubReceiverEmployeeId}/><small><LocalizedText>The assigned employee will confirm arrival at the main branch. No separate Start step is needed.</LocalizedText></small></label>}
-      <label><LocalizedText>Prescription snapshot</LocalizedText><SearchableSelect ariaLabel="Prescription snapshot" placeholder="None selected" value={prescriptionId} options={[{ value: "", label: t("None selected") }, ...prescriptions.filter((prescription) => prescription.customerId === customerId).map((prescription) => ({ value: prescription.id, label: prescription.label }))]} onChange={setPrescriptionId}/></label>
+      <label><LocalizedText>Prescription snapshot</LocalizedText><SearchableSelect ariaLabel="Prescription snapshot" placeholder="None selected" value={prescriptionId} options={[{ value: "", label: t("None selected") }, ...prescriptions.filter((prescription) => prescription.customerId === customerId).map((prescription) => ({ value: prescription.id, label: prescription.label }))]} onChange={(value) => {
+        const chosen = prescriptions.find((entry) => entry.id === value);
+        if (chosen?.isExpired) {
+          setPendingExpiredRx(chosen);
+          return;
+        }
+        setPrescriptionId(value);
+        setExpiredRxConfirmed(false);
+      }}/></label>
+      {pendingExpiredRx && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="expired-rx-warning-title" style={{ maxWidth: 460 }}>
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow"><LocalizedText>Warning</LocalizedText></span>
+                <h2 id="expired-rx-warning-title"><LocalizedText>Expired prescription</LocalizedText></h2>
+                <p>
+                  <LocalizedText>This prescription expired on</LocalizedText> {pendingExpiredRx.expiresAt ?? "—"}. <LocalizedText>Do you want to continue and use this expired prescription for this order?</LocalizedText>
+                </p>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="secondary-button" onClick={() => setPendingExpiredRx(null)}>
+                <LocalizedText>Cancel</LocalizedText>
+              </button>
+              <button type="button" className="primary-button action-button" onClick={() => {
+                setPrescriptionId(pendingExpiredRx.id);
+                setExpiredRxConfirmed(true);
+                setPendingExpiredRx(null);
+              }}>
+                <LocalizedText>Use expired prescription</LocalizedText>
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       <label><LocalizedText>Expected delivery</LocalizedText><input type="date" name="expectedAt"/></label>
       <label><LocalizedText>Paperwork invoice ID</LocalizedText><input name="paperworkInvoiceReference" maxLength={100} placeholder="Invoice reference on the customer paperwork"/></label>
       <label><LocalizedText>Deposit amount</LocalizedText><input name="deposit" type="number" min="0" max={total.toFixed(2)} step="0.01" defaultValue="0"/></label>
@@ -1333,6 +1371,7 @@ export function OrderForm({
           }}
           branchId={branchId}
           prescriptionId={prescriptionId}
+          allowExpiredPrescription={expiredRxConfirmed}
           lensFamilies={lensFamilies}
           pricingRules={pricingRules}
           currencyCode={baseCurrencyCode}

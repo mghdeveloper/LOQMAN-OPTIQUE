@@ -13,6 +13,7 @@ import {
 } from "@/app/optical-sales-actions";
 import type { LensMatchResult } from "@/lib/lens-fulfillment";
 import { priceLensOrderAction } from "@/app/lens-pricing-actions";
+import { PRESCRIPTION_SOURCE_LABELS, PRESCRIPTION_SOURCES, type PrescriptionSourceValue } from "@/lib/prescription-source";
 
 type Customer = { id: string; fullName: string; customerNumber: string; phone: string };
 type Branch = { id: string; name: string; paymentMethods: string[] };
@@ -103,7 +104,7 @@ export function PosLensOrderForm({
   const [supplierOfferDetails, setSupplierOfferDetails] = useState("");
   const [manualPriceMode, setManualPriceMode] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
-  const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
+  const [manualValues, setManualValues] = useState({ date: new Date().toISOString().slice(0, 10), source: "DOCTOR" as PrescriptionSourceValue, odSph: "", odCyl: "", odAxis: "", odAdd: "", osSph: "", osCyl: "", osAxis: "", osAdd: "" });
   const [depositMethod, setDepositMethod] = useState(
     branches.find((branch) => branch.id === initialBranchId)?.paymentMethods[0] ?? branches[0]?.paymentMethods[0] ?? "CASH",
   );
@@ -178,6 +179,7 @@ export function PosLensOrderForm({
         customerId,
         branchId,
         date,
+        source: manualValues.source,
         od,
         os,
         notes: "Entered from POS optical lens order.",
@@ -351,6 +353,7 @@ export function PosLensOrderForm({
           {canEditPrescriptions && <button type="button" className="text-button pos-lens-add-prescription" onClick={() => { setManualPrescription(!manualPrescription); setMatch(null); }}>{manualPrescription ? "Use a saved prescription" : "Enter a new prescription"}</button>}
           {manualPrescription && canEditPrescriptions && <div className="pos-rx-entry">
             <label>Prescription date<input type="date" value={manualValues.date} onChange={(event) => setManualValues((current) => ({ ...current, date: event.target.value }))} required/></label>
+            <label><LocalizedText>Prescription source</LocalizedText><SearchableSelect ariaLabel="Prescription source" value={manualValues.source} options={PRESCRIPTION_SOURCES.map((value) => ({ value, label: t(PRESCRIPTION_SOURCE_LABELS[value]) }))} onChange={(value) => setManualValues((current) => ({ ...current, source: value as PrescriptionSourceValue }))}/></label>
             <p>Enter explicit CYL values, including 0 when there is no cylinder correction.</p>
             <div className="pos-rx-grid">
               <span>Right eye (OD)</span><input type="number" step="0.25" placeholder="SPH" required value={manualValues.odSph} onChange={(event) => setManualValues((current) => ({ ...current, odSph: event.target.value }))}/><input type="number" step="0.25" placeholder="CYL" required value={manualValues.odCyl} onChange={(event) => setManualValues((current) => ({ ...current, odCyl: event.target.value }))}/><input type="number" min="0" max="180" step="1" placeholder="AXIS" value={manualValues.odAxis} onChange={(event) => setManualValues((current) => ({ ...current, odAxis: event.target.value }))}/><input type="number" step="0.25" placeholder="ADD" value={manualValues.odAdd} onChange={(event) => setManualValues((current) => ({ ...current, odAdd: event.target.value }))}/>

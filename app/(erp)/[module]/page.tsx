@@ -696,6 +696,7 @@ export default async function ModulePage({ params, searchParams }: {
         expiresAt: prescription.expiresAt?.toISOString() ?? null,
         nextExamAt: prescription.nextExamAt?.toISOString() ?? null,
         doctorName: prescription.doctorName,
+        source: prescription.source,
         pd: prescription.pd?.toString() ?? null,
         attachmentUrl: prescription.attachmentUrl,
         notes: prescription.notes,
@@ -2021,7 +2022,7 @@ export default async function ModulePage({ params, searchParams }: {
         include: {
           customer: { select: { id: true, fullName: true } },
           branch: { select: { name: true } },
-          opticalOrder: { select: { id: true, number: true } },
+          opticalOrder: { select: { id: true, number: true, prescriptionSnapshot: true, prescription: { select: { source: true } } } },
           items: { include: { product: { select: { sku: true, name: true } }, variant: { select: { sku: true } } } },
         },
         orderBy: { createdAt: "desc" }, take: 500,
@@ -2032,7 +2033,7 @@ export default async function ModulePage({ params, searchParams }: {
           customer: { select: { fullName: true } },
           branch: { select: { name: true } },
           sale: { select: { number: true } },
-          opticalOrder: { select: { id: true, number: true } },
+          opticalOrder: { select: { id: true, number: true, prescriptionSnapshot: true, prescription: { select: { source: true } } } },
           creditNote: { select: { number: true } },
           items: { include: { saleItem: { include: { product: { select: { sku: true, name: true } }, variant: { select: { sku: true } } } } } },
         },
@@ -2083,6 +2084,11 @@ export default async function ModulePage({ params, searchParams }: {
         branch: record.branch.name,
         saleNumber: record.sale.number,
         opticalOrderNumber: record.opticalOrder?.number ?? null,
+        prescriptionSource: (() => {
+          const snap = record.opticalOrder?.prescriptionSnapshot;
+          if (snap && typeof snap === "object" && !Array.isArray(snap) && typeof snap.source === "string") return snap.source;
+          return record.opticalOrder?.prescription?.source ?? null;
+        })(),
         creditNoteNumber: record.creditNote?.number ?? null,
         resolution: record.resolution,
         items: record.items.map((item) => ({

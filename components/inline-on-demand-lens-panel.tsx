@@ -142,6 +142,7 @@ export function InlineOnDemandLensPanel({
   onRemove,
   branchId,
   prescriptionId,
+  allowExpiredPrescription = false,
   lensFamilies,
   pricingRules,
   currencyCode,
@@ -154,6 +155,7 @@ export function InlineOnDemandLensPanel({
   onRemove: () => void;
   branchId: string;
   prescriptionId: string;
+  allowExpiredPrescription?: boolean;
   lensFamilies: InlineLensFamilyOption[];
   pricingRules: InlineLensPricingRuleOption[];
   currencyCode: string;
@@ -241,6 +243,7 @@ export function InlineOnDemandLensPanel({
       const result = await checkLensAvailabilityAction({
         branchId,
         prescriptionId,
+        allowExpiredPrescription,
         productId: state.lensFamilyId,
         minimumDiameter: state.minimumDiameter,
       });

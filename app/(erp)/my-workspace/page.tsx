@@ -515,11 +515,18 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     };
   });
   const todayUtc = new Date(new Date().toISOString().slice(0, 10));
-  const prescriptions = prescriptionRows.filter((prescription) => !prescription.expiresAt || prescription.expiresAt >= todayUtc).map((prescription) => ({
-    id: prescription.id,
-    customerId: prescription.customerId,
-    label: new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(prescription.date),
-  }));
+  const prescriptions = prescriptionRows.map((prescription) => {
+    const isExpired = Boolean(prescription.expiresAt && prescription.expiresAt < todayUtc);
+    const expiryText = prescription.expiresAt ? prescription.expiresAt.toISOString().slice(0, 10) : null;
+    const baseLabel = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(prescription.date);
+    return {
+      id: prescription.id,
+      customerId: prescription.customerId,
+      label: isExpired && expiryText ? `${baseLabel} (Expired ${expiryText})` : baseLabel,
+      isExpired,
+      expiresAt: expiryText,
+    };
+  });
   const templates = templateRows.map((template) => ({
     id: template.id,
     branchId: template.branchId,
