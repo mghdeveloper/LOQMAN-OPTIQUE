@@ -4,6 +4,7 @@ import { createHubSpokeWorkflowStages, isHubSpokeOrder, isWorkflowStageUnlocked 
 import {
   canOverrideOrderPrice,
   canPerformWorkflowStageByPermission,
+  canSkipPriceApproval,
   canUserWorkCrossBranchAtHub,
   getPermittedStageCodes,
   hasAnyWorkflowStepPermission,
@@ -152,6 +153,13 @@ test("manual price override requires explicit permission or Super Administrator"
   assert.equal(canOverrideOrderPrice({ permissions: new Set(["workflow_manual_price_override"]), roles: [] }), true);
   assert.equal(canOverrideOrderPrice({ permissions: new Set(["manage_prices"]), roles: [] }), true);
   assert.equal(canOverrideOrderPrice({ permissions: new Set(), roles: ["Super Administrator"] }), true);
+});
+
+test("skip price approval requires explicit permission or Super Administrator", () => {
+  assert.equal(canSkipPriceApproval({ permissions: new Set(), roles: [] }), false);
+  assert.equal(canSkipPriceApproval({ permissions: new Set(["approve_purchase_orders"]), roles: [] }), false);
+  assert.equal(canSkipPriceApproval({ permissions: new Set(["workflow_skip_price_approval"]), roles: [] }), true);
+  assert.equal(canSkipPriceApproval({ permissions: new Set(), roles: ["Super Administrator"] }), true);
 });
 
 test("isHubSpokeOrder detects hub-and-spoke snapshots safely", () => {

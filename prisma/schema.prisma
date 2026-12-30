@@ -1778,6 +1778,14 @@ model OpticalOrderWorkflowStage {
   checklistResults         Json?
   startedAt                DateTime?
   completedAt              DateTime?
+  labWorkStartedAt         DateTime?
+  labTimerDurationSeconds  Int                         @default(900)
+  labTimerState            String                      @default("IDLE")
+  labPausedAt              DateTime?
+  labDelayReason           String?
+  labDelayType             String?
+  labDelayStartedAt        DateTime?
+  labAccumulatedSeconds    Int                         @default(0)
   executionCycle           Int                         @default(1)
   notApplicableReason      String?
   priority                 Int                         @default(0)

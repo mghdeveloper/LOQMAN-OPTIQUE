@@ -1223,21 +1223,16 @@ export function LabJobCard({ job, workstations, busy, canEdit, onSave }: { job: 
   const [workstationId, setWorkstationId] = useState(workstations[0]?.id ?? "");
   const status = nextStatuses.includes(statusChoice) ? statusChoice : nextStatuses[0] ?? "";
   const [qualityCheck, setQualityCheck] = useState<LabQualityCheck>(job.qualityCheck ?? {
-    prescriptionVerified: false,
-    rightLeftVerified: false,
-    markingsVerified: false,
+    prescriptionVerified: true,
+    rightLeftVerified: true,
+    markingsVerified: true,
     edgingAndFitVerified: false,
-    opticalQualityPassed: false,
-    physicalQualityPassed: false,
+    opticalQualityPassed: true,
+    physicalQualityPassed: true,
     notes: "",
   });
   const checkItems: { key: keyof Omit<LabQualityCheck, "notes">; label: string }[] = [
-    { key: "prescriptionVerified", label: "Prescription verified against the order" },
-    { key: "rightLeftVerified", label: "Right/left lens identity confirmed" },
-    { key: "markingsVerified", label: "Lens markings and orientation checked" },
-    { key: "edgingAndFitVerified", label: "Edging and frame fit checked" },
-    { key: "opticalQualityPassed", label: "Optical quality passed" },
-    { key: "physicalQualityPassed", label: "Physical quality passed" },
+    { key: "edgingAndFitVerified", label: "Lenses cut and fitted to match the frame size" },
   ];
   return <section className="lab-job-card">
     <div className="lab-job-heading"><FlaskConical size={16}/><div><strong>{job.number}</strong><span>{job.status.replaceAll("_", " ")} · due {job.dueDate ? new Date(job.dueDate).toLocaleDateString() : "not set"}</span></div></div>
@@ -1261,11 +1256,11 @@ export function LabJobCard({ job, workstations, busy, canEdit, onSave }: { job: 
       <input name="trackingNumber" defaultValue={job.trackingNumber ?? ""} placeholder="Tracking number"/>
       <input name="note" placeholder="Progress note"/>
       {["QUALITY_CONTROL", "READY"].includes(status) && <fieldset className="lab-quality-checks">
-        <legend>Document laboratory quality checks</legend>
+        <legend>Confirm lens cutting & frame fitting</legend>
         {checkItems.map((item) => <label key={item.key}><input type="checkbox" checked={qualityCheck[item.key]} onChange={(event) => setQualityCheck((current) => ({ ...current, [item.key]: event.target.checked }))}/>{item.label}</label>)}
-        <textarea value={qualityCheck.notes} onChange={(event) => setQualityCheck((current) => ({ ...current, notes: event.target.value }))} maxLength={500} placeholder="Quality notes or rework details"/>
+        <textarea value={qualityCheck.notes} onChange={(event) => setQualityCheck((current) => ({ ...current, notes: event.target.value }))} maxLength={500} placeholder="Optional cutting / fit notes"/>
       </fieldset>}
-      <button className="secondary-button action-button" disabled={busy || (status === "READY" && checkItems.some((item) => !qualityCheck[item.key]))}>Save progress</button>
+      <button className="secondary-button action-button" disabled={busy || (status === "READY" && !qualityCheck.edgingAndFitVerified)}>Save progress</button>
     </form>}
     {job.qualityCheck && <p className="lab-qc-summary">QC recorded: {checkItems.filter((item) => job.qualityCheck?.[item.key]).length}/{checkItems.length} checks passed{job.qualityCheck.notes ? ` · ${job.qualityCheck.notes}` : ""}</p>}
     <details><summary>Lab timeline · {job.events.length}</summary>{job.events.map((event) => <p key={event.id}><strong>{event.status}</strong> · {new Date(event.createdAt).toLocaleString()}{event.note ? ` · ${event.note}` : ""}</p>)}</details>

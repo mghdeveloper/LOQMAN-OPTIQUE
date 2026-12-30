@@ -12,15 +12,16 @@ import { areLensProcurementRequirementsFulfilled, areOpticalOrderLensRequirement
 import { reserveOrderInventory } from "@/lib/lens-reservations";
 import { addLineToOpticalInvoice, cancelUnpaidOpticalInvoice, createOpticalOrderInvoice, priceOpticalInvoiceLines } from "@/lib/optical-invoice";
 import { decrementInventoryWithBatches } from "@/lib/inventory-batches";
-import { hasPassedLaboratoryQualityCheck, type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
+import { type LaboratoryQualityCheck } from "@/lib/laboratory-qc";
 import { canUpdateInsuranceRequestStatus } from "@/lib/insurance-request-workflow";
 import { recordAutomaticInsuranceTax } from "@/lib/insurance-tax";
 import { ALL_WORKFLOW_STAGE_CODES, OPTICAL_WORKFLOW_STAGE_CODES, canClaimOpticalWorkflowStage, canTransitionOpticalIssue, createDefaultStageDependencies, createHubSpokeWorkflowStages, createOpticalWorkflowStages, getOpticalWorkflowStagePolicy, getRequiredOrderDocumentCategories, isHubSpokeOrder, isOpticalOrderFullyPaid, isOpticalOrderReadyForHandover, isWorkflowStageUnlocked, OPTICAL_WORKFLOW_DEPENDENCY_TYPES, validateOpticalWorkflowDependencies, type OpticalWorkflowDependencyDefinition } from "@/lib/optical-workflow";
 import { readinessMessage, recalculateOpticalWorkflowReadiness } from "@/lib/optical-workflow-engine";
 import { canActOnOpticalWorkflowStage, employeeAssignedWorkflowStageWhere, findAccessibleOpticalWorkflowStage } from "@/lib/optical-workflow-access";
-import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canUserWorkCrossBranchAtHub, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
+import { canOverrideOrderPrice, canPerformWorkflowStageByPermission, canSkipPriceApproval, canUserWorkCrossBranchAtHub, WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 import { recordInvoicePaymentAction } from "@/app/invoice-actions";
 import { calculateLensOrderPrice, splitPairSellingPrice } from "@/lib/lens-pricing";
+import { computeCommissionReversal } from "@/lib/commission-math";
 import { loadActiveLensPricingRules } from "@/lib/lens-pricing-matrices";
 import { opticalIssueBlocksStage } from "@/lib/optical-issue-impact";
 import { validateOpticalWorkflowCompletionInput } from "@/lib/optical-workflow-validation";
@@ -93,22 +94,6 @@ const isPrescriptionExpired = (expiresAt: Date | null) =>
 
 function jsonRecord(value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null {
   return value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : null;
-}
-
-function storedLaboratoryQualityCheck(value: Prisma.JsonValue | null | undefined): LaboratoryQualityCheck | null {
-  const record = jsonRecord(value);
-  if (!record) return null;
-  const keys = ["prescriptionVerified", "rightLeftVerified", "markingsVerified", "edgingAndFitVerified", "opticalQualityPassed", "physicalQualityPassed"] as const;
-  if (keys.some((key) => typeof record[key] !== "boolean")) return null;
-  return {
-    prescriptionVerified: record.prescriptionVerified === true,
-    rightLeftVerified: record.rightLeftVerified === true,
-    markingsVerified: record.markingsVerified === true,
-    edgingAndFitVerified: record.edgingAndFitVerified === true,
-    opticalQualityPassed: record.opticalQualityPassed === true,
-    physicalQualityPassed: record.physicalQualityPassed === true,
-    notes: typeof record.notes === "string" ? record.notes : "",
-  };
 }
 
 function jsonNumber(record: Prisma.JsonObject | null, key: string): number | null {
@@ -3277,15 +3262,15 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
             if (!reservedFrame) throw new Error("Reserve the received frame for this order before completing the stage.");
           }
         }
+        if (["LAB_CUTTING_FITTING", "ASSEMBLY"].includes(stage.code) && stage.labTimerState === "PAUSED_TECHNICAL") {
+          throw new Error("Laboratory is stopped for a technical problem. Mark the issue fixed and restart the timer before completing this stage.");
+        }
         if (stage.code === "ASSEMBLY" || stage.code === "FINAL_QUALITY_CONTROL") {
           const job = await tx.labJob.findFirst({
             where: { orderId: stage.orderId, status: "READY" },
-            select: { id: true, number: true, qualityCheck: true },
+            select: { id: true, number: true },
           });
           if (!job) throw new Error("Complete the linked laboratory job before confirming assembly or final quality control.");
-          if (stage.code === "FINAL_QUALITY_CONTROL" && !hasPassedLaboratoryQualityCheck(storedLaboratoryQualityCheck(job.qualityCheck))) {
-            throw new Error("All recorded laboratory quality checks must pass before final order quality control.");
-          }
         }
         if (stage.code === "CUSTOMER_NOTIFICATION" && parsed.data.notes.length < 3) {
           throw new Error("Record how and when the customer was notified.");
@@ -3332,13 +3317,10 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
         if (stage.code === "FINAL_QC") {
           const job = await tx.labJob.findFirst({
             where: { orderId: stage.orderId },
-            select: { id: true, status: true, qualityCheck: true },
+            select: { id: true, status: true },
           });
           if (!job || !["QUALITY_CONTROL", "READY"].includes(job.status)) {
             throw new Error("A linked laboratory task must reach quality control before final inspection.");
-          }
-          if (!hasPassedLaboratoryQualityCheck(storedLaboratoryQualityCheck(job.qualityCheck))) {
-            throw new Error("The linked laboratory inspection must contain a passing result before final quality release.");
           }
         }
         if (stage.code === "DELIVERED" || stage.code === "CUSTOMER_DELIVERY") {
@@ -3432,11 +3414,23 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
           assignedRoleId,
           dueAt: nextDueAt,
           ...(parsed.data.action === "START" || parsed.data.action === "RECEIVE" || parsed.data.action === "RECORD_CONTACT_ATTEMPT" || (parsed.data.action === "COMPLETE" && stage.status === "READY") ? { startedAt: new Date() } : {}),
-          ...(parsed.data.action === "REOPEN" ? { completedAt: null, startedAt: null, checklistResults: Prisma.DbNull } : {}),
+          ...(parsed.data.action === "REOPEN" ? {
+            completedAt: null,
+            startedAt: null,
+            checklistResults: Prisma.DbNull,
+            labWorkStartedAt: null,
+            labTimerState: "IDLE",
+            labPausedAt: null,
+            labDelayReason: null,
+            labDelayType: null,
+            labDelayStartedAt: null,
+            labAccumulatedSeconds: 0,
+          } : {}),
           ...(parsed.data.action === "REOPEN" ? { executionCycle: { increment: 1 }, notApplicableReason: null } : {}),
           ...(["SKIP", "MARK_NOT_APPLICABLE"].includes(parsed.data.action) ? { notApplicableReason: parsed.data.notes } : {}),
           ...(dependencySnapshotOverride ? { dependencySnapshot: dependencySnapshotOverride } : {}),
           ...(["COMPLETE", "RECEIVE", "SKIP"].includes(parsed.data.action) ? { completedAt: new Date() } : {}),
+          ...(parsed.data.action === "COMPLETE" && ["LAB_CUTTING_FITTING", "ASSEMBLY"].includes(stage.code) ? { labTimerState: "COMPLETED" } : {}),
           ...(["COMPLETE", "RECEIVE"].includes(parsed.data.action) ? { checklistResults: parsed.data.checklistResults as Prisma.InputJsonValue } : {}),
         },
       });
@@ -3942,6 +3936,7 @@ export async function updateOpticalOrderWorkflowStageAction(input: {
       error.message.startsWith("Approve and receive the linked frame") ||
       error.message.startsWith("Replace the rejected frame") ||
       error.message.startsWith("Reserve the received frame") ||
+      error.message.startsWith("Laboratory is stopped for a technical problem") ||
       error.message.startsWith("Complete the linked laboratory job") ||
       error.message.startsWith("All recorded laboratory quality") ||
       error.message.startsWith("Record how and when") ||
@@ -4589,7 +4584,7 @@ export async function submitLensProcurementQuoteAction(input: {
 
 export async function approveLensProcurementRequirementAction(requirementId: string) {
   const user = await requirePermission("view_purchasing");
-  await requirePermission("approve_purchase_orders");
+  await requireAnyPermission(["approve_purchase_orders", "workflow_skip_price_approval"]);
   await requirePermission("view_prescriptions");
   const parsed = z.uuid().safeParse(requirementId);
   if (!parsed.success) return { error: "Select a valid lens procurement requirement." };
@@ -4610,7 +4605,8 @@ export async function approveLensProcurementRequirementAction(requirementId: str
         throw new Error("The lens procurement step is not assigned to your employee profile.");
       }
       if (!requirement.quoteSubmittedById) throw new Error("Re-record the supplier quote before approval so the submitter is identified.");
-      if (requirement.quoteSubmittedById === user.id) throw new Error("The person who submitted the quote cannot approve it.");
+      const skipApproval = canSkipPriceApproval(user);
+      if (requirement.quoteSubmittedById === user.id && !skipApproval) throw new Error("The person who submitted the quote cannot approve it.");
       if (!user.scopeAllBranches && !user.branchIds.includes(requirement.opticalOrder.branchId)) throw new Error("You do not have access to this order's branch.");
       if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(requirement.opticalOrder.status)) throw new Error("The linked optical order is not awaiting lens procurement.");
       if (requirement.supplier.status !== "ACTIVE" || requirement.product.status !== "ACTIVE") throw new Error("The configured supplier or lens family is no longer active.");
@@ -4681,7 +4677,12 @@ export async function approveLensProcurementRequirementAction(requirementId: str
           entity: "LensProcurementRequirement",
           entityId: requirement.id,
           branchId: branch.id,
-          metadata: { purchaseOrderId: purchaseOrder.id, purchaseOrderNumber: purchaseOrder.number, eye: requirement.eye },
+          metadata: {
+            purchaseOrderId: purchaseOrder.id,
+            purchaseOrderNumber: purchaseOrder.number,
+            eye: requirement.eye,
+            ...(requirement.quoteSubmittedById === user.id ? { priceApprovalSkipped: true } : {}),
+          },
         },
       });
       return purchaseOrder;
@@ -5245,7 +5246,7 @@ export async function approveUnregisteredLensSupplierOrderAction(input: {
   supplierOrderReference: string;
 }) {
   const user = await requirePermission("view_purchasing");
-  await requirePermission("approve_purchase_orders");
+  await requireAnyPermission(["approve_purchase_orders", "workflow_skip_price_approval"]);
   await requirePermission("view_prescriptions");
   const parsed = z.object({ requestId: z.uuid(), supplierOrderReference: z.string().trim().min(2).max(100) }).safeParse(input);
   if (!parsed.success) return { error: "Enter the supplier's order confirmation reference." };
@@ -5258,12 +5259,17 @@ export async function approveUnregisteredLensSupplierOrderAction(input: {
   if (!await hasWorkspaceOrderAssignment(prisma, user, request.opticalOrderId, { stageCodes: ["LENS_PROCUREMENT", "LENS_SUPPLIER_ORDER"] })) {
     return { error: "The lens procurement step is not assigned to your employee profile." };
   }
-  if (request.quoteSubmittedById === user.id) return { error: "The person who submitted the supplier quote cannot approve the order." };
+  const skipApproval = canSkipPriceApproval(user);
+  if (request.quoteSubmittedById === user.id && !skipApproval) return { error: "The person who submitted the supplier quote cannot approve the order." };
   if (!user.scopeAllBranches && !user.branchIds.includes(request.opticalOrder.branchId)) return { error: "You do not have access to this order's branch." };
   if (!["WAITING_FOR_LENSES", "IN_LABORATORY"].includes(request.opticalOrder.status)) return { error: "The linked optical order is not awaiting lens procurement." };
   const changed = await prisma.$transaction(async (tx) => {
     const updated = await tx.unregisteredLensProcurementRequest.updateMany({
-      where: { id: request.id, status: "QUOTED", quoteSubmittedById: { not: user.id } },
+      where: {
+        id: request.id,
+        status: "QUOTED",
+        ...(skipApproval ? {} : { quoteSubmittedById: { not: user.id } }),
+      },
       data: { status: "ORDERED", supplierOrderReference: parsed.data.supplierOrderReference, orderedById: user.id, orderedAt: new Date() },
     });
     if (updated.count !== 1) return false;
@@ -5277,7 +5283,10 @@ export async function approveUnregisteredLensSupplierOrderAction(input: {
         entityId: request.id,
         branchId: request.opticalOrder.branchId,
         orderId: request.opticalOrderId,
-        metadata: { supplierOrderReference: parsed.data.supplierOrderReference },
+        metadata: {
+          supplierOrderReference: parsed.data.supplierOrderReference,
+          ...(request.quoteSubmittedById === user.id ? { priceApprovalSkipped: true } : {}),
+        },
       },
     });
     return true;
@@ -6574,9 +6583,8 @@ export async function updateLabJobAction(input: {
         }
       }
       const needsQualityCheck = ["QUALITY_CONTROL", "READY"].includes(parsed.data.status);
-      if (needsQualityCheck && !parsed.data.qualityCheck) throw new Error("Record every laboratory quality check before continuing.");
-      if (parsed.data.status === "READY" && !hasPassedLaboratoryQualityCheck(parsed.data.qualityCheck)) {
-        throw new Error("All prescription, right/left, marking, fitting, optical and physical checks must pass before the order is ready.");
+      if (parsed.data.status === "READY" && parsed.data.qualityCheck && !parsed.data.qualityCheck.edgingAndFitVerified) {
+        throw new Error("Confirm that lenses are cut and fitted to match the frame size.");
       }
       if (parsed.data.status === "IN_PRODUCTION" && current.orderId) {
         const order = await tx.opticalOrder.findUnique({ where: { id: current.orderId }, select: { number: true } });
@@ -6655,6 +6663,7 @@ export async function updateLabJobAction(input: {
       error.message.startsWith("Configure the inventory and cost-of-goods accounts") ||
       error.message.startsWith("The optical order linked") ||
       error.message.startsWith("The linked optical order") ||
+      error.message.startsWith("Confirm that lenses are cut") ||
       error.message.startsWith("Record every laboratory quality check") ||
       error.message.startsWith("All prescription, right/left") ||
       error.message.startsWith("Order stock has already") ||
@@ -6989,7 +6998,7 @@ export async function transitionCustomerReturnAction(input: { returnId: string; 
       const current = await tx.customerReturn.findFirst({
         where: { id: parsed.data.returnId, organizationId: user.organizationId, branch: user.scopeAllBranches ? {} : { id: { in: user.branchIds } } },
         include: {
-          sale: { select: { id: true, number: true, subtotal: true, tax: true, total: true, paidAmount: true, balanceAmount: true, currencyCode: true, exchangeRate: true } },
+          sale: { select: { id: true, number: true, salesEmployeeId: true, createdAt: true, subtotal: true, tax: true, total: true, paidAmount: true, balanceAmount: true, currencyCode: true, exchangeRate: true } },
           items: { include: { saleItem: { select: { id: true, productId: true, variantId: true, quantity: true, unitPrice: true, taxAmount: true, discountAmount: true, costSnapshot: true, descriptionSnapshot: true, skuSnapshot: true, product: { select: { sku: true } }, variant: { select: { sku: true } } } } } },
         },
       });
@@ -7163,6 +7172,42 @@ export async function transitionCustomerReturnAction(input: { returnId: string; 
               },
             });
             await tx.customer.update({ where: { id: current.customerId }, data: { creditBalance: { increment: current.refundAmount } } });
+          }
+          if (current.sale.salesEmployeeId && netCredit.greaterThan(0)) {
+            const activeTarget = await tx.salesTarget.findFirst({
+              where: {
+                organizationId: user.organizationId,
+                branchId: current.branchId,
+                employeeId: current.sale.salesEmployeeId,
+                commissionRate: { gt: 0 },
+                periodStart: { lte: current.sale.createdAt },
+                periodEnd: { gte: current.sale.createdAt },
+              },
+              orderBy: { periodStart: "desc" },
+              select: { commissionRate: true },
+            });
+            if (activeTarget) {
+              const reversal = computeCommissionReversal({
+                refundedNetExclTax: netCredit,
+                commissionRatePercent: activeTarget.commissionRate,
+              });
+              if (!reversal.isZero()) {
+                await tx.commissionAdjustment.upsert({
+                  where: { returnId_employeeId: { returnId: current.id, employeeId: current.sale.salesEmployeeId } },
+                  create: {
+                    organizationId: user.organizationId,
+                    branchId: current.branchId,
+                    employeeId: current.sale.salesEmployeeId,
+                    saleId: current.saleId,
+                    returnId: current.id,
+                    amount: reversal,
+                    reason: `Commission reversal for refund ${current.number} (net excl. tax ${netCredit.toFixed(2)} @ ${activeTarget.commissionRate}%)`,
+                    createdById: user.id,
+                  },
+                  update: { amount: reversal },
+                });
+              }
+            }
           }
           const creditNote = await tx.creditNote.create({
             data: {

@@ -16,10 +16,12 @@ export const WORKFLOW_STEP_PERMISSIONS = [
 export type WorkflowStepPermission = (typeof WORKFLOW_STEP_PERMISSIONS)[number];
 
 export const WORKFLOW_MANUAL_PRICE_OVERRIDE_PERMISSION = "workflow_manual_price_override";
+export const WORKFLOW_SKIP_PRICE_APPROVAL_PERMISSION = "workflow_skip_price_approval";
 
 export const ALL_WORKFLOW_PERMISSIONS = [
   ...WORKFLOW_STEP_PERMISSIONS,
   WORKFLOW_MANUAL_PRICE_OVERRIDE_PERMISSION,
+  WORKFLOW_SKIP_PRICE_APPROVAL_PERMISSION,
 ] as const;
 
 /**
@@ -174,4 +176,12 @@ export function canOverrideOrderPrice(input: {
   return input.roles.includes("Super Administrator")
     || input.permissions.has(WORKFLOW_MANUAL_PRICE_OVERRIDE_PERMISSION)
     || input.permissions.has("manage_prices");
+}
+
+export function canSkipPriceApproval(input: {
+  permissions: ReadonlySet<string>;
+  roles: readonly string[];
+}) {
+  return input.roles.includes("Super Administrator")
+    || input.permissions.has(WORKFLOW_SKIP_PRICE_APPROVAL_PERMISSION);
 }

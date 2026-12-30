@@ -84,6 +84,7 @@ function RequirementCard({
   requirement,
   canQuote,
   canApprove,
+  canSkipPriceApproval = false,
   canReceive,
   currentUserId,
   onNotice,
@@ -91,6 +92,7 @@ function RequirementCard({
   requirement: LensProcurementRequirementOption;
   canQuote: boolean;
   canApprove: boolean;
+  canSkipPriceApproval?: boolean;
   canReceive: boolean;
   currentUserId: string;
   onNotice: (message: string, kind: "success" | "error", href?: string) => void;
@@ -206,12 +208,12 @@ function RequirementCard({
         </form>
       )}
 
-      {requirement.status === "OPEN" && requirement.quotedCost && canApprove && requirement.quoteSubmittedById !== currentUserId && (
+      {requirement.status === "OPEN" && requirement.quotedCost && canApprove && (requirement.quoteSubmittedById !== currentUserId || canSkipPriceApproval) && (
         <button className="primary-button action-button" disabled={busy} onClick={() => void runAction(() => approveLensProcurementRequirementAction(requirement.id))}>
-          <Truck size={15}/><LocalizedText>Approve quote & create purchase order</LocalizedText>
+          <Truck size={15}/><LocalizedText>{requirement.quoteSubmittedById === currentUserId ? "Skip approval & create purchase order" : "Approve quote & create purchase order"}</LocalizedText>
         </button>
       )}
-      {requirement.status === "OPEN" && requirement.quotedCost && canApprove && requirement.quoteSubmittedById === currentUserId && (
+      {requirement.status === "OPEN" && requirement.quotedCost && canApprove && requirement.quoteSubmittedById === currentUserId && !canSkipPriceApproval && (
         <p className="muted-copy"><LocalizedText>This quote must be approved by a different authorized user.</LocalizedText></p>
       )}
 
@@ -244,6 +246,7 @@ function UnregisteredLensRequestCard({
   suppliers,
   canQuote,
   canApprove,
+  canSkipPriceApproval = false,
   canReceive,
   currentUserId,
   onNotice,
@@ -252,6 +255,7 @@ function UnregisteredLensRequestCard({
   suppliers: LensSupplierOption[];
   canQuote: boolean;
   canApprove: boolean;
+  canSkipPriceApproval?: boolean;
   canReceive: boolean;
   currentUserId: string;
   onNotice: (message: string, kind: "success" | "error", href?: string) => void;
@@ -363,11 +367,11 @@ function UnregisteredLensRequestCard({
       <button className="primary-button action-button" type="submit" disabled={busy}><ClipboardCheck size={15}/><LocalizedText>Submit supplier quote for approval</LocalizedText></button>
     </form>}
     {request.status === "QUOTED" && <div className="form-grid">
-      <p className="muted-copy"><LocalizedText>Quote</LocalizedText>: {request.quotedCost} {request.currencyCode} · <LocalizedText>Reference</LocalizedText>: {request.supplierQuoteReference} · <LocalizedText>Awaiting an authorized second person to approve and place the order.</LocalizedText></p>
-      {canApprove && currentUserId === request.quoteSubmittedById && <p className="field-error"><LocalizedText>The quote submitter cannot approve the supplier order.</LocalizedText></p>}
-      {canApprove && currentUserId !== request.quoteSubmittedById && <form className="form-grid" onSubmit={approveSupplierOrder}>
+      <p className="muted-copy"><LocalizedText>Quote</LocalizedText>: {request.quotedCost} {request.currencyCode} · <LocalizedText>Reference</LocalizedText>: {request.supplierQuoteReference}{currentUserId === request.quoteSubmittedById && !canSkipPriceApproval ? <> · <LocalizedText>Awaiting an authorized second person to approve and place the order.</LocalizedText></> : ""}</p>
+      {canApprove && currentUserId === request.quoteSubmittedById && !canSkipPriceApproval && <p className="field-error"><LocalizedText>The quote submitter cannot approve the supplier order.</LocalizedText></p>}
+      {canApprove && (currentUserId !== request.quoteSubmittedById || canSkipPriceApproval) && <form className="form-grid" onSubmit={approveSupplierOrder}>
         <label><LocalizedText>Supplier order confirmation reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={orderReference} onChange={(event) => setOrderReference(event.target.value)}/></label>
-        <button className="primary-button action-button" type="submit" disabled={busy}><CheckCircle2 size={15}/><LocalizedText>Approve and place supplier order</LocalizedText></button>
+        <button className="primary-button action-button" type="submit" disabled={busy}><CheckCircle2 size={15}/><LocalizedText>{currentUserId === request.quoteSubmittedById ? "Skip approval & place supplier order" : "Approve and place supplier order"}</LocalizedText></button>
       </form>}
     </div>}
     {request.status === "ORDERED" && canReceive && <form className="form-grid" onSubmit={receiveSupplierOrder}>
@@ -385,6 +389,7 @@ export function LensProcurementWorkspace({
   suppliers,
   canQuote,
   canApprove,
+  canSkipPriceApproval = false,
   canReceive,
   currentUserId,
   onNotice,
@@ -394,6 +399,7 @@ export function LensProcurementWorkspace({
   suppliers: LensSupplierOption[];
   canQuote: boolean;
   canApprove: boolean;
+  canSkipPriceApproval?: boolean;
   canReceive: boolean;
   currentUserId: string;
   onNotice?: (message: string, kind: "success" | "error", href?: string) => void;
@@ -423,10 +429,10 @@ export function LensProcurementWorkspace({
       </div>
       <div className="operations-list">
         {requirements.map((requirement) => (
-          <RequirementCard key={requirement.id} requirement={requirement} canQuote={canQuote} canApprove={canApprove} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
+          <RequirementCard key={requirement.id} requirement={requirement} canQuote={canQuote} canApprove={canApprove} canSkipPriceApproval={canSkipPriceApproval} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
         ))}
         {unregisteredRequests.map((request) => (
-          <UnregisteredLensRequestCard key={request.id} request={request} suppliers={suppliers} canQuote={canQuote} canApprove={canApprove} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
+          <UnregisteredLensRequestCard key={request.id} request={request} suppliers={suppliers} canQuote={canQuote} canApprove={canApprove} canSkipPriceApproval={canSkipPriceApproval} canReceive={canReceive} currentUserId={currentUserId} onNotice={announce}/>
         ))}
       </div>
       {!onNotice && localNotice && typeof document !== "undefined" && createPortal(<div className="workspace-toast-stack">

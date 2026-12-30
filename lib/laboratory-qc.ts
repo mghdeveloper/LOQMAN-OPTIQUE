@@ -17,3 +17,10 @@ export function hasPassedLaboratoryQualityCheck(check: LaboratoryQualityCheck | 
     && check.opticalQualityPassed
     && check.physicalQualityPassed);
 }
+
+/**
+ * Simplified lab completion check: laboratory role cuts lenses and fits them to the frame size.
+ */
+export function hasCompletedLabCutting(check: Partial<LaboratoryQualityCheck> | null | undefined) {
+  return Boolean(check && check.edgingAndFitVerified);
+}

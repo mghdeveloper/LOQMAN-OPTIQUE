@@ -32,7 +32,7 @@ type ProductRecord = {
   lensSourcingType: "FINISHED_STOCK" | "SEMI_FINISHED" | "CUSTOM_MADE" | null;
   lensProcessingFee: string;
   lensProcessingCost: string;
-  categoryId: string;
+  categoryId: string | null;
   brandId: string | null;
   manufacturerId: string | null;
   supplierId: string | null;
@@ -441,7 +441,7 @@ export function ProductCreator({ categories, brands, options, suppliers, product
               <div className="field"><label htmlFor="product-name-fr">French product name</label><input id="product-name-fr" name="nameFr" maxLength={160} defaultValue={initialProduct?.nameFr ?? ""}/></div>
               <div className="field"><label htmlFor="product-sku">SKU *</label><SkuInput id="product-sku" defaultValue={initialProduct?.sku ?? ""}/></div>
               <div className="field"><label htmlFor="product-barcode">Barcode</label><input id="product-barcode" name="barcode" maxLength={80} defaultValue={initialProduct?.barcode ?? ""}/></div>
-              <CatalogPicker label="Product category" value={categoryId} choices={categoryChoices} required onChange={setCategoryId} onAddNew={(name) => setMasterModal({ target: "category", name, apply: (choice) => setCategoryId(choice.id) })}/>
+              <CatalogPicker label="Product category (optional)" value={categoryId} choices={categoryChoices} onChange={setCategoryId} onAddNew={(name) => setMasterModal({ target: "category", name, apply: (choice) => setCategoryId(choice.id) })}/>
               <CatalogPicker label="Brand" value={brandId} choices={brandChoices} onChange={setBrandId} onAddNew={(name) => setMasterModal({ target: "brand", name, apply: (choice) => setBrandId(choice.id) })}/>
               <CatalogPicker label="Manufacturer" value={manufacturerId} choices={makerOptions} onChange={setManufacturerId} onAddNew={(name) => setMasterModal({ target: "option", kind: "MANUFACTURER", name, apply: (choice) => setManufacturerId(choice.id) })}/>
               <div className="field"><label htmlFor="product-model">Model</label><input id="product-model" name="model" maxLength={100} defaultValue={initialProduct?.model ?? ""}/></div>

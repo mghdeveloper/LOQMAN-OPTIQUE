@@ -111,6 +111,15 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
         take: 500,
       })
     : [];
+  const canReassignAttribution = user.roles.includes("Super Administrator") || user.permissions.has("reassign_attribution");
+  const attributionEmployees = canReassignAttribution
+    ? await prisma.employee.findMany({
+        where: { status: "ACTIVE", branch: { organizationId: user.organizationId } },
+        select: { id: true, fullName: true, employeeNumber: true, user: { select: { fullName: true } } },
+        orderBy: { employeeNumber: "asc" },
+        take: 200,
+      })
+    : [];
   const paymentMethods = Array.isArray(sale.branch.operationalConfig?.paymentMethods)
     ? sale.branch.operationalConfig.paymentMethods.filter((method): method is string => typeof method === "string")
     : [];
@@ -129,6 +138,8 @@ export default async function InvoiceDetailsPage({ params }: { params: Promise<{
     canResolvePendingCosts={canResolvePendingCosts}
     canRecordInvoiceCost={canResolvePendingCosts}
     canLinkPendingProducts={canLinkPendingProducts}
+    canReassignAttribution={canReassignAttribution}
+    attributionEmployees={attributionEmployees.map((emp) => ({ id: emp.id, name: emp.user?.fullName ?? emp.fullName ?? emp.employeeNumber }))}
     suppliers={pendingCostSuppliers}
     catalogProducts={pendingLinkProducts}
     paymentMethods={paymentMethods}

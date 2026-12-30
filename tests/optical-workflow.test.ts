@@ -194,8 +194,8 @@ test("stage policy overrides are bounded and invalid values fall back to templat
     ],
   });
   assert.deepEqual(getOpticalWorkflowStagePolicy(policies, "ASSEMBLY"), {
-    instructions: "Assemble and fit the eyewear, then record the completed lab result.",
-    checklist: ["Frame and lenses match the order.", "Fit, alignment and finishing are checked.", "Lab quality checks are complete and passed."],
+    instructions: "Cut and fit the lenses to match the frame size. Start the 15-minute countdown once work begins.",
+    checklist: ["Lenses are cut and fitted to match the frame size."],
   });
   assert.deepEqual(getOpticalWorkflowStagePolicy(policies, "UNKNOWN"), {});
 });

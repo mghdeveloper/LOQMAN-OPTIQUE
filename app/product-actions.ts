@@ -31,7 +31,7 @@ const productInputSchema = z.object({
   lensSourcingType: z.enum(["FINISHED_STOCK", "SEMI_FINISHED", "CUSTOM_MADE"]).or(z.literal("")),
   lensProcessingFee: z.union([z.literal(""), z.coerce.number().finite().min(0).max(999999999)]),
   lensProcessingCost: z.union([z.literal(""), z.coerce.number().finite().min(0).max(999999999)]),
-  categoryId: z.uuid(),
+  categoryId: optionalUuid,
   brandId: optionalUuid,
   manufacturerId: optionalUuid,
   supplierId: optionalUuid,
@@ -114,11 +114,13 @@ export async function saveProductAction(input: SaveProductInput) {
     });
     if (!brand) return { error: "Choose an active brand in this organization." };
   }
-  const category = await prisma.productCategory.findFirst({
-    where: { id: data.categoryId, organizationId: user.organizationId, OR: [{ isActive: true }, ...(data.categoryId === existingProduct?.categoryId ? [{ id: data.categoryId }] : [])] },
-    select: { id: true },
-  });
-  if (!category) return { error: "Choose an active category in this organization." };
+  if (data.categoryId) {
+    const category = await prisma.productCategory.findFirst({
+      where: { id: data.categoryId, organizationId: user.organizationId, OR: [{ isActive: true }, ...(data.categoryId === existingProduct?.categoryId ? [{ id: data.categoryId }] : [])] },
+      select: { id: true },
+    });
+    if (!category) return { error: "Choose an active category in this organization." };
+  }
 
   if (data.supplierId) {
     const supplier = await prisma.supplier.findFirst({
@@ -190,7 +192,7 @@ export async function saveProductAction(input: SaveProductInput) {
         model: data.model || null,
         description: data.description || null,
         images: data.imageUrls.length ? data.imageUrls : Prisma.JsonNull,
-        categoryId: data.categoryId,
+        categoryId: data.categoryId || null,
         brandId: data.brandId || null,
         purchaseCost,
         retailPrice: data.productType === "OPHTHALMIC_LENS" && data.lensSourcingType === "CUSTOM_MADE" ? new Prisma.Decimal(0) : new Prisma.Decimal(data.retailPrice),

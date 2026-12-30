@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Save, X } from "lucide-react";
 import { createRecordAction } from "@/app/actions";
 import { SearchableSelect } from "@/components/searchable-select";
+import { DEFAULT_COUNTRIES, DEFAULT_CURRENCIES } from "@/lib/reference-data";
 
 type CreateField = { name: string; label: string; type?: string; required?: boolean; step?: string; placeholder?: string; multiline?: boolean; defaultValue?: string; options?: { value: string; label: string }[] };
 
@@ -61,16 +62,17 @@ const fieldSets: Record<string, CreateField[]> = {
     { name: "name", label: "Supplier name", required: true, placeholder: "Supplier company" },
     { name: "legalName", label: "Legal name", placeholder: "Registered legal entity" },
     { name: "contactName", label: "Account contact", placeholder: "Primary contact person" },
-    { name: "countryCode", label: "Country code", required: true, defaultValue: "MA", options: ["MA", "FR", "ES", "DZ", "TN", "BE", "DE", "IT", "GB", "US", "CN", "TR"].map((code) => ({ value: code, label: code })) },
+    { name: "countryCode", label: "Country", required: true, defaultValue: "MA", options: DEFAULT_COUNTRIES.map((c) => ({ value: c.code, label: `${c.name} (${c.code})` })) },
     { name: "city", label: "City", placeholder: "City" },
     { name: "address", label: "Address", placeholder: "Street address" },
     { name: "email", label: "Email", type: "email", placeholder: "contact@supplier.com (optional)" },
-    { name: "phone", label: "Phone", placeholder: "+212... (optional)" },
+    { name: "phoneDialCode", label: "Dial code", defaultValue: "+212", options: DEFAULT_COUNTRIES.map((c) => ({ value: c.dialCode, label: `${c.dialCode} (${c.name})` })) },
+    { name: "phone", label: "Phone", placeholder: "6XXXXXXXX (optional)" },
     { name: "website", label: "Website", placeholder: "https://supplier.example" },
     { name: "registrationNumber", label: "Commercial registration", placeholder: "Optional" },
     { name: "taxNumber", label: "Tax number", placeholder: "Optional" },
-    { name: "currencyCode", label: "Settlement currency", required: true, defaultValue: "MAD", options: ["MAD", "EUR", "USD", "GBP", "CNY", "TRY"].map((code) => ({ value: code, label: code })) },
-    { name: "paymentTermsDays", label: "Payment terms (days)", type: "number", required: true, placeholder: "30" },
+    { name: "currencyCode", label: "Settlement currency", required: true, defaultValue: "MAD", options: DEFAULT_CURRENCIES.map((c) => ({ value: c.code, label: `${c.code} · ${c.name}` })) },
+    { name: "paymentTermsDays", label: "Payment terms (days, optional)", type: "number", required: false, placeholder: "Leave empty if no fixed terms" },
     { name: "leadTimeDays", label: "Typical lead time (days)", type: "number", placeholder: "Optional" },
     { name: "qualityRating", label: "Product quality (1-5)", type: "number", placeholder: "Optional", step: "1" },
     { name: "deliveryRating", label: "Delivery reliability (1-5)", type: "number", placeholder: "Optional", step: "1" },
@@ -87,6 +89,9 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [customOptions, setCustomOptions] = useState<Record<string, { value: string; label: string }[]>>({});
+  const [addingCustomFor, setAddingCustomFor] = useState<string | null>(null);
+  const [customValue, setCustomValue] = useState("");
   const router = useRouter();
   const fields = fieldSets[moduleName];
   if (!fields) return null;
@@ -148,7 +153,41 @@ export function RecordCreator({ moduleName }: { moduleName: string }) {
                   const fieldError = fieldErrors[field.name];
                   const describedBy = fieldError ? `new-${field.name}-error` : undefined;
                   return field.options
-                    ? <SearchableSelect ariaLabel={field.label} name={field.name} required={field.required} defaultValue={field.defaultValue} options={field.options} invalid={Boolean(fieldError)} onChange={() => clearFieldError(field.name)}/>
+                    ? <>
+                        <SearchableSelect
+                          ariaLabel={field.label}
+                          name={field.name}
+                          required={field.required}
+                          defaultValue={customOptions[field.name]?.at(-1)?.value ?? field.defaultValue}
+                          options={[...field.options, ...(customOptions[field.name] ?? [])]}
+                          invalid={Boolean(fieldError)}
+                          onChange={() => clearFieldError(field.name)}
+                        />
+                        {["countryCode", "phoneDialCode", "currencyCode"].includes(field.name) && (
+                          addingCustomFor === field.name
+                            ? <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                                <input
+                                  type="text"
+                                  value={customValue}
+                                  maxLength={field.name === "phoneDialCode" ? 8 : 5}
+                                  placeholder={field.name === "phoneDialCode" ? "+358" : field.name === "countryCode" ? "FI" : "SEK"}
+                                  onChange={(e) => setCustomValue(e.target.value)}
+                                />
+                                <button type="button" className="secondary-button" onClick={() => {
+                                  const cleaned = customValue.trim().toUpperCase();
+                                  if (!cleaned) return;
+                                  setCustomOptions((prev) => ({
+                                    ...prev,
+                                    [field.name]: [...(prev[field.name] ?? []), { value: cleaned, label: `${cleaned} (Custom)` }],
+                                  }));
+                                  setCustomValue("");
+                                  setAddingCustomFor(null);
+                                }}>Add</button>
+                                <button type="button" className="text-button" onClick={() => { setCustomValue(""); setAddingCustomFor(null); }}>Cancel</button>
+                              </div>
+                            : <button type="button" className="text-button" style={{ fontSize: 12, marginTop: 2 }} onClick={() => setAddingCustomFor(field.name)}>+ Add new</button>
+                        )}
+                      </>
                     : field.multiline
                       ? <textarea id={`new-${field.name}`} name={field.name} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue} aria-invalid={Boolean(fieldError)} aria-describedby={describedBy} onChange={() => clearFieldError(field.name)}/>
                       : <input id={`new-${field.name}`} name={field.name} type={field.type ?? "text"} step={field.step} required={field.required} placeholder={field.placeholder} defaultValue={field.defaultValue} aria-invalid={Boolean(fieldError)} aria-describedby={describedBy} onChange={() => clearFieldError(field.name)}/>;

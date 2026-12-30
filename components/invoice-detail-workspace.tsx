@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Printer, ReceiptText, RotateCcw, Trash2, X } from "lucide-react";
 import { allocateCustomerCreditAction, recordCustomerAdvanceAction, recordInvoicePaymentAction, reverseInvoicePaymentAction, updateInvoiceDueDateAction } from "@/app/invoice-actions";
-import { clearManualInvoiceCostTotalAction, linkPendingSaleItemProductAction, recordManualInvoiceCostTotalAction, resolvePendingSaleItemDetailsAction } from "@/app/erp-fixes-actions";
+import { clearManualInvoiceCostTotalAction, linkPendingSaleItemProductAction, recordManualInvoiceCostTotalAction, resolvePendingSaleItemDetailsAction, updateSaleAttributionAction } from "@/app/erp-fixes-actions";
 import { useI18n } from "@/components/language-provider";
 
 type PaymentLine = { method: string; amount: string; reference: string; bankAccountId: string };
@@ -54,7 +54,7 @@ function minorUnitsToAmount(value: bigint) {
   return `${value / 100n}.${String(value % 100n).padStart(2, "0")}`;
 }
 
-export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePayment, canManageCredit, paymentMethods, bankAccounts, credits, canViewCosts, canResolvePendingCosts, canRecordInvoiceCost, canLinkPendingProducts, suppliers, catalogProducts }: {
+export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePayment, canManageCredit, paymentMethods, bankAccounts, credits, canViewCosts, canResolvePendingCosts, canRecordInvoiceCost, canLinkPendingProducts, canReassignAttribution = false, attributionEmployees = [], suppliers, catalogProducts }: {
   invoice: {
     id: string;
     number: string;
@@ -91,6 +91,8 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
   canResolvePendingCosts: boolean;
   canRecordInvoiceCost: boolean;
   canLinkPendingProducts: boolean;
+  canReassignAttribution?: boolean;
+  attributionEmployees?: { id: string; name: string }[];
   suppliers: { id: string; name: string }[];
   catalogProducts: { id: string; name: string; sku: string; productType: string }[];
 }) {
@@ -335,7 +337,30 @@ export function InvoiceDetailWorkspace({ invoice, canRecordPayment, canReversePa
             <div><dt>{t("Invoice date")}</dt><dd>{formatDate(invoice.date)}</dd></div>
             <div><dt>{t("Due date")}</dt><dd>{invoice.dueAt || t("Not set")}</dd></div>
             <div><dt>{t("Branch")}</dt><dd>{invoice.branch.name}</dd></div>
-            <div><dt>{t("Sales employee")}</dt><dd>{invoice.employee}</dd></div>
+            <div><dt>{t("Sales employee")}</dt><dd>{invoice.employee}
+              {canReassignAttribution && attributionEmployees.length > 0 && <details style={{ marginTop: 4 }}>
+                <summary className="text-button">{t("Change attribution")}</summary>
+                <form style={{ display: "grid", gap: 6, marginTop: 6, maxWidth: 260 }} onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = new FormData(event.currentTarget);
+                  const employeeId = String(form.get("employeeId") ?? "");
+                  const reason = String(form.get("reason") ?? "");
+                  if (!employeeId || reason.trim().length < 4) return;
+                  void updateSaleAttributionAction({ saleId: invoice.id, employeeId, reason }).then((res) => {
+                    setMessageError(Boolean(res.error));
+                    setMessage(res.error ?? res.success ?? "");
+                    if (!res.error) router.refresh();
+                  });
+                }}>
+                  <select name="employeeId" required defaultValue="">
+                    <option value="">{t("Select employee")}</option>
+                    {attributionEmployees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+                  </select>
+                  <input name="reason" required minLength={4} maxLength={300} placeholder={t("Reason (logged in audit)")} />
+                  <button type="submit" className="secondary-button">{t("Update attribution")}</button>
+                </form>
+              </details>}
+            </dd></div>
             <div><dt>{t("Customer")}</dt><dd>{invoice.customer?.name ?? t("Walk-in customer")}</dd></div>
             {invoice.customer?.phone && <div><dt>{t("Phone")}</dt><dd>{invoice.customer.phone}</dd></div>}
             {invoice.customer?.email && <div><dt>{t("Email")}</dt><dd>{invoice.customer.email}</dd></div>}

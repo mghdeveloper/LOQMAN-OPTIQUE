@@ -59,7 +59,11 @@ export function permissionAreaKey(area: string): string {
 }
 
 export function resourceForPermission(code: string): string {
-  if (code.startsWith("workflow_step_") || code === "workflow_manual_price_override") {
+  if (
+    code.startsWith("workflow_step_")
+    || code === "workflow_manual_price_override"
+    || code === "workflow_skip_price_approval"
+  ) {
     return "Optical workflow steps";
   }
   const resource = code.replace(/^(view|create|edit|manage|approve|export|invite|receive|adjust|transfer|delete)_/, "");

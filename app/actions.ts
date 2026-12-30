@@ -2,7 +2,7 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { hash, compare } from "bcryptjs";
-import { AccountRequestStatus, BranchOnboardingStatus, JournalEntryStatus, Prisma, UserOnboardingStatus } from "@prisma/client";
+import { AccountRequestStatus, BranchOnboardingStatus, InventoryAdjustmentReason, JournalEntryStatus, Prisma, UserOnboardingStatus } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -192,15 +192,16 @@ const createSchemas = {
     legalName: z.string().trim().max(160).optional(),
     registrationNumber: z.string().trim().max(60).optional(),
     taxNumber: z.string().trim().max(60).optional(),
-    countryCode: z.string().trim().length(2).transform((v) => v.toUpperCase()),
+    countryCode: z.string().trim().min(2).max(3).transform((v) => v.toUpperCase()).default("MA"),
     city: z.string().trim().max(100).optional(),
     address: z.string().trim().max(250).optional(),
     email: z.union([z.email().max(254), z.literal("")]).optional(),
+    phoneDialCode: z.string().trim().min(1).max(8).default("+212"),
     phone: z.string().trim().max(32).optional(),
     website: z.string().trim().max(200).optional(),
     contactName: z.string().trim().max(120).optional(),
-    currencyCode: z.string().trim().length(3).transform((v) => v.toUpperCase()).default("MAD"),
-    paymentTermsDays: z.coerce.number().int().min(0).max(365).default(30),
+    currencyCode: z.string().trim().min(3).max(5).transform((v) => v.toUpperCase()).default("MAD"),
+    paymentTermsDays: z.union([z.coerce.number().int().min(0).max(365), z.literal("")]).optional(),
     leadTimeDays: z.union([z.coerce.number().int().min(0).max(365), z.literal("")]).optional(),
     qualityRating: z.union([z.coerce.number().int().min(1).max(5), z.literal("")]).optional(),
     deliveryRating: z.union([z.coerce.number().int().min(1).max(5), z.literal("")]).optional(),
@@ -361,11 +362,12 @@ export async function createRecordAction(moduleName: string, values: Record<stri
             city: data.city || null,
             address: data.address || null,
             email: data.email || null,
+            phoneDialCode: data.phoneDialCode || "+212",
             phone: data.phone || null,
             website: data.website || null,
             contactName: data.contactName || null,
             currencyCode: data.currencyCode,
-            paymentTermsDays: data.paymentTermsDays,
+            paymentTermsDays: data.paymentTermsDays === "" || data.paymentTermsDays === undefined ? null : data.paymentTermsDays,
             leadTimeDays: data.leadTimeDays === "" ? null : data.leadTimeDays,
             qualityRating: data.qualityRating === "" ? null : data.qualityRating,
             deliveryRating: data.deliveryRating === "" ? null : data.deliveryRating,
@@ -758,9 +760,24 @@ const adjustmentSchema = z.object({
   variantId: z.uuid().optional(),
   quantity: z.number().int().min(-100000).max(100000).refine((value) => value !== 0),
   reason: z.string().trim().min(4).max(300),
+  reasonCode: z.nativeEnum(InventoryAdjustmentReason).optional(),
+  sourceSupplierId: z.union([z.uuid(), z.literal("")]).optional(),
+  sourcePurchaseOrderId: z.union([z.uuid(), z.literal("")]).optional(),
+  sourcePurchaseOrderItemId: z.union([z.uuid(), z.literal("")]).optional(),
 });
 
-export async function adjustInventoryAction(input: { branchId: string; warehouseId: string; productId: string; variantId?: string; quantity: number; reason: string }) {
+export async function adjustInventoryAction(input: {
+  branchId: string;
+  warehouseId: string;
+  productId: string;
+  variantId?: string;
+  quantity: number;
+  reason: string;
+  reasonCode?: InventoryAdjustmentReason;
+  sourceSupplierId?: string;
+  sourcePurchaseOrderId?: string;
+  sourcePurchaseOrderItemId?: string;
+}) {
   const user = await requirePermission("manage_inventory");
   await requirePermission("adjust_inventory");
   const parsed = adjustmentSchema.safeParse(input);
@@ -801,8 +818,49 @@ export async function adjustInventoryAction(input: { branchId: string; warehouse
     if (!variant) return { error: "Choose an active variant belonging to this product." };
   }
 
+  if (parsed.data.reasonCode === "LINKED_PURCHASE_ORDER" && !parsed.data.sourcePurchaseOrderId) {
+    return { error: "Select the completed purchase order to link with this stock movement." };
+  }
+  if (parsed.data.sourceSupplierId) {
+    const supplier = await prisma.supplier.findFirst({
+      where: { id: parsed.data.sourceSupplierId, organizationId: user.organizationId },
+      select: { id: true },
+    });
+    if (!supplier) return { error: "Choose a valid supplier in this organization." };
+  }
+
   try {
     await prisma.$transaction(async (tx) => {
+      if (parsed.data.sourcePurchaseOrderId) {
+        const po = await tx.purchaseOrder.findFirst({
+          where: { id: parsed.data.sourcePurchaseOrderId, organizationId: user.organizationId },
+          select: { id: true, number: true, status: true, items: { select: { id: true, productId: true, variantId: true, quantityReceived: true } } },
+        });
+        if (!po) throw new Error("Selected purchase order was not found in this organization.");
+        if (!["RECEIVED", "PARTIALLY_RECEIVED", "COMPLETED"].includes(po.status)) {
+          throw new Error("Only received or completed purchase orders can be linked to stock-in.");
+        }
+        const alreadyLinked = await tx.inventoryMovement.findFirst({
+          where: {
+            sourcePurchaseOrderId: po.id,
+            ...(parsed.data.sourcePurchaseOrderItemId
+              ? { sourcePurchaseOrderItemId: parsed.data.sourcePurchaseOrderItemId }
+              : { balance: { productId: product.id, variantId: parsed.data.variantId ?? null } }),
+          },
+          select: { id: true },
+        });
+        if (alreadyLinked) {
+          throw new Error(`Purchase order ${po.number} was already added to stock for this item. Duplicate stock-in is blocked.`);
+        }
+        const alreadyReceivedByPo = po.items.some((item) =>
+          item.productId === product.id &&
+          (item.variantId ?? null) === (parsed.data.variantId ?? null) &&
+          item.quantityReceived > 0,
+        );
+        if (alreadyReceivedByPo && parsed.data.quantity > 0) {
+          throw new Error(`Purchase order ${po.number} has already received this item into stock through receiving. Duplicate stock-in is blocked.`);
+        }
+      }
       const current = await tx.inventoryBalance.findFirst({
         where: { branchId: branch.id, warehouseId: warehouse.id, productId: product.id, variantId: parsed.data.variantId ?? null },
         select: { id: true, onHand: true, reserved: true, version: true },
@@ -835,11 +893,29 @@ export async function adjustInventoryAction(input: { branchId: string; warehouse
           next,
           type: "ADJUSTMENT",
           reason: parsed.data.reason,
+          reasonCode: parsed.data.reasonCode ?? null,
+          sourceSupplierId: parsed.data.sourceSupplierId || null,
+          sourcePurchaseOrderId: parsed.data.sourcePurchaseOrderId || null,
+          sourcePurchaseOrderItemId: parsed.data.sourcePurchaseOrderItemId || null,
           actorId: user.id,
         },
       });
       await tx.auditLog.create({
-        data: { organizationId: user.organizationId, actorId: user.id, action: "inventory.adjusted", entity: "InventoryBalance", entityId: current.id, branchId: branch.id, metadata: { productId: product.id, variantId: parsed.data.variantId ?? null, quantity: parsed.data.quantity } },
+        data: {
+          organizationId: user.organizationId,
+          actorId: user.id,
+          action: "inventory.adjusted",
+          entity: "InventoryBalance",
+          entityId: current.id,
+          branchId: branch.id,
+          metadata: {
+            productId: product.id,
+            variantId: parsed.data.variantId ?? null,
+            quantity: parsed.data.quantity,
+            reasonCode: parsed.data.reasonCode ?? null,
+            sourcePurchaseOrderId: parsed.data.sourcePurchaseOrderId ?? null,
+          },
+        },
       });
       if (branchRecord?.status !== "ACTIVE") {
         await tx.branch.update({ where: { id: branch.id }, data: { onboardingStatus: BranchOnboardingStatus.SETUP_IN_PROGRESS } });

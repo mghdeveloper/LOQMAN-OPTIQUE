@@ -10,6 +10,7 @@ import { LocalizedText } from "@/components/language-provider";
 import {
   canOverrideOrderPrice,
   canPerformWorkflowStageByPermission,
+  canSkipPriceApproval,
   canUserWorkCrossBranchAtHub,
   getPermittedStageCodes,
   hasAnyWorkflowStepPermission,
@@ -566,6 +567,14 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
         : []);
     })(),
     startedAt: stage.startedAt?.toISOString() ?? null,
+    labWorkStartedAt: stage.labWorkStartedAt?.toISOString() ?? null,
+    labTimerDurationSeconds: stage.labTimerDurationSeconds,
+    labTimerState: stage.labTimerState,
+    labPausedAt: stage.labPausedAt?.toISOString() ?? null,
+    labDelayReason: stage.labDelayReason,
+    labDelayType: stage.labDelayType,
+    labDelayStartedAt: stage.labDelayStartedAt?.toISOString() ?? null,
+    labAccumulatedSeconds: stage.labAccumulatedSeconds,
     timeEvents: stage.events.map((event) => ({ action: event.action, createdAt: event.createdAt.toISOString(), executionCycle: event.executionCycle })),
     executionCycle: stage.executionCycle,
     assignedEmployeeName: stage.assignedEmployee?.user?.fullName ?? stage.assignedEmployee?.fullName ?? null,
@@ -855,7 +864,8 @@ export default async function MyWorkspacePage({ searchParams }: { searchParams: 
     canReceiveFrames={canViewPurchasing && user.permissions.has("receive_goods")}
     canManageLabJobs={canCreateOrders && user.permissions.has("view_lab_jobs")}
     canQuoteLens={canViewLensDetails && user.permissions.has("create_purchase_orders")}
-    canApproveLens={canViewLensDetails && user.permissions.has("approve_purchase_orders")}
+    canApproveLens={canViewLensDetails && (user.permissions.has("approve_purchase_orders") || canSkipPriceApproval(user))}
+    canSkipPriceApproval={canSkipPriceApproval(user)}
     canReceiveLens={canViewLensDetails && user.permissions.has("receive_goods")}
     currentUserId={user.id}
   />;

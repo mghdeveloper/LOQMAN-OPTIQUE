@@ -36,6 +36,7 @@ import {
   OrderForm,
 } from "@/components/optical-order-workspace";
 import { LensProcurementWorkspace, type LensProcurementRequirementOption, type UnregisteredLensProcurementOption } from "@/components/lens-procurement-workspace";
+import { LabCountdownTimer } from "@/components/lab-countdown-timer";
 import { PosLensOrderForm } from "@/components/pos-lens-order-form";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 import { SearchableSelect } from "@/components/searchable-select";
@@ -114,6 +115,14 @@ type WorkspaceTask = {
   assignedEmployeeId?: string | null;
   dueAt: string | null;
   startedAt: string | null;
+  labWorkStartedAt?: string | null;
+  labTimerDurationSeconds?: number;
+  labTimerState?: string;
+  labPausedAt?: string | null;
+  labDelayReason?: string | null;
+  labDelayType?: string | null;
+  labDelayStartedAt?: string | null;
+  labAccumulatedSeconds?: number;
   timeEvents: { action: string; createdAt: string; executionCycle: number }[];
   executionCycle: number;
   sequence: number;
@@ -231,6 +240,7 @@ export function MyWorkspace({
   canManageLabJobs,
   canQuoteLens,
   canApproveLens,
+  canSkipPriceApproval = false,
   canReceiveLens,
   currentUserId,
   lensFamilies,
@@ -281,6 +291,7 @@ export function MyWorkspace({
   canManageLabJobs: boolean;
   canQuoteLens: boolean;
   canApproveLens: boolean;
+  canSkipPriceApproval?: boolean;
   canReceiveLens: boolean;
   currentUserId: string;
   lensFamilies: WorkspaceLensFamily[];
@@ -1020,12 +1031,31 @@ export function MyWorkspace({
                   suppliers={suppliers}
                   canQuote={canQuoteLens}
                   canApprove={canApproveLens}
+                  canSkipPriceApproval={canSkipPriceApproval}
                   canReceive={canReceiveLens}
                   currentUserId={currentUserId}
                   onNotice={(message, kind, href) => notify(message, kind, kind === "error" ? `#optical-order-${order.id}` : href, {
                     orderNumber: order.number,
                     stageLabel: task.label,
                   })}
+                />}
+                {canAct && ["LAB_CUTTING_FITTING", "ASSEMBLY"].includes(task.code) && <LabCountdownTimer
+                  stageId={task.id}
+                  timer={{
+                    labWorkStartedAt: task.labWorkStartedAt ?? null,
+                    labTimerDurationSeconds: task.labTimerDurationSeconds ?? 900,
+                    labTimerState: task.labTimerState ?? "IDLE",
+                    labPausedAt: task.labPausedAt ?? null,
+                    labDelayReason: task.labDelayReason ?? null,
+                    labDelayType: task.labDelayType ?? null,
+                    labDelayStartedAt: task.labDelayStartedAt ?? null,
+                    labAccumulatedSeconds: task.labAccumulatedSeconds ?? 0,
+                  }}
+                  canAct={canAct}
+                  onChanged={(message, kind) => {
+                    notify(message, kind, `#optical-order-${order.id}`, { orderNumber: order.number, stageLabel: task.label });
+                    if (kind === "success") router.refresh();
+                  }}
                 />}
                 {canAct && ["ASSEMBLY", "FINAL_QUALITY_CONTROL", "LAB_CUTTING_FITTING", "FINAL_QC"].includes(task.code) && order.labJob && <LabJobCard
                   job={order.labJob}
@@ -1131,7 +1161,7 @@ export function MyWorkspace({
                     {task.code === "LENS_SUPPLIER_ORDER" && <label><LocalizedText>Supplier order reference / invoice</LocalizedText><input name="supplierReference" required minLength={2} maxLength={120}/></label>}
                     {task.code === "CUSTOMER_NOTIFICATION" && <><label><LocalizedText>Communication outcome</LocalizedText><SearchableSelect ariaLabel="Communication outcome" name="communicationOutcome" defaultValue="SUCCESSFUL_CONTACT" options={["SUCCESSFUL_CONTACT", "NO_ANSWER", "FAILED_CONTACT", "RESCHEDULED"].map((value) => ({ value, label: t(({ SUCCESSFUL_CONTACT: "Successful contact", NO_ANSWER: "No answer", FAILED_CONTACT: "Failed contact", RESCHEDULED: "Rescheduled" } as const)[value as "SUCCESSFUL_CONTACT" | "NO_ANSWER" | "FAILED_CONTACT" | "RESCHEDULED"]) }))}/></label><label><LocalizedText>Communication method</LocalizedText><SearchableSelect ariaLabel="Communication method" name="communicationMethod" required placeholder="Select method" options={["PHONE", "SMS", "WHATSAPP", "EMAIL", "IN_PERSON", "OTHER"].map((method) => ({ value: method, label: t(method) }))}/></label><label><LocalizedText>Message reference (optional)</LocalizedText><input name="messageReference" maxLength={160}/></label></>}
                     {["FRAME_REQUEST", "LENS_SPECS_FORWARD", "CUSTOMER_NOTIFICATION", "LENS_VERIFICATION", "LAB_CUTTING_FITTING", "ASSEMBLY", "FINAL_ASSEMBLY", "FINAL_QC", "FINAL_QUALITY_CONTROL", "BRANCH_RECEPTION", "OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) && <label><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Record how and when the customer was contacted" : task.code === "LENS_VERIFICATION" ? "Lens verification notes (checked OD/OS, coating, diameter vs order)" : task.code === "FINAL_ASSEMBLY" ? "Assembly, cleaning, case & accessories note" : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? "Final quality inspection notes" : task.code === "BRANCH_RECEPTION" ? "Arrival condition note" : ["OUTBOUND_DELIVERY", "RETURN_DELIVERY"].includes(task.code) ? "Package contents and carrier handover note" : task.code === "FRAME_REQUEST" ? "Frame work and inspection notes" : "Technical work and inspection result"}</LocalizedText><textarea name="notes" rows={2} minLength={task.code === "FRAME_REQUEST" ? 10 : ["FINAL_QC", "FINAL_QUALITY_CONTROL"].includes(task.code) ? 5 : 3} required placeholder={t("Add step notes")}/></label>}
-                    <button className="primary-button action-button" disabled={busy}><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Save contact outcome" : getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
+                    <button className="primary-button action-button" disabled={busy || (["LAB_CUTTING_FITTING", "ASSEMBLY"].includes(task.code) && task.labTimerState === "PAUSED_TECHNICAL")}><LocalizedText>{task.code === "CUSTOMER_NOTIFICATION" ? "Save contact outcome" : getWorkflowStageCompletionLabel(task.code, Boolean(order.isHubOrder))}</LocalizedText></button>
                   </form>}
                   {canAct && task.code === "LENS_VERIFICATION" && <button className="text-button danger-text" type="button" disabled={busy} onClick={() => {
                     const reason = window.prompt(t("Describe lens mismatch or defect to return to supplier coordinator:"));

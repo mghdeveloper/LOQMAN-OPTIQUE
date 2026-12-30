@@ -30,6 +30,7 @@ const permissions = [
   "workflow_step_lab_cutting", "workflow_step_final_assembly", "workflow_step_final_qc",
   "workflow_step_return_delivery", "workflow_step_branch_reception", "workflow_step_customer_delivery",
   "workflow_manual_price_override",
+  "workflow_skip_price_approval",
   "approve_commissions", "pay_commissions",
 ];
 const rolePermissions: Record<string, string[]> = {

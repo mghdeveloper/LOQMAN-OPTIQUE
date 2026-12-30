@@ -83,7 +83,16 @@ export function findAccessibleOpticalWorkflowStage(
       executionCycle: true,
       notApplicableReason: true,
       dueAt: true,
+      startedAt: true,
       checklistSnapshot: true,
+      labWorkStartedAt: true,
+      labTimerDurationSeconds: true,
+      labTimerState: true,
+      labPausedAt: true,
+      labDelayReason: true,
+      labDelayType: true,
+      labDelayStartedAt: true,
+      labAccumulatedSeconds: true,
       order: {
         select: {
           number: true,

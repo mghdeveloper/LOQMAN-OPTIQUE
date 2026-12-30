@@ -45,7 +45,7 @@ import { SystemSettingsWorkspace } from "@/components/system-settings-workspace"
 import { INSURANCE_TAX_SOURCE_TYPE } from "@/lib/insurance-tax";
 import { getFinanceDateRange } from "@/lib/finance-date-range";
 import { calculateCashSessionBalance, calculateMovementTotals, calculateOutstandingBalance, calculateSimplifiedOperatingResult } from "@/lib/finance-metrics";
-import { canOverrideOrderPrice, getPermittedStageCodes } from "@/lib/optical-workflow-permissions";
+import { canOverrideOrderPrice, canSkipPriceApproval, getPermittedStageCodes } from "@/lib/optical-workflow-permissions";
 
 export const instant = false;
 
@@ -902,7 +902,7 @@ export default async function ModulePage({ params, searchParams }: {
     emptyMessage = "No inventory balances exist yet. Receive stock or enter an opening balance to start tracking.";
     if (user.roles.includes("Super Administrator") || user.permissions.has("manage_inventory")) {
       const branchScope = user.scopeAllBranches ? {} : { id: { in: user.branchIds } };
-      const [branches, openingStockBranches, products] = await Promise.all([
+      const [branches, openingStockBranches, products, suppliers, receivedPurchaseOrders] = await Promise.all([
         prisma.branch.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE", ...branchScope }, select: { id: true, name: true, warehouses: { where: { status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { code: "asc" } } }, orderBy: { name: "asc" } }),
         prisma.branch.findMany({
           where: {
@@ -920,8 +920,20 @@ export default async function ModulePage({ params, searchParams }: {
           orderBy: { name: "asc" },
         }),
         prisma.product.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, sku: true, name: true, variants: { where: { status: "ACTIVE" }, select: { id: true, sku: true, color: true, size: true }, orderBy: { sku: "asc" } } }, orderBy: { name: "asc" }, take: 500 }),
+        prisma.supplier.findMany({ where: { organizationId: user.organizationId, status: "ACTIVE" }, select: { id: true, name: true }, orderBy: { name: "asc" }, take: 200 }),
+        prisma.purchaseOrder.findMany({
+          where: { organizationId: user.organizationId, status: { in: ["RECEIVED", "PARTIALLY_RECEIVED"] } },
+          select: { id: true, number: true, status: true, supplier: { select: { name: true } } },
+          orderBy: { createdAt: "desc" },
+          take: 200,
+        }),
       ]);
-      inventoryAdjustment = <InventoryAdjustmentPanel branches={openingStockBranches.map(({ id, name, warehouses }) => ({ id, label: name, warehouses: warehouses.map(({ id: warehouseId, name: warehouseName }) => ({ id: warehouseId, label: warehouseName })) }))} products={products.map(({ id, sku, name, variants }) => ({ id, label: `${sku} · ${name}`, variants: variants.map((variant) => ({ id: variant.id, label: `${variant.sku} · ${variant.color ?? ""} ${variant.size ?? ""}`.trim() })) }))}/>;
+      inventoryAdjustment = <InventoryAdjustmentPanel
+        branches={openingStockBranches.map(({ id, name, warehouses }) => ({ id, label: name, warehouses: warehouses.map(({ id: warehouseId, name: warehouseName }) => ({ id: warehouseId, label: warehouseName })) }))}
+        products={products.map(({ id, sku, name, variants }) => ({ id, label: `${sku} · ${name}`, variants: variants.map((variant) => ({ id: variant.id, label: `${variant.sku} · ${variant.color ?? ""} ${variant.size ?? ""}`.trim() })) }))}
+        suppliers={suppliers.map(({ id, name }) => ({ id, label: name }))}
+        purchaseOrders={receivedPurchaseOrders.map((po) => ({ id: po.id, label: `${po.number} · ${po.supplier.name} (${po.status})` }))}
+      />;
       const [counts, batches] = await Promise.all([
         prisma.inventoryCount.findMany({
           where: { organizationId: user.organizationId, status: "DRAFT", ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
@@ -1220,7 +1232,8 @@ export default async function ModulePage({ params, searchParams }: {
           })}
           suppliers={suppliers.map((supplier) => ({ id: supplier.id, label: supplier.name, currencyCode: supplier.currencyCode }))}
           canQuote={user.roles.includes("Super Administrator") || user.permissions.has("create_purchase_orders")}
-          canApprove={user.roles.includes("Super Administrator") || user.permissions.has("approve_purchase_orders")}
+          canApprove={user.roles.includes("Super Administrator") || user.permissions.has("approve_purchase_orders") || canSkipPriceApproval(user)}
+          canSkipPriceApproval={canSkipPriceApproval(user)}
           canReceive={user.roles.includes("Super Administrator") || user.permissions.has("receive_goods")}
           currentUserId={user.id}
         />
@@ -2507,8 +2520,42 @@ export default async function ModulePage({ params, searchParams }: {
         { label: "Supplier payables", actual: payableActual, ledger: (ledgerByCode.get("2000") ?? new Prisma.Decimal(0)).negated(), detail: "Open supplier invoices less linked payments, in base currency" },
         { label: "Inventory valuation", actual: inventoryActual, ledger: ledgerByCode.get("1200") ?? new Prisma.Decimal(0), detail: "Operational inventory value versus posted inventory control account" },
       ].map((row) => ({ ...row, ...reconcileControlBalance(row.actual, row.ledger) }));
+      const payrollRuns = await prisma.payrollRun.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(!user.scopeAllBranches ? { OR: [{ branchId: null }, { branchId: { in: user.branchIds } }] } : {}),
+        },
+        include: { entries: { orderBy: { employeeNameSnapshot: "asc" } } },
+        orderBy: { periodStart: "desc" },
+        take: 40,
+      });
+      const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
       const accountTotalById = new Map(accountTotals.map((total) => [total.accountId, Number(total._sum.debit ?? 0) - Number(total._sum.credit ?? 0)]));
       accountingContent = <AccountingWorkspace
+        payrollRuns={payrollRuns.map((run) => ({
+          id: run.id,
+          label: run.label,
+          branchId: run.branchId,
+          branchName: run.branchId ? branchNameById.get(run.branchId) ?? "Branch" : "All branches",
+          periodStart: run.periodStart.toISOString(),
+          periodEnd: run.periodEnd.toISOString(),
+          currencyCode: run.currencyCode,
+          totalGross: run.totalGross.toFixed(2),
+          totalNet: run.totalNet.toFixed(2),
+          status: run.status,
+          notes: run.notes ?? "",
+          entries: run.entries.map((entry) => ({
+            id: entry.id,
+            employeeId: entry.employeeId,
+            employeeName: entry.employeeNameSnapshot,
+            baseSalary: entry.baseSalary.toFixed(2),
+            bonusAmount: entry.bonusAmount.toFixed(2),
+            commissionAmount: entry.commissionAmount.toFixed(2),
+            deductionAmount: entry.deductionAmount.toFixed(2),
+            netPay: entry.netPay.toFixed(2),
+            notes: entry.notes ?? "",
+          })),
+        }))}
         accounts={accounts.map((account) => ({ id: account.id, code: account.code, name: account.name, type: account.type, isActive: account.isActive, balance: accountTotalById.get(account.id) ?? 0 }))}
         periods={periods.map((period) => ({ id: period.id, name: period.name, startsAt: period.startsAt.toISOString(), endsAt: period.endsAt.toISOString(), status: period.status }))}
         journals={journals.map((journal) => ({ id: journal.id, number: journal.number, description: journal.description, status: journal.status, entryDate: journal.entryDate.toISOString(), debitTotal: journal.lines.reduce((sum, line) => sum.plus(line.debit), new Prisma.Decimal(0)).toString(), creditTotal: journal.lines.reduce((sum, line) => sum.plus(line.credit), new Prisma.Decimal(0)).toString(), lines: journal.lines.map((line) => ({ accountId: line.accountId, code: line.account.code, account: line.account.name, debit: line.debit.toString(), credit: line.credit.toString(), description: line.description })) }))}

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { BookOpenCheck, Check, FilePlus2, Plus, Scale } from "lucide-react";
 import { closeFiscalPeriodAction, createAccountAction, createFiscalPeriodAction, createJournalEntryAction, initializeAccountingAction, postJournalEntryAction, saveFinanceAccountingRuleAction } from "@/app/management-actions";
 import { SearchableSelect } from "@/components/searchable-select";
+import { PayrollWorkspace, type PayrollRunRow } from "@/components/payroll-workspace";
 import { useI18n } from "@/components/language-provider";
 
 type Account = { id: string; code: string; name: string; type: string; isActive: boolean; balance: number };
@@ -14,8 +15,9 @@ type Branch = { id: string; name: string };
 type FinanceRule = { id: string; branchId: string | null; branchName: string; entryType: string; category: string; debitAccountId: string; debitAccount: string; creditAccountId: string; creditAccount: string; isActive: boolean };
 type ControlReconciliation = { label: string; actual: string; ledger: string; variance: string; isReconciled: boolean; detail: string };
 
-export function AccountingWorkspace({ accounts, periods, journals, branches, financeRules, postedCount, controlReconciliations, baseCurrencyCode, canManage }: { accounts: Account[]; periods: Period[]; journals: Journal[]; branches: Branch[]; financeRules: FinanceRule[]; postedCount: number; controlReconciliations: ControlReconciliation[]; baseCurrencyCode: string; canManage: boolean }) {
+export function AccountingWorkspace({ accounts, periods, journals, branches, financeRules, postedCount, controlReconciliations, payrollRuns = [], baseCurrencyCode, canManage }: { accounts: Account[]; periods: Period[]; journals: Journal[]; branches: Branch[]; financeRules: FinanceRule[]; postedCount: number; controlReconciliations: ControlReconciliation[]; payrollRuns?: PayrollRunRow[]; baseCurrencyCode: string; canManage: boolean }) {
   const { t } = useI18n();
+  const [section, setSection] = useState<"ledger" | "payroll">("ledger");
   const [dialog, setDialog] = useState<"account" | "period" | "journal" | "">("");
   const [lines, setLines] = useState([{ accountId: "", debit: "", credit: "" }, { accountId: "", debit: "", credit: "" }]);
   const [notice, setNotice] = useState("");
@@ -41,6 +43,13 @@ export function AccountingWorkspace({ accounts, periods, journals, branches, fin
   }
 
   return <div className="accounting-workspace">
+    <div className="hr-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={section === "ledger"} className={section === "ledger" ? "active" : ""} onClick={() => setSection("ledger")}><BookOpenCheck size={15}/>Ledger &amp; Controls</button>
+      <button type="button" role="tab" aria-selected={section === "payroll"} className={section === "payroll" ? "active" : ""} onClick={() => setSection("payroll")}><Scale size={15}/>Staff Payroll &amp; Commissions <span>{payrollRuns.length}</span></button>
+    </div>
+    {section === "payroll" ? (
+      <PayrollWorkspace runs={payrollRuns} branches={branches} baseCurrencyCode={baseCurrencyCode} canManage={canManage} />
+    ) : (<>
     {!canManage && <div className="notice accounting-access-note" role="status">{t("You can view accounting, but creating accounts or fiscal periods requires the Manage accounting permission. A direct Deny override can override all roles; ask another administrator to set this permission to Role or Allow for your user.")}</div>}
     <div className="accounting-summary-grid"><article><span><Scale size={17}/>Trial balance</span><strong>{new Intl.NumberFormat("en").format(trialDebit)} <i>/</i> {new Intl.NumberFormat("en").format(trialCredit)} {baseCurrencyCode}</strong><small>Posted entries · Debit / credit</small></article><article><span><BookOpenCheck size={17}/>Posted journals</span><strong>{postedCount}</strong><small>Immutable after posting</small></article><article className={netResult >= 0 ? "positive" : "negative"}><span><Scale size={17}/>Journal net result</span><strong>{new Intl.NumberFormat("en", { minimumFractionDigits: 2 }).format(netResult)} {baseCurrencyCode}</strong><small>Posted revenue less expenses</small></article><article><span><BookOpenCheck size={17}/>Fiscal periods</span><strong>{periods.filter((period) => period.status === "OPEN").length} open</strong><small>{periods.length} configured</small></article></div>
     <section className="management-table-panel accounting-reconciliation">
@@ -104,5 +113,6 @@ export function AccountingWorkspace({ accounts, periods, journals, branches, fin
         {selectedEntry === journal.id && <tr><td colSpan={7} className="journal-detail-cell">{journal.lines.map((line, index) => <span key={index}>{line.code} {line.account} · Dr {line.debit} / Cr {line.credit}</span>)}</td></tr>}
       </Fragment>)}</tbody></table></div>{!journals.length && <div className="empty-inline">No journal entries yet.</div>}
     </section>
+    </>)}
   </div>;
 }
