@@ -201,7 +201,7 @@ function RequirementCard({
         <form className="form-grid" onSubmit={recordQuote}>
           <label><LocalizedText>Quoted cost</LocalizedText> ({requirement.currencyCode})<input className="input-field" inputMode="decimal" required value={quotedCost} onChange={(event) => setQuotedCost(event.target.value)} /></label>
           <label>{requirement.baseCurrencyCode} <LocalizedText>per 1</LocalizedText> {requirement.currencyCode}<input className="input-field" inputMode="decimal" required value={quotedExchangeRate} onChange={(event) => setQuotedExchangeRate(event.target.value)} /></label>
-          <label><LocalizedText>Supplier quotation reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={supplierReference} onChange={(event) => setSupplierReference(event.target.value)} /></label>
+          <label><LocalizedText>Supplier quotation reference (optional)</LocalizedText><input className="input-field" maxLength={100} value={supplierReference} onChange={(event) => setSupplierReference(event.target.value)} /></label>
           <label><LocalizedText>Quoted lead time (days)</LocalizedText><input className="input-field" type="number" min="1" max="365" value={leadTimeDays} onChange={(event) => setLeadTimeDays(event.target.value)} /></label>
           <label className="checkbox-row"><input type="checkbox" checked={quotedIncludesProcessing} onChange={(event) => setQuotedIncludesProcessing(event.target.checked)}/><LocalizedText>Supplier quote includes configured processing charges</LocalizedText></label>
           <button className="secondary-button" disabled={busy} type="submit"><ClipboardCheck size={15}/><LocalizedText>Record quote</LocalizedText></button>
@@ -355,12 +355,12 @@ function UnregisteredLensRequestCard({
         { value: "", label: t("Select supplier") },
         ...suppliers.map((supplier) => ({ value: supplier.id, label: `${supplier.label} · ${supplier.currencyCode}` })),
       ]}/></label>
-      <label><LocalizedText>Request reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={requestReference} onChange={(event) => setRequestReference(event.target.value)} placeholder="Supplier request or message reference"/></label>
+      <label><LocalizedText>Request reference (optional)</LocalizedText><input className="input-field" maxLength={100} value={requestReference} onChange={(event) => setRequestReference(event.target.value)} placeholder="Supplier request or message reference"/></label>
       <button className="primary-button action-button" type="submit" disabled={busy || !suppliers.length}><Truck size={15}/><LocalizedText>Record supplier request</LocalizedText></button>
     </form>}
     {request.status === "REQUESTED" && canQuote && <form className="form-grid" onSubmit={recordSupplierQuote}>
       <p className="muted-copy"><LocalizedText>Supplier contacted</LocalizedText>: {request.supplierName} · {request.requestReference}</p>
-      <label><LocalizedText>Supplier quote reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={quoteReference} onChange={(event) => setQuoteReference(event.target.value)}/></label>
+      <label><LocalizedText>Supplier quote reference (optional)</LocalizedText><input className="input-field" maxLength={100} value={quoteReference} onChange={(event) => setQuoteReference(event.target.value)}/></label>
       <label><LocalizedText>Quoted pair cost</LocalizedText> ({request.currencyCode})<input className="input-field" required type="number" min="0.01" step="0.01" value={quotedCost} onChange={(event) => setQuotedCost(event.target.value)}/></label>
       <label><LocalizedText>Exchange rate to base currency</LocalizedText><input className="input-field" required type="number" min="0.00000001" step="0.00000001" value={exchangeRate} onChange={(event) => setExchangeRate(event.target.value)}/></label>
       <label><LocalizedText>Expected lead time (days)</LocalizedText><input className="input-field" type="number" min="1" max="365" value={leadTimeDays} onChange={(event) => setLeadTimeDays(event.target.value)}/></label>
@@ -370,12 +370,12 @@ function UnregisteredLensRequestCard({
       <p className="muted-copy"><LocalizedText>Quote</LocalizedText>: {request.quotedCost} {request.currencyCode} · <LocalizedText>Reference</LocalizedText>: {request.supplierQuoteReference}{currentUserId === request.quoteSubmittedById && !canSkipPriceApproval ? <> · <LocalizedText>Awaiting an authorized second person to approve and place the order.</LocalizedText></> : ""}</p>
       {canApprove && currentUserId === request.quoteSubmittedById && !canSkipPriceApproval && <p className="field-error"><LocalizedText>The quote submitter cannot approve the supplier order.</LocalizedText></p>}
       {canApprove && (currentUserId !== request.quoteSubmittedById || canSkipPriceApproval) && <form className="form-grid" onSubmit={approveSupplierOrder}>
-        <label><LocalizedText>Supplier order confirmation reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={orderReference} onChange={(event) => setOrderReference(event.target.value)}/></label>
+        <label><LocalizedText>Supplier order confirmation reference (optional)</LocalizedText><input className="input-field" maxLength={100} value={orderReference} onChange={(event) => setOrderReference(event.target.value)}/></label>
         <button className="primary-button action-button" type="submit" disabled={busy}><CheckCircle2 size={15}/><LocalizedText>{currentUserId === request.quoteSubmittedById ? "Skip approval & place supplier order" : "Approve and place supplier order"}</LocalizedText></button>
       </form>}
     </div>}
     {request.status === "ORDERED" && canReceive && <form className="form-grid" onSubmit={receiveSupplierOrder}>
-      <label><LocalizedText>Delivery reference</LocalizedText><input className="input-field" required minLength={2} maxLength={100} value={deliveryReference} onChange={(event) => setDeliveryReference(event.target.value)}/></label>
+      <label><LocalizedText>Delivery reference (optional)</LocalizedText><input className="input-field" maxLength={100} value={deliveryReference} onChange={(event) => setDeliveryReference(event.target.value)}/></label>
       <label className="checkbox-row"><input type="checkbox" checked={specificationsConfirmed} onChange={(event) => setSpecificationsConfirmed(event.target.checked)} required/><LocalizedText>Both lenses match the prescription and all recorded supplier specifications.</LocalizedText></label>
       <button className="primary-button action-button" type="submit" disabled={busy}><CheckCircle2 size={15}/><LocalizedText>Verify and receive lenses</LocalizedText></button>
     </form>}
