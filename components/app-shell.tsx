@@ -83,7 +83,7 @@ export function AppShell({ children, userName, roleName, permissions, roles, wor
   const permissionSet = new Set(permissions);
   const visiblePaths = workspaceOnly ? ["/my-workspace"] : getAccessibleNavigationPaths(permissionSet, roles);
   const showSidebar = visiblePaths.length > 1;
-  const canSeeNotifications = !workspaceOnly && (canSeeAll || permissions.some((permission) => ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"].includes(permission)));
+  const canSeeNotifications = !workspaceOnly && (canSeeAll || permissions.some((permission) => ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"].includes(permission)));
 
   useEffect(() => {
     if (!canSeeNotifications) return;

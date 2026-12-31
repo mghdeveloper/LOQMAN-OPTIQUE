@@ -6,7 +6,7 @@ import { requireAnyPermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 
 export async function markNotificationReadAction(input: { notificationId: string }) {
-  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]);
+  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"]);
   const parsed = z.object({ notificationId: z.uuid() }).safeParse(input);
   if (!parsed.success) return { error: "Choose a valid notification." };
   const changed = await getPrisma().userNotification.updateMany({
@@ -25,7 +25,7 @@ export async function markNotificationReadAction(input: { notificationId: string
 }
 
 export async function markAllNotificationsReadAction() {
-  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]);
+  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"]);
   const changed = await getPrisma().userNotification.updateMany({
     where: {
       organizationId: user.organizationId,
@@ -40,7 +40,7 @@ export async function markAllNotificationsReadAction() {
 }
 
 export async function dismissNotificationAction(input: { notificationId: string }) {
-  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]);
+  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"]);
   const parsed = z.object({ notificationId: z.uuid() }).safeParse(input);
   if (!parsed.success) return { error: "Choose a valid notification." };
   const removed = await getPrisma().userNotification.updateMany({
@@ -58,7 +58,7 @@ export async function dismissNotificationAction(input: { notificationId: string 
 }
 
 export async function setNotificationPreferenceAction(input: { eventType: string; enabled: boolean; channel?: "IN_APP" | "BROWSER" }) {
-  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]);
+  const user = await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"]);
   const parsed = z.object({ eventType: z.string().trim().min(1).max(100), enabled: z.boolean(), channel: z.enum(["IN_APP", "BROWSER"]).optional().default("IN_APP") }).safeParse(input);
   if (!parsed.success) return { error: "Choose a valid notification event." };
   await getPrisma().notificationPreference.upsert({

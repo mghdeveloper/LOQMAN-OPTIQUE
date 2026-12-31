@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { getPrisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
 import { getDatasetToday } from "@/lib/dataset-date";
+import { createPreferredInAppNotifications } from "@/lib/notification-policy";
 
 const stations = {
   branch: "dataset_branch_entry",
@@ -23,6 +24,49 @@ function optionalMoney(value: FormDataEntryValue | null) {
   return amount;
 }
 
+async function alertOwnersAboutFrameSale(input: {
+  prisma: ReturnType<typeof getPrisma>;
+  organizationId: string;
+  branchId: string;
+  branchName: string;
+  dayText: string;
+  invoiceNumber: string;
+  entryId: string;
+  frame: string | null;
+}) {
+  if (!input.frame) return;
+  const owners = await input.prisma.user.findMany({
+    where: {
+      organizationId: input.organizationId,
+      status: "ACTIVE",
+      workspaceOnly: false,
+      AND: [
+        { OR: [
+          { roles: { some: { role: { permissions: { some: { permission: { code: "dataset_view" } } } } } } },
+          { permissionOverrides: { some: { granted: true, permission: { code: "dataset_view" } } } },
+        ] },
+        { OR: [
+          { roles: { some: { role: { name: "Super Administrator" } } } },
+          { roles: { some: { role: { permissions: { some: { permission: { code: "view_all_branches" } } } } } } },
+          { permissionOverrides: { some: { granted: true, permission: { code: "view_all_branches" } } } },
+          { branches: { some: { branchId: input.branchId } } },
+        ] },
+      ],
+    },
+    select: { id: true },
+  });
+  await createPreferredInAppNotifications(input.prisma, {
+    organizationId: input.organizationId,
+    branchId: input.branchId,
+    userIds: owners.map((owner) => owner.id),
+    type: "dataset.frame_sale_restock",
+    title: "Frame sold: refill needed",
+    message: `${input.frame} was recorded as sold at ${input.branchName} (invoice ${input.invoiceNumber}). Please arrange a refill.`,
+    href: `/dataset/review?${new URLSearchParams({ day: input.dayText, branchId: input.branchId })}`,
+    sourceId: `dataset-frame-sale:${input.entryId}:${input.frame.toLocaleLowerCase()}`,
+  });
+}
+
 export async function saveDatasetEntry(formData: FormData) {
   const station = String(formData.get("station") ?? "") as keyof typeof stations;
   if (!(station in stations)) throw new Error("Unknown dataset station.");
@@ -30,7 +74,7 @@ export async function saveDatasetEntry(formData: FormData) {
   const branchId = String(formData.get("branchId") ?? "");
   if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
-  const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true } });
+  const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true, name: true } });
   if (!branch) throw new Error("Choose a valid branch.");
   const invoiceNumber = String(formData.get("invoiceNumber") ?? "").trim();
   const dayText = getDatasetToday();
@@ -56,7 +100,7 @@ export async function saveDatasetEntry(formData: FormData) {
   if ((station === "branch_old_balance" || station === "network_old_balance") && oldBalancePaid === null) throw new Error("Enter the amount paid on the old invoice.");
   const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId, station, invoiceNumber } });
   if (duplicate) redirect(`${destination}?${new URLSearchParams({ branchId, duplicate: "1", invoice: invoiceNumber })}`);
-  await prisma.datasetEntry.create({ data: {
+  const entry = await prisma.datasetEntry.create({ data: {
     ...common,
     customerName: station === "branch" ? text("customerName") : null,
     companyName: station === "lens" ? text("companyName") : null,
@@ -76,6 +120,9 @@ export async function saveDatasetEntry(formData: FormData) {
     insurance: station === "network" ? amount("insurance") : null,
     oldBalancePaid,
   } });
+  if (station === "branch") {
+    await alertOwnersAboutFrameSale({ prisma, organizationId: user.organizationId, branchId, branchName: branch.name, dayText, invoiceNumber, entryId: entry.id, frame: entry.frame });
+  }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
   const query = new URLSearchParams({ day: dayText, branchId, saved: "1", invoice: invoiceNumber });
@@ -93,6 +140,7 @@ export async function updateDatasetEntry(formData: FormData) {
   const today = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: today } });
   if (!existing) throw new Error("Dataset row was not found in today's branch register.");
+  const branch = station === "branch" ? await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { name: true } }) : null;
   const invoiceNumber = String(formData.get("invoiceNumber") ?? "").trim();
   if (!invoiceNumber) throw new Error("Invoice number is required.");
   const text = (key: string) => String(formData.get(key) ?? "").trim() || null;
@@ -109,7 +157,7 @@ export async function updateDatasetEntry(formData: FormData) {
     const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId, station, invoiceNumber, id: { not: id } } });
     if (duplicate) redirect(`${destination}?${new URLSearchParams({ branchId, duplicate: "1", invoice: invoiceNumber })}`);
   }
-  await prisma.datasetEntry.update({ where: { id }, data: {
+  const entry = await prisma.datasetEntry.update({ where: { id }, data: {
     invoiceNumber,
     customerName: station === "branch" ? text("customerName") : null,
     companyName: station === "lens" ? text("companyName") : null,
@@ -126,6 +174,9 @@ export async function updateDatasetEntry(formData: FormData) {
     paidAmount: station === "branch" ? amount("paidAmount") : networkPaid,
     oldBalancePaid,
   } });
+  if (station === "branch" && branch) {
+    await alertOwnersAboutFrameSale({ prisma, organizationId: user.organizationId, branchId, branchName: branch.name, dayText: getDatasetToday(), invoiceNumber, entryId: entry.id, frame: entry.frame });
+  }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
   redirect(`${destination}?${new URLSearchParams({ branchId, updated: "1", invoice: invoiceNumber })}`);
@@ -156,7 +207,7 @@ export async function saveDatasetBranchExpense(formData: FormData) {
   const rawAmount = optionalMoney(formData.get("amount"));
   if (!expenseName || rawAmount === null) throw new Error("Enter an expense name and amount.");
   const prisma = getPrisma();
-  const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true } });
+  const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true, name: true } });
   if (!branch) throw new Error("Choose a valid branch.");
   const day = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   await prisma.datasetBranchExpense.create({ data: { organizationId: user.organizationId, branchId, enteredById: user.id, day, expenseName, amount: rawAmount } });

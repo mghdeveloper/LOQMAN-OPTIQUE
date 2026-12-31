@@ -3,7 +3,7 @@ import { getPrisma } from "@/lib/prisma";
 
 function canViewNotifications(user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>) {
   return user.roles.includes("Super Administrator") ||
-    ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"]
+    ["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"]
       .some((permission) => user.permissions.has(permission));
 }
 

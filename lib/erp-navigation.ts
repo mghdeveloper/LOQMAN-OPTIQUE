@@ -3,7 +3,7 @@ import { WORKFLOW_STEP_PERMISSIONS } from "@/lib/optical-workflow-permissions";
 const navigationAccess: { href: string; permission: string; anyPermissions?: readonly string[] }[] = [
   { href: "/dashboard", permission: "view_dashboard" },
   { href: "/my-workspace", permission: "view_orders", anyPermissions: ["view_lab_jobs", "view_optical_workflow", "manage_optical_workflow", "create_sales", ...WORKFLOW_STEP_PERMISSIONS] },
-  { href: "/notifications", permission: "view_notifications", anyPermissions: ["view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"] },
+  { href: "/notifications", permission: "view_notifications", anyPermissions: ["view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"] },
   { href: "/branches", permission: "view_branches" },
   { href: "/products", permission: "view_products" },
   { href: "/warehouses", permission: "view_warehouses" },

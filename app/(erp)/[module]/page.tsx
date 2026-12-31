@@ -101,7 +101,7 @@ export default async function ModulePage({ params, searchParams }: {
   const user = module === "insurance"
     ? await requireAnyPermission(["view_insurance_requests", "manage_insurance_requests"])
     : module === "notifications"
-      ? await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow"])
+      ? await requireAnyPermission(["view_notifications", "view_finances", "manage_payments", "view_optical_workflow", "manage_optical_workflow", "dataset_view"])
     : await requirePermission(config.permission);
   const prisma = getPrisma();
   let columns: string[] = [];

@@ -59,6 +59,8 @@ const translations: Record<Locale, Record<string, string>> = {
     "new · old": "nouveau · ancien", "reception · lens glasses": "réception · verres employé", "frame · glasses": "monture · verres",
     "No item details": "Aucun détail d'article", "Glasses:": "Verres :", "Lens:": "Verres employé :",
     "Owner daily reconciliation": "Rapprochement quotidien du propriétaire",
+    "Insurance": "Assurance",
+    "Expenses recorded by branch staff outside customer invoices.": "Dépenses saisies par l’équipe de l’agence en dehors des factures clients.",
     "Choose your paper register. Your access controls which tables appear here.": "Choisissez votre registre papier. Vos autorisations déterminent les tableaux affichés ici.",
     "Branch sales sheets": "Registres de vente de l'agence",
     "Orange daily sales and reception cost tables.": "Registre orange des ventes quotidiennes et tableau des coûts de réception.",
@@ -3543,6 +3545,8 @@ const translations: Record<Locale, Record<string, string>> = {
     },
   },
   ar: {
+    "Insurance": "\u0627\u0644\u062a\u0623\u0645\u064a\u0646",
+    "Expenses recorded by branch staff outside customer invoices.": "\u0627\u0644\u0645\u0635\u0627\u0631\u064a\u0641 \u0627\u0644\u062a\u064a \u064a\u0633\u062c\u0644\u0647\u0627 \u0645\u0648\u0638\u0641\u0648 \u0627\u0644\u0641\u0631\u0639 \u062e\u0627\u0631\u062c \u0641\u0648\u0627\u062a\u064a\u0631 \u0627\u0644\u0639\u0645\u0644\u0627\u0621.",
     "Row updated successfully.": "تم تحديث السطر بنجاح.", "Row removed successfully.": "تم حذف السطر بنجاح.",
     "This invoice number already exists in this table for this branch. Use a different invoice number.": "رقم الفاتورة موجود بالفعل في هذا الجدول لهذا الفرع. استخدم رقمًا آخر.",
     "Net result for the day": "صافي نتيجة اليوم", "Payments received minus recorded invoice costs and additional branch expenses": "المبالغ المقبوضة ناقص تكاليف الفواتير ومصاريف الفرع الإضافية المسجلة",
