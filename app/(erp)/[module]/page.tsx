@@ -3087,7 +3087,7 @@ export default async function ModulePage({ params, searchParams }: {
       ? [[record.actorId, record._max.createdAt.toISOString()] as const]
       : []));
     rows = data.map((record) => [record.user?.fullName ?? record.employeeNumber, record.user?.email ?? "Not activated", record.position, record.branch.name, record.user?.roles.map(({ role }) => role.name).join(", ") || "—", record.user?.status ?? record.status]);
-    usersContent = <UserAccessManager currentUserId={user.id} assignablePermissionIds={permissions
+    usersContent = <UserAccessManager currentUserId={user.id} canEditOwnPermissions={user.roles.includes("Super Administrator")} assignablePermissionIds={permissions
       .filter(({ code }) => user.roles.includes("Super Administrator") || user.permissions.has(code))
       .map(({ id }) => id)} users={data.flatMap((record) => record.user ? [{
       id: record.user.id,

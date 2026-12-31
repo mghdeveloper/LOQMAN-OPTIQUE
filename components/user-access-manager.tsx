@@ -94,7 +94,7 @@ function deviceLabel(userAgent: string | null) {
 }
 
 export function UserAccessManager({
-  users, roles, permissions, branches, canManageOrganizationRoles, currentUserId, assignablePermissionIds,
+  users, roles, permissions, branches, canManageOrganizationRoles, currentUserId, assignablePermissionIds, canEditOwnPermissions = false,
 }: {
   users: UserRow[];
   roles: RoleRow[];
@@ -103,6 +103,7 @@ export function UserAccessManager({
   canManageOrganizationRoles: boolean;
   currentUserId: string;
   assignablePermissionIds: string[];
+  canEditOwnPermissions?: boolean;
 }) {
   const router = useRouter();
   const { t } = useI18n();
@@ -235,17 +236,18 @@ export function UserAccessManager({
         </div>
         <span className={`status ${user.status === "ACTIVE" ? "active" : user.status === "SUSPENDED" ? "danger" : "neutral"}`}>{user.status}</span>
         <div className="user-access-actions">
-          <button type="button" className="secondary-button action-button" aria-expanded={editingUser === user.id} disabled={busy !== "" || !user.canManageAccount || user.id === currentUserId} title={user.id === currentUserId ? t("You cannot edit your own profile or access policy. Ask another administrator.") : undefined} onClick={() => editUser(user)}><Shield size={13}/>{editingUser === user.id ? "Close access" : "Manage access"}</button>
+          <button type="button" className="secondary-button action-button" aria-expanded={editingUser === user.id} disabled={busy !== "" || !user.canManageAccount || (user.id === currentUserId && !canEditOwnPermissions)} title={user.id === currentUserId && !canEditOwnPermissions ? t("You cannot edit your own profile or access policy. Ask another administrator.") : undefined} onClick={() => editUser(user)}><Shield size={13}/>{editingUser === user.id ? "Close access" : "Manage access"}</button>
           <button className="secondary-button action-button" disabled={busy !== "" || !user.canManageAccount || user.activeSessions === 0} onClick={() => void run(`${user.id}:sessions`, () => revokeUserSessionsAction(user.id))}><LockKeyhole size={13}/>End sessions</button>
           {user.status === "ACTIVE" && <button className="secondary-button action-button" disabled={busy !== "" || !user.canManageAccount} onClick={() => void run(`${user.id}:reset`, () => createPasswordResetLinkAction(user.id))}><KeyRound size={13}/>Reset password</button>}
           {user.status === "ACTIVE" && <button className="secondary-button action-button" disabled={busy !== "" || !user.canManageAccount} onClick={() => void transition(user, "suspend")}><LockKeyhole size={13}/>Suspend</button>}
           {user.status === "ACTIVE" && <button className="secondary-button action-button" disabled={busy !== "" || !user.canManageAccount} onClick={() => void transition(user, "deactivate")}><UserRoundX size={13}/>Deactivate</button>}
           {(user.status === "SUSPENDED" || user.onboardingStatus === "DEACTIVATED") && <button className="primary-button action-button" disabled={busy !== "" || !user.canManageAccount} onClick={() => void transition(user, "reactivate")}><UserRoundCheck size={13}/>Reactivate</button>}
         </div>
-        {user.id === currentUserId && <small className="user-self-access-note">{t("You cannot edit your own profile or access policy. Ask another administrator.")}</small>}
+        {user.id === currentUserId && !canEditOwnPermissions && <small className="user-self-access-note">{t("You cannot edit your own profile or access policy. Ask another administrator.")}</small>}
+        {user.id === currentUserId && canEditOwnPermissions && <small className="user-self-access-note">{t("The default administrator can edit permission overrides here. Profile, role, and branch access stay unchanged.")}</small>}
         {editingUser === user.id && <div className="user-policy-editor">
           <h3>Access policy · {user.fullName}</h3>
-          <div className="user-profile-edit">
+          {user.id !== currentUserId && <><div className="user-profile-edit">
             <label>Full name<input value={userFullName} onChange={(event) => setUserFullName(event.target.value)} maxLength={120} required/></label>
             <label>Phone<input value={userPhone} onChange={(event) => setUserPhone(event.target.value)} maxLength={32}/></label>
             <label>Position<input value={userPosition} onChange={(event) => setUserPosition(event.target.value)} maxLength={100} required/></label>
@@ -254,15 +256,15 @@ export function UserAccessManager({
           <label className="admin-check user-workspace-only-toggle">
             <input type="checkbox" checked={userWorkspaceOnly} onChange={(event) => setUserWorkspaceOnly(event.target.checked)}/>
             <span><strong>Workspace-only account</strong><small>After sign-in, restrict page navigation to My Workspace. Requires a linked, active employee profile and optical workflow access.</small></span>
-          </label>
+          </label></>}
           <div className="user-policy-columns">
-            <fieldset><legend>Roles</legend>{roles.filter((role) => role.name !== "Super Administrator").map((role) => <label className="admin-check" key={role.id}><input type="checkbox" checked={userRoleIds.includes(role.id)} onChange={() => toggle(userRoleIds, role.id, setUserRoleIds)}/><span>{role.name}</span></label>)}</fieldset>
-            <fieldset><legend>Branch access</legend><small>Select one or more branches this account may access.</small>{branches.map((branch) => <label className="admin-check" key={branch.id}><input type="checkbox" checked={userBranchIds.includes(branch.id)} onChange={() => toggle(userBranchIds, branch.id, setUserBranchIds)}/><span>{branch.name} · {branch.city}</span></label>)}</fieldset>
+            {user.id !== currentUserId && <fieldset><legend>Roles</legend>{roles.filter((role) => role.name !== "Super Administrator").map((role) => <label className="admin-check" key={role.id}><input type="checkbox" checked={userRoleIds.includes(role.id)} onChange={() => toggle(userRoleIds, role.id, setUserRoleIds)}/><span>{role.name}</span></label>)}</fieldset>}
+            {user.id !== currentUserId && <fieldset><legend>Branch access</legend><small>Select one or more branches this account may access.</small>{branches.map((branch) => <label className="admin-check" key={branch.id}><input type="checkbox" checked={userBranchIds.includes(branch.id)} onChange={() => toggle(userBranchIds, branch.id, setUserBranchIds)}/><span>{branch.name} · {branch.city}</span></label>)}</fieldset>}
           </div>
-          <div className="user-activity-grid">
+          {user.id !== currentUserId && <div className="user-activity-grid">
             <section><strong>Active sessions / devices</strong>{user.devices.length ? user.devices.map((session, index) => <span key={`${session.createdAt}:${index}`}>{deviceLabel(session.userAgent)} · Since {new Date(session.createdAt).toLocaleString()}</span>) : <span>No active device sessions.</span>}</section>
             <section><strong>Recent activity</strong>{user.recentActivity.length ? user.recentActivity.map((activity, index) => <span key={`${activity.createdAt}:${index}`}>{activity.action.replaceAll(".", " ").replaceAll("_", " ")} · {new Date(activity.createdAt).toLocaleString()}</span>) : <span>No recorded activity.</span>}</section>
-          </div>
+          </div>}
           <p className="permission-matrix-note">Overrides are applied after role permissions. Deny overrides remove role grants; direct grants cannot exceed your own permissions.</p>
           <div className="user-permission-tools">
             <button type="button" className="secondary-button action-button" disabled={busy !== "" || !assignablePermissionIds.length} onClick={() => setUserOverrides((current) => ({

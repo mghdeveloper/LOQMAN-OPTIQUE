@@ -128,7 +128,8 @@ export async function saveUserAccessPolicyAction(input: {
       new Set(overrides.map(({ permissionId }) => permissionId)).size !== overrides.length) {
     return { error: "Duplicate role, branch, or permission selections are not allowed." };
   }
-  if (userId === actor.id) return { error: "You cannot edit your own profile or access policy. Ask another administrator." };
+  const isOwnSuperAdmin = userId === actor.id && actor.roles.includes("Super Administrator");
+  if (userId === actor.id && !isOwnSuperAdmin) return { error: "You cannot edit your own profile or access policy. Ask another administrator." };
   if (!actor.scopeAllBranches && branchIds.some((branchId) => !actor.branchIds.includes(branchId))) {
     return { error: "You can only assign branches within your own authorized scope." };
   }
@@ -148,10 +149,50 @@ export async function saveUserAccessPolicyAction(input: {
     },
   });
   if (!target) return { error: "User not found in your authorized organization and branch scope." };
+  const targetIsSuperAdmin = target.roles.some(({ role }) => role.name === "Super Administrator");
+  if (isOwnSuperAdmin) {
+    if (!targetIsSuperAdmin) return { error: "Only the default Super Administrator account can edit its own permissions." };
+    const permissionRows = await prisma.permission.findMany({ where: { id: { in: overrides.map(({ permissionId }) => permissionId) } }, select: { id: true, code: true } });
+    if (permissionRows.length !== overrides.length) return { error: "One or more selected permissions are unavailable." };
+    const permissionById = new Map(permissionRows.map(({ id, code }) => [id, code]));
+    const explicitOverrides = overrides.filter(({ granted }) => granted !== null);
+    const effectiveOwnPermissions = resolveEffectivePermissions(
+      target.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.code)),
+      explicitOverrides.flatMap(({ permissionId, granted }) => {
+        const code = permissionById.get(permissionId);
+        return code ? [{ code, granted: Boolean(granted) }] : [];
+      }),
+    );
+    if (!effectiveOwnPermissions.has("manage_roles")) return { error: "The default administrator must keep permission management access." };
+    await prisma.$transaction(async (tx) => {
+      await tx.userPermission.deleteMany({ where: { userId: actor.id } });
+      if (explicitOverrides.length) {
+        await tx.userPermission.createMany({
+          data: explicitOverrides.map(({ permissionId, granted }) => ({ userId: actor.id, permissionId, granted: Boolean(granted) })),
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          organizationId: actor.organizationId,
+          actorId: actor.id,
+          action: "user.access_policy_updated",
+          entity: "User",
+          entityId: actor.id,
+          metadata: {
+            profileUpdated: false,
+            ownSuperAdminPermissionsOnly: true,
+            overrides: explicitOverrides.map(({ permissionId, granted }) => ({ permissionCode: permissionById.get(permissionId), granted })),
+          },
+        },
+      });
+    });
+    revalidatePath("/users");
+    revalidatePath("/dashboard");
+    return { success: `Permissions saved for ${target.fullName}.` };
+  }
   if (!actor.scopeAllBranches && target.branches.some(({ branchId }) => !actor.branchIds.includes(branchId))) {
     return { error: "This account also has access outside your branch scope and must be managed by a group-wide administrator." };
   }
-  const targetIsSuperAdmin = target.roles.some(({ role }) => role.name === "Super Administrator");
   if (targetIsSuperAdmin && !actor.roles.includes("Super Administrator")) {
     return { error: "Only a Super Administrator may change another Super Administrator's access." };
   }
