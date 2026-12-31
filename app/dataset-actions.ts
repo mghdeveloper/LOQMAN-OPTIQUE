@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { getPrisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
 import { getDatasetToday } from "@/lib/dataset-date";
@@ -83,11 +82,7 @@ export async function saveDatasetEntry(formData: FormData) {
   if (!invoiceNumber || !/^\d{4}-\d{2}-\d{2}$/.test(dayText) || Number.isNaN(day.getTime())) throw new Error("Date and invoice number are required.");
 
   const common = { organizationId: user.organizationId, branchId, enteredById: user.id, day, station, invoiceNumber };
-  const destination = station === "branch" || station === "branch_old_balance" || station === "reception"
-    ? "/dataset/branch"
-    : station === "lens"
-      ? "/dataset/lens"
-      : "/dataset/network";
+  const destination = station === "branch" || station === "branch_old_balance" || station === "reception" ? "/dataset/branch" : station === "lens" ? "/dataset/lens" : "/dataset/network";
   const text = (key: string) => String(formData.get(key) ?? "").trim() || null;
   const amount = (key: string) => optionalMoney(formData.get(key));
   const itemSummary = station === "network" ? text("itemSummary") : null;
@@ -100,7 +95,7 @@ export async function saveDatasetEntry(formData: FormData) {
   const oldBalancePaid = station === "branch_old_balance" || station === "network_old_balance" ? amount("oldBalancePaid") : null;
   if ((station === "branch_old_balance" || station === "network_old_balance") && oldBalancePaid === null) throw new Error("Enter the amount paid on the old invoice.");
   const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId, station, invoiceNumber } });
-  if (duplicate) redirect(`${destination}?${new URLSearchParams({ branchId, duplicate: "1", invoice: invoiceNumber })}`);
+  if (duplicate) return { error: "This invoice number already exists in this table for this branch. Use a different invoice number." };
   const entry = await prisma.datasetEntry.create({ data: {
     ...common,
     customerName: station === "branch" ? text("customerName") : null,
@@ -126,8 +121,7 @@ export async function saveDatasetEntry(formData: FormData) {
   }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
-  const query = new URLSearchParams({ day: dayText, branchId, saved: "1", invoice: invoiceNumber });
-  redirect(`${destination}?${query.toString()}`);
+  return { success: "Saved successfully." };
 }
 
 export async function updateDatasetEntry(formData: FormData) {
@@ -156,7 +150,7 @@ export async function updateDatasetEntry(formData: FormData) {
   const destination = station === "branch" || station === "branch_old_balance" || station === "reception" ? "/dataset/branch" : station === "lens" ? "/dataset/lens" : "/dataset/network";
   if (invoiceNumber !== existing.invoiceNumber) {
     const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId, station, invoiceNumber, id: { not: id } } });
-    if (duplicate) redirect(`${destination}?${new URLSearchParams({ branchId, duplicate: "1", invoice: invoiceNumber })}`);
+    if (duplicate) return { error: "This invoice number already exists in this table for this branch. Use a different invoice number." };
   }
   const entry = await prisma.datasetEntry.update({ where: { id }, data: {
     invoiceNumber,
@@ -180,7 +174,7 @@ export async function updateDatasetEntry(formData: FormData) {
   }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
-  redirect(`${destination}?${new URLSearchParams({ branchId, updated: "1", invoice: invoiceNumber })}`);
+  return { success: "Row updated successfully." };
 }
 
 export async function deleteDatasetEntry(formData: FormData) {
@@ -197,7 +191,7 @@ export async function deleteDatasetEntry(formData: FormData) {
   const destination = station === "branch" || station === "branch_old_balance" || station === "reception" ? "/dataset/branch" : station === "lens" ? "/dataset/lens" : "/dataset/network";
   revalidatePath(destination);
   revalidatePath("/dataset/review");
-  redirect(`${destination}?${new URLSearchParams({ branchId, removed: "1", invoice: existing.invoiceNumber })}`);
+  return { success: "Row removed successfully." };
 }
 
 export async function saveDatasetBranchExpense(formData: FormData) {
@@ -213,8 +207,7 @@ export async function saveDatasetBranchExpense(formData: FormData) {
   const day = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   await prisma.datasetBranchExpense.create({ data: { organizationId: user.organizationId, branchId, enteredById: user.id, day, expenseName, amount: rawAmount } });
   revalidatePath("/dataset/branch");
-  const query = new URLSearchParams({ branchId, expenseSaved: "1" });
-  redirect(`/dataset/branch?${query.toString()}`);
+  return { success: "Saved successfully." };
 }
 
 export async function updateDatasetBranchExpense(formData: FormData) {
@@ -232,7 +225,7 @@ export async function updateDatasetBranchExpense(formData: FormData) {
   await prisma.datasetBranchExpense.update({ where: { id }, data: { expenseName, amount } });
   revalidatePath("/dataset/branch");
   revalidatePath("/dataset/review");
-  redirect(`/dataset/branch?${new URLSearchParams({ branchId, updated: "1" })}`);
+  return { success: "Row updated successfully." };
 }
 
 export async function deleteDatasetBranchExpense(formData: FormData) {
@@ -247,7 +240,7 @@ export async function deleteDatasetBranchExpense(formData: FormData) {
   await prisma.datasetBranchExpense.delete({ where: { id } });
   revalidatePath("/dataset/branch");
   revalidatePath("/dataset/review");
-  redirect(`/dataset/branch?${new URLSearchParams({ branchId, removed: "1" })}`);
+  return { success: "Row removed successfully." };
 }
 
 export async function saveDatasetCompanyStatement(formData: FormData) {
