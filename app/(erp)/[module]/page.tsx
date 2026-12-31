@@ -2613,7 +2613,6 @@ export default async function ModulePage({ params, searchParams }: {
       select: { email: true, assignedBranchId: true },
     });
     const approvedEmails = [...new Set(approvedRequests.map(({ email }) => email))];
-    const approvedBranchByEmail = new Map(approvedRequests.map(({ email, assignedBranchId }) => [email, assignedBranchId]));
     const [data, branches, attendance, shifts, leaves, reviews, employeeHistory, accountUsers] = await Promise.all([
       prisma.employee.findMany({
       where: { branch: { organizationId: user.organizationId }, ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) },
@@ -2628,7 +2627,7 @@ export default async function ModulePage({ params, searchParams }: {
       prisma.auditLog.findMany({ where: { organizationId: user.organizationId, entity: "Employee", ...(!user.scopeAllBranches ? { branchId: { in: user.branchIds } } : {}) }, include: { actor: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 300 }),
       approvedEmails.length ? prisma.user.findMany({
         where: { organizationId: user.organizationId, status: "ACTIVE", email: { in: approvedEmails }, ...(!user.scopeAllBranches ? { branches: { some: { branchId: { in: user.branchIds } } } } : {}) },
-        select: { id: true, fullName: true, email: true },
+        select: { id: true, fullName: true, email: true, branches: { select: { branchId: true } } },
         orderBy: { fullName: "asc" },
         take: 500,
       }) : Promise.resolve([]),
@@ -2637,10 +2636,7 @@ export default async function ModulePage({ params, searchParams }: {
     const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
     hrContent = <HrWorkspace
       employees={data.map((record) => ({ id: record.id, number: record.employeeNumber, name: record.user?.fullName ?? record.fullName ?? "Pending account", userId: record.userId ?? "", email: record.user?.email ?? record.email ?? "", phone: record.phone ?? "", address: record.address ?? "", countryCode: record.countryCode ?? "", emergencyContactName: record.emergencyContactName ?? "", emergencyContactPhone: record.emergencyContactPhone ?? "", photoUrl: record.photoUrl ?? "", nationalIdNumber: record.nationalIdNumber ?? "", contractType: record.contractType ?? "", contractNumber: record.contractNumber ?? "", contractStartDate: record.contractStartDate?.toISOString().slice(0, 10) ?? "", contractEndDate: record.contractEndDate?.toISOString().slice(0, 10) ?? "", salary: record.salary?.toString() ?? "", salaryCurrencyCode: record.salaryCurrencyCode ?? "", payFrequency: record.payFrequency ?? "", position: record.position, department: record.department?.name ?? "", branchId: record.branch.id, branch: record.branch.name, managerId: record.managerId ?? "", status: record.status, joiningDate: record.joiningDate.toISOString() }))}
-      accounts={accountUsers.flatMap((account) => {
-        const branchId = approvedBranchByEmail.get(account.email);
-        return branchId ? [{ id: account.id, name: account.fullName, email: account.email, branchId }] : [];
-      })}
+      accounts={accountUsers.map((account) => ({ id: account.id, name: account.fullName, email: account.email, branchIds: account.branches.map((access) => access.branchId) }))}
       branches={branches}
       attendance={attendance.map((record) => ({ id: record.id, date: record.workDate.toISOString(), status: record.status, checkIn: record.checkIn?.toISOString() ?? null, checkOut: record.checkOut?.toISOString() ?? null, employee: record.employee.user?.fullName ?? record.employee.employeeNumber, branch: record.branch.name }))}
       shifts={shifts.map((record) => ({ id: record.id, startsAt: record.startsAt.toISOString(), endsAt: record.endsAt.toISOString(), breakMinutes: record.breakMinutes, status: record.status, notes: record.notes, employee: record.employee.user?.fullName ?? record.employee.fullName ?? record.employee.employeeNumber, branch: record.branch.name }))}

@@ -1311,6 +1311,8 @@ export async function linkEmployeeUserAction(input: { employeeId: string; userId
     )) return { error: error.message };
     throw error;
   }
+  const persistedEmployee = await prisma.employee.findFirst({ where: { id: parsed.data.employeeId, branch: { organizationId: actor.organizationId } }, select: { userId: true } });
+  if (!persistedEmployee || persistedEmployee.userId !== (parsed.data.userId || null)) return { error: "The account link could not be verified. Refresh the employee and try again." };
   revalidatePath("/hr");
   revalidatePath("/users");
   revalidatePath("/branches");

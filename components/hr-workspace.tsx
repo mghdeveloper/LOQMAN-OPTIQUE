@@ -10,7 +10,7 @@ import { useI18n } from "@/components/language-provider";
 
 type Branch = { id: string; name: string };
 type Employee = { id: string; number: string; name: string; userId: string; email: string; phone: string; address: string; countryCode: string; emergencyContactName: string; emergencyContactPhone: string; photoUrl: string; nationalIdNumber: string; contractType: string; contractNumber: string; contractStartDate: string; contractEndDate: string; salary: string; salaryCurrencyCode: string; payFrequency: string; position: string; department: string; branchId: string; branch: string; managerId: string; status: string; joiningDate: string };
-type Account = { id: string; name: string; email: string; branchId: string };
+type Account = { id: string; name: string; email: string; branchIds: string[] };
 type Attendance = { id: string; date: string; status: string; checkIn: string | null; checkOut: string | null; employee: string; branch: string };
 type Shift = { id: string; startsAt: string; endsAt: string; breakMinutes: number; status: string; notes: string | null; employee: string; branch: string };
 type Leave = { id: string; startsAt: string; endsAt: string; reason: string; status: string; reviewerNote: string | null; employee: string; branch: string };
@@ -57,7 +57,7 @@ export function HrWorkspace({ employees, accounts, branches, attendance, shifts,
           void submit(linkEmployeeUserAction, { employeeId: selectedEmployee.id, userId: String(f.get("userId") ?? "") });
         }}>
           <h3>System account</h3>
-          <label>Linked account<SearchableSelect ariaLabel="Linked account" name="userId" defaultValue={selectedEmployee.userId} placeholder="No system account" options={[{ value: "", label: "Unlink system account" }, ...accounts.filter((account) => account.branchId === selectedEmployee.branchId).map((account) => ({ value: account.id, label: `${account.name} · ${account.email}` }))]}/></label>
+          <label>Linked account<SearchableSelect ariaLabel="Linked account" name="userId" defaultValue={selectedEmployee.userId} placeholder="No system account" options={[{ value: "", label: "Unlink system account" }, ...accounts.filter((account) => account.branchIds.includes(selectedEmployee.branchId)).map((account) => ({ value: account.id, label: `${account.name} · ${account.email}` }))]}/></label>
           <div className="wide-field finance-form-actions"><button className="primary-button action-button" disabled={busy}>Update account link</button></div>
         </form>
       </details>}
