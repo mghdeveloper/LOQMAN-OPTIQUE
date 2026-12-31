@@ -244,9 +244,11 @@ button, input, select, textarea { font: inherit; }
 .dataset-paper-meta input,.dataset-paper-meta select,.dataset-paper-input,.dataset-statement-form input,.dataset-statement-form select { min-height:38px; padding:8px 10px; border:1px solid #dce5ec; border-radius:7px; background:#fff; color:#284257; font:inherit; }
 .dataset-readonly-date { min-height:38px; display:flex; align-items:center; padding:8px 10px; border:1px solid #dce5ec; border-radius:7px; background:#f5f8fa; color:#526b7e; font-size:12px; }
 .dataset-paper-wrap { border:1px solid #e1e8ed; border-radius:8px; background:#fffdfa; }
-.dataset-paper-table { min-width:1000px; }
+.dataset-paper-table { width:100%; min-width:1000px; table-layout:auto; }
 .dataset-paper-table th { background:#c77c4b; color:#fff9f4; border-right:1px solid rgba(255,255,255,.25); }
 .dataset-paper-table td { padding:8px; border-right:1px solid #eee4dc; }
+.dataset-paper-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.dataset-paper-actions button { min-height:34px; height:auto; padding:7px 9px; font-size:11px; }
 .dataset-paper-saved-row td { background:#f7fbf8; color:#355f50; }
 .dataset-paper-entry-row td { background:#fffefa; }
 .dataset-save-success { margin:0 0 16px; padding:13px 16px; border:1px solid #b9ddca; border-radius:9px; background:#f1faf5; color:#276448; font-size:13px; }

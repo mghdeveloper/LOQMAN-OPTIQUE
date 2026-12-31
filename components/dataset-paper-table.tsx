@@ -23,8 +23,10 @@ export function DatasetPaperTable({ station, branchId, branches, fields, default
   showMeta?: boolean;
 }) {
   const { t } = useI18n();
+  const newFormId = `new-${station}-${branchId}`;
   return <div className={`dataset-paper-form${showMeta ? "" : " dataset-paper-no-meta"}`}>
     <div className="dataset-paper-meta"><label>{t("Work date")}<span className="dataset-readonly-date">{defaultDay}</span></label>{branches.length > 1 ? <form method="get" action={branchSelectorHref} className="dataset-branch-selector"><label>{t("Branch")}<select name="branchId" defaultValue={branchId} required>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name} · {branch.code}</option>)}</select></label><button className="secondary-button" type="submit">{t("Show branch")}</button></form> : <label>{t("Branch")}<span className="dataset-readonly-date">{branches[0] ? `${branches[0].name} · ${branches[0].code}` : t("No linked branch")}</span></label>}</div>
+    <form id={newFormId} action={saveDatasetEntry}><input type="hidden" name="station" value={station}/><input type="hidden" name="day" value={defaultDay}/><input type="hidden" name="branchId" value={branchId}/></form>
     <div className="table-wrap dataset-paper-wrap"><table className="data-table dataset-paper-table"><thead><tr><th><LocalizedText>Invoice number</LocalizedText></th>{fields.map((field) => <th key={field.name}><LocalizedText>{field.label}</LocalizedText></th>)}<th><LocalizedText>Actions</LocalizedText></th></tr></thead><tbody>
       {savedRows.map((row) => {
         const formId = `edit-${station}-${row.id}`;
@@ -34,11 +36,8 @@ export function DatasetPaperTable({ station, branchId, branches, fields, default
           <td className="dataset-paper-actions"><button className="secondary-button" type="submit" form={formId} formAction={updateDatasetEntry}><LocalizedText>Save changes</LocalizedText></button><button className="danger-button" type="submit" form={formId} formAction={deleteDatasetEntry} formNoValidate><LocalizedText>Remove</LocalizedText></button></td>
         </tr>;
       })}
+      <tr className="dataset-paper-entry-row"><td><input className="dataset-paper-input" name="invoiceNumber" form={newFormId} required placeholder={t("Invoice number")}/></td>{fields.map((field) => <td key={field.name}><EntryControl field={field} name={field.name} formId={newFormId}/></td>)}<td><button className="primary-button" type="submit" form={newFormId}>{t("Save row")}</button></td></tr>
     </tbody></table></div>
-    <form action={saveDatasetEntry} className="dataset-paper-form dataset-paper-new-form">
-      <input type="hidden" name="station" value={station}/><input type="hidden" name="day" value={defaultDay}/><input type="hidden" name="branchId" value={branchId}/>
-      <div className="table-wrap dataset-paper-wrap"><table className="data-table dataset-paper-table"><tbody><tr className="dataset-paper-entry-row"><td><input className="dataset-paper-input" name="invoiceNumber" required placeholder={t("Invoice number")}/></td>{fields.map((field) => <td key={field.name}><EntryControl field={field} name={field.name}/></td>)}<td><button className="primary-button" type="submit">{t("Save row")}</button></td></tr></tbody></table></div>
-      <p className="dataset-paper-help"><LocalizedText>Enter one paper line, then save it. Saved lines stay visible above the blank row.</LocalizedText></p>
-    </form>
+    <p className="dataset-paper-help"><LocalizedText>Enter one paper line, then save it. Saved lines stay visible above the blank row.</LocalizedText></p>
   </div>;
 }
