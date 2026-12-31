@@ -273,6 +273,16 @@ export async function createRecordAction(moduleName: string, values: Record<stri
             onboardingStatus: BranchOnboardingStatus.DRAFT,
           },
         });
+        const superAdministrators = await tx.user.findMany({
+          where: { organizationId: user.organizationId, status: "ACTIVE", roles: { some: { role: { name: "Super Administrator" } } } },
+          select: { id: true },
+        });
+        if (superAdministrators.length) {
+          await tx.userBranchAccess.createMany({
+            data: superAdministrators.map(({ id }) => ({ userId: id, branchId: branch.id })),
+            skipDuplicates: true,
+          });
+        }
         await tx.organization.update({ where: { id: user.organizationId }, data: { setupMode: true } });
         const setup = await tx.organizationSetup.upsert({
           where: { organizationId: user.organizationId },

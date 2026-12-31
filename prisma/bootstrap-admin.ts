@@ -142,7 +142,8 @@ async function main() {
         },
       });
       await tx.userRole.create({ data: { userId: user.id, roleId: role.id } });
-      await tx.userBranchAccess.create({ data: { userId: user.id, branchId: branch.id } });
+      const organizationBranches = await tx.branch.findMany({ where: { organizationId: organization.id }, select: { id: true } });
+      await tx.userBranchAccess.createMany({ data: organizationBranches.map(({ id }) => ({ userId: user.id, branchId: id })), skipDuplicates: true });
       const products = await tx.product.findMany({ where: { organizationId: organization.id, inventoryTracked: true }, select: { id: true } });
       await tx.inventoryBalance.createMany({
         data: products.map(({ id }) => ({ branchId: branch.id, productId: id, warehouseId: warehouse.id })),
