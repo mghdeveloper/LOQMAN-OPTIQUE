@@ -8,7 +8,7 @@ function EntryControl({ field, name, defaultValue, formId }: { field: PaperField
   return <input className="dataset-paper-input" name={name} form={formId} defaultValue={defaultValue ?? undefined} type={field.kind ?? "text"} required={field.required} min={field.kind === "number" ? "0" : undefined} step={field.kind === "number" ? "0.01" : undefined} placeholder={field.placeholder ?? (field.kind === "number" ? "0.00" : "—")}/>;
 }
 
-export function DatasetPaperTable({ station, branchId, branches, fields, defaultDay, branchSelectorHref = "/dataset/branch", savedRows = [] }: {
+export function DatasetPaperTable({ station, branchId, branches, fields, defaultDay, branchSelectorHref = "/dataset/branch", savedRows = [], showMeta = true }: {
   station: "branch" | "reception" | "lens" | "network" | "branch_old_balance" | "network_old_balance";
   branchId: string;
   branches: { id: string; name: string; code: string }[];
@@ -16,8 +16,9 @@ export function DatasetPaperTable({ station, branchId, branches, fields, default
   defaultDay: string;
   branchSelectorHref?: string;
   savedRows?: SavedRow[];
+  showMeta?: boolean;
 }) {
-  return <div className="dataset-paper-form">
+  return <div className={`dataset-paper-form${showMeta ? "" : " dataset-paper-no-meta"}`}>
     <div className="dataset-paper-meta"><label>Work date<span className="dataset-readonly-date">{defaultDay}</span></label>{branches.length > 1 ? <form method="get" action={branchSelectorHref} className="dataset-branch-selector"><label>Branch<select name="branchId" defaultValue={branchId} required>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name} · {branch.code}</option>)}</select></label><button className="secondary-button" type="submit">Show branch</button></form> : <label>Branch<span className="dataset-readonly-date">{branches[0] ? `${branches[0].name} · ${branches[0].code}` : "No linked branch"}</span></label>}</div>
     <div className="table-wrap dataset-paper-wrap"><table className="data-table dataset-paper-table"><thead><tr><th>Invoice number</th>{fields.map((field) => <th key={field.name}>{field.label}</th>)}<th>Actions</th></tr></thead><tbody>
       {savedRows.map((row) => {
