@@ -81,7 +81,7 @@ export default async function DatasetReviewPage({ searchParams }: { searchParams
       <article className="panel"><span>Additional branch expenses</span><strong>{money(branchExpenseTotal)}</strong><small>Named rent, marketing and other costs</small></article>
       <article className="panel"><span>Frames to refill</span><strong>{frameSales}</strong><small>Invoices with frame price recorded</small></article>
       <article className="panel"><span>Glasses sold</span><strong>{glassesSales}</strong><small>Invoices with glasses price recorded</small></article>
-      <article className="panel"><span>Needs review</span><strong>{issueCount}</strong><small>Of {lines.length} invoice numbers compared</small></article>
+      <article className="panel"><span>Needs review</span><strong>{issueCount}</strong><small>{lines.length} <span>invoices compared</span></small></article>
     </section>
     <section className="panel"><div className="panel-head"><div><h2>Invoice comparison</h2><p>Invoices are compared by number, branch and date. Previous invoice payments are shown separately from new invoice payments.</p></div></div>
       {lines.length ? <div className="table-wrap"><table className="data-table dataset-results"><thead><tr><th>Invoice / branch</th><th>Customer / items</th><th>Branch new payment</th><th>Daily register new payment</th><th>Branch previous invoice payment</th><th>Daily register previous invoice payment</th><th>Cost records</th><th>Invoice total / items sold</th><th>Insurance</th><th>Check</th></tr></thead><tbody>{lines.map((line) => <tr key={`${line.branchId}-${line.invoice}`}>
