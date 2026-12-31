@@ -1,5 +1,5 @@
 -- Add 15-minute laboratory countdown timer, delay tracking, and technical stop fields
-ALTER TABLE "OpticalOrderWorkflowStage"
+ALTER TABLE IF EXISTS "OpticalOrderWorkflowStage"
   ADD COLUMN IF NOT EXISTS "labWorkStartedAt" TIMESTAMP(3),
   ADD COLUMN IF NOT EXISTS "labTimerDurationSeconds" INTEGER NOT NULL DEFAULT 900,
   ADD COLUMN IF NOT EXISTS "labTimerState" TEXT NOT NULL DEFAULT 'IDLE',

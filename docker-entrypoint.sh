@@ -117,6 +117,22 @@ DATABASE_URL="$(
 )"
 export DATABASE_URL
 
+failed_migration="$(
+  PGPASSWORD="$POSTGRES_PASSWORD" "$POSTGRES_BIN/psql" \
+    --no-psqlrc \
+    --host=127.0.0.1 \
+    --username="$POSTGRES_USER" \
+    --dbname="$POSTGRES_DB" \
+    --tuples-only \
+    --no-align \
+    --command='SELECT COUNT(*) FROM "_prisma_migrations" WHERE "migration_name" = '\''20261230120000_lab_timer_and_skip_price_approval'\'' AND "finished_at" IS NULL AND "rolled_back_at" IS NULL;' \
+    2>/dev/null || true
+)"
+if [[ "$failed_migration" =~ [1-9][0-9]* ]]; then
+  echo "Resolving the previously failed laboratory-timer migration before retrying deployment." >&2
+  npx prisma migrate resolve --rolled-back 20261230120000_lab_timer_and_skip_price_approval
+fi
+
 npm run db:deploy
 
 bootstrap_admin_configured=false
