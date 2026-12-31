@@ -10,7 +10,7 @@ export default async function LensDatasetPage({ searchParams }: { searchParams: 
   const user = await requirePermission("dataset_lens_entry");
   const query = await searchParams;
   const prisma = getPrisma();
-  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, id: { in: user.branchIds } }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } });
+  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } });
   const branchId = branches.some((branch) => branch.id === query.branchId) ? query.branchId! : branches[0]?.id ?? "";
   const day = getDatasetToday();
   const records = branchId ? await prisma.datasetEntry.findMany({ where: { organizationId: user.organizationId, branchId, day: new Date(`${day}T00:00:00.000Z`), station: "lens" }, orderBy: { createdAt: "asc" }, take: 250 }) : [];

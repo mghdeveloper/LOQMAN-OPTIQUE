@@ -33,7 +33,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (!existing) return mobileApiError("ENTRY_NOT_FOUND", "Today's dataset entry was not found.", 404);
   const permissionError = datasetPermissionError(user, datasetStationPermissions[existing.station as DatasetStation]);
   if (permissionError) return permissionError;
-  if (!canAccessDatasetBranch(user, existing.branchId)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
+  if (!canAccessDatasetBranch(user, existing.branchId, existing.station as DatasetStation)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   const body = await readMobileJson(request);
   if ("response" in body) return body.response;
   const parsed = updateSchema.safeParse(body.data);
@@ -86,7 +86,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   if (!existing) return mobileApiError("ENTRY_NOT_FOUND", "Today's dataset entry was not found.", 404);
   const permissionError = datasetPermissionError(user, datasetStationPermissions[existing.station as DatasetStation]);
   if (permissionError) return permissionError;
-  if (!canAccessDatasetBranch(user, existing.branchId)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
+  if (!canAccessDatasetBranch(user, existing.branchId, existing.station as DatasetStation)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   await prisma.datasetEntry.delete({ where: { id: existing.id } });
   return datasetJson({ success: true, id: existing.id });
 }

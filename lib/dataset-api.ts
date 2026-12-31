@@ -26,8 +26,10 @@ export function datasetPermissionError(user: DatasetApiUser | null, permission: 
   return null;
 }
 
-export function canAccessDatasetBranch(user: DatasetApiUser, branchId: string) {
-  return user.branchIds.includes(branchId);
+export function canAccessDatasetBranch(user: DatasetApiUser, branchId: string, station?: DatasetStation) {
+  if (user.branchIds.includes(branchId)) return true;
+  return (station === "lens" && canUseDatasetPermission(user, datasetStationPermissions.lens))
+    || ((station === "network" || station === "network_old_balance") && canUseDatasetPermission(user, datasetStationPermissions.network));
 }
 
 export function parseDatasetDate(value: string | null | undefined, fallback = getDatasetToday()) {
@@ -58,9 +60,9 @@ export function datasetEntryJson(row: {
   };
 }
 
-export async function getAccessibleDatasetBranches(user: DatasetApiUser) {
+export async function getAccessibleDatasetBranches(user: DatasetApiUser, allBranches = false) {
   return getPrisma().branch.findMany({
-    where: { organizationId: user.organizationId, id: { in: user.branchIds } },
+    where: { organizationId: user.organizationId, ...(allBranches ? {} : { id: { in: user.branchIds } }) },
     select: { id: true, name: true, code: true }, orderBy: { name: "asc" },
   });
 }

@@ -54,10 +54,15 @@ export async function GET(request: Request) {
   }
   const accessibleStations = Object.keys(datasetStationPermissions).filter((station) => canViewAll || user.roles.includes("Super Administrator") || user.permissions.has(datasetStationPermissions[station as DatasetStation]));
   const requestedBranch = url.searchParams.get("branchId");
-  if (requestedBranch && !canAccessDatasetBranch(user, requestedBranch)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
-  const branchScope = requestedBranch && canAccessDatasetBranch(user, requestedBranch)
+  const requestStation = requestedStation as DatasetStation | null;
+  if (requestedBranch && !canAccessDatasetBranch(user, requestedBranch, requestStation ?? undefined)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
+  const branchScope = requestedBranch && canAccessDatasetBranch(user, requestedBranch, requestStation ?? undefined)
     ? { branchId: requestedBranch }
-    : { branchId: { in: user.branchIds } };
+    : requestedStation === "lens" && user.permissions.has("dataset_lens_entry")
+      ? {}
+      : (requestedStation === "network" || requestedStation === "network_old_balance") && user.permissions.has("dataset_network_entry")
+        ? {}
+        : { branchId: { in: user.branchIds } };
   const rows = await getPrisma().datasetEntry.findMany({
     where: {
       organizationId: user.organizationId,
@@ -80,7 +85,7 @@ export async function POST(request: Request) {
   const value = parsed.data;
   const permissionError = datasetPermissionError(user, datasetStationPermissions[value.station]);
   if (permissionError) return permissionError;
-  if (!canAccessDatasetBranch(user, value.branchId)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
+  if (!canAccessDatasetBranch(user, value.branchId, value.station)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   const prisma = getPrisma();
   const branch = await prisma.branch.findFirst({ where: { id: value.branchId, organizationId: user.organizationId }, select: { id: true } });
   if (!branch) return mobileApiError("BRANCH_NOT_FOUND", "Choose a branch in your organization.", 404);

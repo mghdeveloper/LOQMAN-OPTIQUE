@@ -16,6 +16,12 @@ const stations = {
   network_old_balance: "dataset_network_entry",
 } as const;
 
+function canEnterDatasetBranch(user: Awaited<ReturnType<typeof requirePermission>>, branchId: string, station: keyof typeof stations) {
+  if (user.branchIds.includes(branchId)) return true;
+  return (station === "lens" && user.permissions.has("dataset_lens_entry"))
+    || ((station === "network" || station === "network_old_balance") && user.permissions.has("dataset_network_entry"));
+}
+
 function optionalMoney(value: FormDataEntryValue | null) {
   const raw = String(value ?? "").trim();
   if (!raw) return null;
@@ -67,7 +73,7 @@ export async function saveDatasetEntry(formData: FormData) {
   if (!(station in stations)) throw new Error("Unknown dataset station.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!canEnterDatasetBranch(user, branchId, station)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true, name: true } });
   if (!branch) throw new Error("Choose a valid branch.");
@@ -130,7 +136,7 @@ export async function updateDatasetEntry(formData: FormData) {
   if (!id || !(station in stations)) throw new Error("Choose a valid dataset row.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!canEnterDatasetBranch(user, branchId, station)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const today = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: today } });
@@ -183,7 +189,7 @@ export async function deleteDatasetEntry(formData: FormData) {
   if (!id || !(station in stations)) throw new Error("Choose a valid dataset row.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!canEnterDatasetBranch(user, branchId, station)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: new Date(`${getDatasetToday()}T00:00:00.000Z`) }, select: { invoiceNumber: true } });
   if (!existing) throw new Error("Dataset row was not found in today's branch register.");

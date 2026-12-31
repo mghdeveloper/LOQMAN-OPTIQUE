@@ -11,7 +11,7 @@ export async function GET() {
   if (!canView && !permissions.some((permission) => user.permissions.has(permission))) {
     return mobileApiError("PERMISSION_DENIED", "Your account has no dataset access.", 403);
   }
-  const branches = await getAccessibleDatasetBranches(user);
+  const branches = await getAccessibleDatasetBranches(user, user.permissions.has("dataset_lens_entry") || user.permissions.has("dataset_network_entry") || user.roles.includes("Super Administrator"));
   return datasetJson({
     today: getDatasetToday(),
     permissions: [...user.permissions].filter((permission) => permission.startsWith("dataset_")),
