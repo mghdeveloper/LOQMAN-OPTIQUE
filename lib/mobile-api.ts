@@ -21,7 +21,9 @@ export async function getActiveMobileEmployee(user: MobileUser) {
     where: {
       userId: user.id,
       status: "ACTIVE",
-      branch: { organizationId: user.organizationId, status: "ACTIVE" },
+      // A branch being inactive must not make a valid employee account link
+      // disappear. Operational routes apply their own branch-status checks.
+      branch: { organizationId: user.organizationId },
     },
     select: {
       id: true,
