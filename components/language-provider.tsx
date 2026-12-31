@@ -61,7 +61,7 @@ const translations: Record<Locale, Record<string, string>> = {
     "Owner daily reconciliation": "Rapprochement quotidien du propriétaire",
     "Stock needed by branch": "Montures à réapprovisionner par agence",
     "Frame sales grouped by branch and frame name. Use the quantities to plan refills.": "Ventes de montures regroupées par agence et par nom. Utilisez les quantités pour planifier le réapprovisionnement.",
-    "From date": "Du", "To date": "Au", "Show period": "Afficher la période",
+    "Show period": "Afficher la période",
     "Frame sales to refill": "Montures vendues à réapprovisionner", "Frame names": "Noms des montures",
     "Distinct frame names sold in this period": "Noms de montures distincts vendus pendant cette période",
     "Quantity to refill": "Quantité à réapprovisionner",
@@ -3555,7 +3555,7 @@ const translations: Record<Locale, Record<string, string>> = {
   ar: {
     "Stock needed by branch": "\u0627\u0644\u0645\u062e\u0632\u0648\u0646 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u062d\u0633\u0628 \u0627\u0644\u0641\u0631\u0639",
     "Frame sales grouped by branch and frame name. Use the quantities to plan refills.": "\u0645\u0628\u064a\u0639\u0627\u062a \u0627\u0644\u0625\u0637\u0627\u0631\u0627\u062a \u0645\u062c\u0645\u0639\u0629 \u062d\u0633\u0628 \u0627\u0644\u0641\u0631\u0639 \u0648\u0627\u0633\u0645 \u0627\u0644\u0625\u0637\u0627\u0631. \u0627\u0633\u062a\u062e\u062f\u0645 \u0627\u0644\u0643\u0645\u064a\u0627\u062a \u0644\u062a\u062e\u0637\u064a\u0637 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u0632\u0648\u064a\u062f.",
-    "From date": "\u0645\u0646 \u062a\u0627\u0631\u064a\u062e", "To date": "\u0625\u0644\u0649 \u062a\u0627\u0631\u064a\u062e", "Show period": "\u0639\u0631\u0636 \u0627\u0644\u0641\u062a\u0631\u0629",
+    "Show period": "\u0639\u0631\u0636 \u0627\u0644\u0641\u062a\u0631\u0629",
     "Frame sales to refill": "\u0625\u0637\u0627\u0631\u0627\u062a \u0645\u0628\u0627\u0639\u0629 \u0644\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u0632\u0648\u064a\u062f", "Frame names": "\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0625\u0637\u0627\u0631\u0627\u062a",
     "Distinct frame names sold in this period": "\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0625\u0637\u0627\u0631\u0627\u062a \u0627\u0644\u0645\u062e\u062a\u0644\u0641\u0629 \u0627\u0644\u0645\u0628\u0627\u0639\u0629 \u062e\u0644\u0627\u0644 \u0647\u0630\u0647 \u0627\u0644\u0641\u062a\u0631\u0629",
     "Quantity to refill": "\u0627\u0644\u0643\u0645\u064a\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0625\u0639\u0627\u062f\u0629 \u062a\u0632\u0648\u064a\u062f\u0647\u0627",
