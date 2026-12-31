@@ -61,6 +61,11 @@ async function main() {
       { code: "view_insurance_requests", description: "View insurance paperwork requests within assigned branches" },
       { code: "create_insurance_requests", description: "Create customer insurance paperwork requests" },
       { code: "manage_insurance_requests", description: "Process and update insurance paperwork requests within assigned branches" },
+      { code: "dataset_branch_entry", description: "Enter branch orange-sheet daily sales records" },
+      { code: "dataset_reception_entry", description: "Enter reception invoice cost records" },
+      { code: "dataset_lens_entry", description: "Enter lens staff invoice cost records" },
+      { code: "dataset_network_entry", description: "Enter network daily invoice and payment records" },
+      { code: "dataset_view", description: "View daily dataset reconciliation across branches" },
     ],
   });
 

@@ -16,6 +16,8 @@ const navigationAccess: { href: string; permission: string; anyPermissions?: rea
   { href: "/prescriptions", permission: "view_prescriptions" },
   { href: "/pos", permission: "view_sales" },
   { href: "/sales-dashboard", permission: "view_sales" },
+  { href: "/dataset", permission: "dataset_branch_entry", anyPermissions: ["dataset_reception_entry", "dataset_lens_entry", "dataset_network_entry", "dataset_view"] },
+  { href: "/dataset/review", permission: "dataset_view" },
   { href: "/invoices", permission: "view_sales" },
   { href: "/orders", permission: "view_orders" },
   { href: "/laboratory", permission: "view_lab_jobs" },

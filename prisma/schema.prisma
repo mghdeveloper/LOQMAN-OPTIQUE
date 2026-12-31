@@ -611,6 +611,72 @@ model UserPermission {
   @@id([userId, permissionId])
 }
 
+// Isolated paper-register capture for daily branch reconciliation. These records
+// intentionally do not reference POS invoices or products.
+model DatasetEntry {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  branchId       String   @db.Uuid
+  enteredById    String   @db.Uuid
+  day            DateTime @db.Date
+  station        String
+  invoiceNumber  String
+  customerName   String?
+  companyName    String?
+  itemSummary    String?
+  invoiceTotal   Decimal? @db.Decimal(14, 2)
+  hasInsurance   Boolean?
+  frame          String?
+  glasses        String?
+  measurements   String?
+  frameCost      Decimal? @db.Decimal(14, 2)
+  mountingCost   Decimal? @db.Decimal(14, 2)
+  glassesCost    Decimal? @db.Decimal(14, 2)
+  insuranceCost  Decimal? @db.Decimal(14, 2)
+  framePrice     Decimal? @db.Decimal(14, 2)
+  glassesPrice   Decimal? @db.Decimal(14, 2)
+  paidAmount     Decimal? @db.Decimal(14, 2)
+  insurance      Decimal? @db.Decimal(14, 2)
+  oldBalancePaid Decimal? @db.Decimal(14, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId, branchId, day, station])
+  @@index([organizationId, branchId, day, invoiceNumber])
+  @@index([organizationId, branchId, station, invoiceNumber], map: "DatasetEntry_invoice_key_lookup_idx")
+}
+
+model DatasetCompanyStatement {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  branchId       String   @db.Uuid
+  enteredById    String   @db.Uuid
+  month          DateTime @db.Date
+  companyName    String
+  statementRef   String?
+  requestedTotal Decimal  @db.Decimal(14, 2)
+  notes          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, branchId, month, companyName])
+  @@index([organizationId, month, branchId])
+}
+
+model DatasetBranchExpense {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  branchId       String   @db.Uuid
+  enteredById    String   @db.Uuid
+  day            DateTime @db.Date
+  expenseName    String
+  amount         Decimal  @db.Decimal(14, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId, branchId, day])
+}
+
 model UserBranchAccess {
   userId   String @db.Uuid
   branchId String @db.Uuid

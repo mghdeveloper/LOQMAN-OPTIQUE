@@ -16,7 +16,7 @@ import { LanguageSwitcher, useI18n } from "@/components/language-provider";
 import { canAccessNavigationPath, getAccessibleNavigationPaths } from "@/lib/erp-navigation";
 
 const nav = [
-  { title: "Overview", items: [["Dashboard","/dashboard",LayoutDashboard],["My Workspace","/my-workspace",Workflow],["Notifications","/notifications",Bell]] },
+  { title: "Overview", items: [["Dashboard","/dashboard",LayoutDashboard],["Daily Dataset","/dataset",ClipboardList],["My Workspace","/my-workspace",Workflow],["Notifications","/notifications",Bell]] },
   { title: "Operations", items: [["Branches","/branches",Building2],["Products","/products",Package],["Warehouses","/warehouses",Warehouse],["Inventory","/inventory",Boxes],["Stock Transfers","/transfers",ArrowLeftRight],["Suppliers","/suppliers",Truck],["Purchasing","/purchasing",ShoppingCart],["Logistics","/logistics",Truck]] },
   { title: "Optical Care", items: [["Customers","/customers",Users],["Prescriptions","/prescriptions",Eye],["Appointments","/appointments",CalendarDays],["Customer Orders","/orders",ClipboardList],["Laboratory","/laboratory",FlaskConical],["Returns & Warranty","/returns",RotateCcw],["Insurance Requests","/insurance",ShieldCheck],["Customer Support","/customer-support",Headset]] },
   { title: "Sales", items: [["Point of Sale","/pos",ClipboardList],["Sales Dashboard","/sales-dashboard",BarChart3],["Invoice Management","/invoices",FileText]] },

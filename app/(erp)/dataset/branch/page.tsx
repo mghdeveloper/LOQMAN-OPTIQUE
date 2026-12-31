@@ -1,0 +1,45 @@
+import Link from "next/link";
+import { ArrowLeft, FileSpreadsheet } from "lucide-react";
+import { requireAnyPermission } from "@/lib/auth";
+import { getPrisma } from "@/lib/prisma";
+import { DatasetPaperTable } from "@/components/dataset-paper-table";
+import { DatasetExpenseTable } from "@/components/dataset-expense-table";
+import { getDatasetToday } from "@/lib/dataset-date";
+
+export const instant = false;
+export default async function BranchDatasetPage({ searchParams }: { searchParams: Promise<{ day?: string; branchId?: string; saved?: string; invoice?: string; expenseSaved?: string; updated?: string; removed?: string; duplicate?: string }> }) {
+  const user = await requireAnyPermission(["dataset_branch_entry", "dataset_reception_entry"]);
+  const query = await searchParams;
+  const prisma = getPrisma();
+  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } });
+  const branchId = branches.some((branch) => branch.id === query.branchId) ? query.branchId! : branches[0]?.id ?? "";
+  const branchAccess = user.roles.includes("Super Administrator") || user.permissions.has("dataset_branch_entry");
+  const receptionAccess = user.roles.includes("Super Administrator") || user.permissions.has("dataset_reception_entry");
+  const day = getDatasetToday();
+  const [records, expenses] = branchId ? await Promise.all([
+    prisma.datasetEntry.findMany({ where: { organizationId: user.organizationId, branchId, day: new Date(`${day}T00:00:00.000Z`), station: { in: ["branch", "branch_old_balance", "reception"] } }, orderBy: { createdAt: "asc" }, take: 250 }),
+    prisma.datasetBranchExpense.findMany({ where: { organizationId: user.organizationId, branchId, day: new Date(`${day}T00:00:00.000Z`) }, orderBy: { createdAt: "asc" }, take: 250 }),
+  ]) : [[], []] as const;
+  const savedRows = (station: string) => records.filter((row) => row.station === station).map((row) => ({
+    id: row.id,
+    invoiceNumber: row.invoiceNumber,
+    values: {
+      customerName: row.customerName, paidAmount: row.paidAmount?.toString() ?? null,
+      frame: row.frame, glasses: row.glasses, measurements: row.measurements,
+      oldBalancePaid: row.oldBalancePaid?.toString() ?? null,
+      frameCost: row.frameCost?.toString() ?? null, mountingCost: row.mountingCost?.toString() ?? null,
+      glassesCost: row.glassesCost?.toString() ?? null, insuranceCost: row.insuranceCost?.toString() ?? null,
+    },
+  }));
+  return <main className="workspace"><div className="page-heading"><div><h1><FileSpreadsheet size={21} style={{ verticalAlign: "-4px", marginRight: 8 }}/>Branch daily sales and costs</h1><p>Enter customer invoice payments, previous invoice payments, branch expenses and invoice costs.</p></div><Link className="secondary-button" href="/dataset"><ArrowLeft size={15}/> Dataset stations</Link></div>
+    {query.saved === "1" && <div className="dataset-save-success" role="status"><strong>Saved successfully.</strong> Invoice {query.invoice} is now in the register below.</div>}
+    {query.expenseSaved === "1" && <div className="dataset-save-success" role="status"><strong>Saved successfully.</strong> The branch expense is now listed below.</div>}
+    {query.updated === "1" && <div className="dataset-save-success" role="status">Row updated successfully.</div>}
+    {query.removed === "1" && <div className="dataset-save-success" role="status">Row removed successfully.</div>}
+    {query.duplicate === "1" && <div className="dataset-save-error" role="alert">This invoice number already exists in this table for this branch. Use a different invoice number.</div>}
+    {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Customer invoices issued today</h2><p>Enter the invoice number, customer name, amount received, products sold and prescription measurements.</p></div></div><DatasetPaperTable station="branch" branches={branches} branchId={branchId} defaultDay={day} savedRows={savedRows("branch")} fields={[{ name: "customerName", label: "Customer name" }, { name: "paidAmount", label: "Paid (MAD)", kind: "number" }, { name: "frame", label: "Frame" }, { name: "glasses", label: "Glasses / verre" }, { name: "measurements", label: "Measurements" }]}/></section>}
+    {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Payments received for previous invoices</h2><p>When a customer pays the remaining balance of an earlier invoice, enter that invoice number and the amount received today.</p></div></div><DatasetPaperTable station="branch_old_balance" branches={branches} branchId={branchId} defaultDay={day} savedRows={savedRows("branch_old_balance")} fields={[{ name: "oldBalancePaid", label: "Previous invoice amount received (MAD)", kind: "number", required: true }]}/></section>}
+    {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Additional branch needs</h2><p>Record expenses outside customer invoices, such as rent or marketing.</p></div></div><DatasetExpenseTable branchId={branchId} branches={branches} day={day} rows={expenses.map((row) => ({ id: row.id, expenseName: row.expenseName, amount: row.amount.toString() }))}/></section>}
+    {receptionAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Invoice costs</h2><p>Enter the costs for each invoice: frame, fitting, glasses and insurance when applicable.</p></div></div><DatasetPaperTable station="reception" branches={branches} branchId={branchId} defaultDay={day} savedRows={savedRows("reception")} fields={[{ name: "frameCost", label: "Frame cost (MAD)", kind: "number" }, { name: "mountingCost", label: "Mounting cost (MAD)", kind: "number" }, { name: "glassesCost", label: "Glasses cost (MAD)", kind: "number" }, { name: "insuranceCost", label: "Insurance cost (MAD)", kind: "number" }]}/></section>}
+  </main>;
+}
