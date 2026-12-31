@@ -27,7 +27,7 @@ export function datasetPermissionError(user: DatasetApiUser | null, permission: 
 }
 
 export function canAccessDatasetBranch(user: DatasetApiUser, branchId: string) {
-  return user.scopeAllBranches || user.branchIds.includes(branchId);
+  return user.branchIds.includes(branchId);
 }
 
 export function parseDatasetDate(value: string | null | undefined, fallback = getDatasetToday()) {
@@ -60,7 +60,7 @@ export function datasetEntryJson(row: {
 
 export async function getAccessibleDatasetBranches(user: DatasetApiUser) {
   return getPrisma().branch.findMany({
-    where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
+    where: { organizationId: user.organizationId, id: { in: user.branchIds } },
     select: { id: true, name: true, code: true }, orderBy: { name: "asc" },
   });
 }

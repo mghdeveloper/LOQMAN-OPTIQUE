@@ -29,7 +29,7 @@ export default async function DatasetStockNeededPage({ searchParams }: { searchP
   until.setUTCDate(until.getUTCDate() + 1);
   const prisma = getPrisma();
   const branches = await prisma.branch.findMany({
-    where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) },
+    where: { organizationId: user.organizationId, id: { in: user.branchIds } },
     select: { id: true, name: true },
     orderBy: { name: "asc" },
   });

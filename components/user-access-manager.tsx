@@ -257,7 +257,7 @@ export function UserAccessManager({
           </label>
           <div className="user-policy-columns">
             <fieldset><legend>Roles</legend>{roles.filter((role) => role.name !== "Super Administrator").map((role) => <label className="admin-check" key={role.id}><input type="checkbox" checked={userRoleIds.includes(role.id)} onChange={() => toggle(userRoleIds, role.id, setUserRoleIds)}/><span>{role.name}</span></label>)}</fieldset>
-            <fieldset><legend>Branch access</legend>{branches.map((branch) => <label className="admin-check" key={branch.id}><input type="checkbox" checked={userBranchIds.includes(branch.id)} onChange={() => toggle(userBranchIds, branch.id, setUserBranchIds)}/><span>{branch.name} · {branch.city}</span></label>)}</fieldset>
+            <fieldset><legend>Branch access</legend><small>Select one or more branches this account may access.</small>{branches.map((branch) => <label className="admin-check" key={branch.id}><input type="checkbox" checked={userBranchIds.includes(branch.id)} onChange={() => toggle(userBranchIds, branch.id, setUserBranchIds)}/><span>{branch.name} · {branch.city}</span></label>)}</fieldset>
           </div>
           <div className="user-activity-grid">
             <section><strong>Active sessions / devices</strong>{user.devices.length ? user.devices.map((session, index) => <span key={`${session.createdAt}:${index}`}>{deviceLabel(session.userAgent)} · Since {new Date(session.createdAt).toLocaleString()}</span>) : <span>No active device sessions.</span>}</section>

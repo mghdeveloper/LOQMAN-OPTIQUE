@@ -232,6 +232,9 @@ button, input, select, textarea { font: inherit; }
 .dataset-paper-panel { margin-bottom:18px; overflow:hidden; }
 .dataset-paper-form { display:grid; gap:12px; }
 .dataset-paper-meta { display:flex; gap:12px; }
+.dataset-branch-selector { display:flex; align-items:end; gap:8px; }
+.dataset-branch-selector label { min-width:240px; }
+.dataset-branch-selector button { min-height:38px; white-space:nowrap; }
 .dataset-paper-meta label,.dataset-statement-form label { display:grid; gap:6px; color:#546b7c; font-size:11px; font-weight:650; }
 .dataset-paper-meta label { min-width:200px; }
 .dataset-paper-meta input,.dataset-paper-meta select,.dataset-paper-input,.dataset-statement-form input,.dataset-statement-form select { min-height:38px; padding:8px 10px; border:1px solid #dce5ec; border-radius:7px; background:#fff; color:#284257; font:inherit; }
@@ -258,7 +261,7 @@ button, input, select, textarea { font: inherit; }
 .dataset-month-metrics article strong { color:#183c53; font-size:20px; }
 .dataset-month-metrics article small { color:#8a9aa7; font-size:10px; line-height:1.4; }
 @media(max-width:900px) { .dataset-month-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .dataset-statement-form { grid-template-columns:repeat(2,minmax(140px,1fr)); } }
-@media(max-width:720px) { .dataset-module-grid { grid-template-columns:1fr; } .dataset-paper-meta { flex-direction:column; } .dataset-paper-meta label { min-width:0; } }
+@media(max-width:720px) { .dataset-module-grid { grid-template-columns:1fr; } .dataset-paper-meta { flex-direction:column; } .dataset-paper-meta label,.dataset-branch-selector label { min-width:0; } .dataset-branch-selector label { flex:1; } }
 @media(max-width:520px) { .dataset-statement-form { grid-template-columns:1fr; } }
 @media(max-width:900px) { .dataset-form { grid-template-columns:repeat(2,minmax(140px,1fr)); } .dataset-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:520px) { .dataset-form { grid-template-columns:1fr; } .dataset-filter { align-items:stretch; flex-direction:column; } .dataset-filter label { min-width:0; } }

@@ -11,10 +11,10 @@ export default async function BranchDatasetPage({ searchParams }: { searchParams
   const user = await requireAnyPermission(["dataset_branch_entry", "dataset_reception_entry"]);
   const query = await searchParams;
   const prisma = getPrisma();
-  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } });
+  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, id: { in: user.branchIds } }, select: { id: true, name: true, code: true }, orderBy: { name: "asc" } });
   const branchId = branches.some((branch) => branch.id === query.branchId) ? query.branchId! : branches[0]?.id ?? "";
-  const branchAccess = user.roles.includes("Super Administrator") || user.permissions.has("dataset_branch_entry");
-  const receptionAccess = user.roles.includes("Super Administrator") || user.permissions.has("dataset_reception_entry");
+  const branchAccess = branches.length > 0 && (user.roles.includes("Super Administrator") || user.permissions.has("dataset_branch_entry"));
+  const receptionAccess = branches.length > 0 && (user.roles.includes("Super Administrator") || user.permissions.has("dataset_reception_entry"));
   const day = getDatasetToday();
   const [records, expenses] = branchId ? await Promise.all([
     prisma.datasetEntry.findMany({ where: { organizationId: user.organizationId, branchId, day: new Date(`${day}T00:00:00.000Z`), station: { in: ["branch", "branch_old_balance", "reception"] } }, orderBy: { createdAt: "asc" }, take: 250 }),
@@ -37,6 +37,7 @@ export default async function BranchDatasetPage({ searchParams }: { searchParams
     {query.updated === "1" && <div className="dataset-save-success" role="status">Row updated successfully.</div>}
     {query.removed === "1" && <div className="dataset-save-success" role="status">Row removed successfully.</div>}
     {query.duplicate === "1" && <div className="dataset-save-error" role="alert">This invoice number already exists in this table for this branch. Use a different invoice number.</div>}
+    {!branches.length && <div className="empty-state">No branch is linked to your account. Ask an administrator to assign your branch access.</div>}
     {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Customer invoices issued today</h2><p>Enter the invoice number, customer name, amount received, products sold and prescription measurements.</p></div></div><DatasetPaperTable station="branch" branches={branches} branchId={branchId} defaultDay={day} savedRows={savedRows("branch")} fields={[{ name: "customerName", label: "Customer name" }, { name: "paidAmount", label: "Paid (MAD)", kind: "number" }, { name: "frame", label: "Frame" }, { name: "glasses", label: "Glasses / verre" }, { name: "measurements", label: "Measurements" }]}/></section>}
     {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Payments received for previous invoices</h2><p>When a customer pays the remaining balance of an earlier invoice, enter that invoice number and the amount received today.</p></div></div><DatasetPaperTable station="branch_old_balance" branches={branches} branchId={branchId} defaultDay={day} savedRows={savedRows("branch_old_balance")} fields={[{ name: "oldBalancePaid", label: "Previous invoice amount received (MAD)", kind: "number", required: true }]}/></section>}
     {branchAccess && <section className="panel dataset-paper-panel"><div className="panel-head"><div><h2>Additional branch needs</h2><p>Record expenses outside customer invoices, such as rent or marketing.</p></div></div><DatasetExpenseTable branchId={branchId} branches={branches} day={day} rows={expenses.map((row) => ({ id: row.id, expenseName: row.expenseName, amount: row.amount.toString() }))}/></section>}

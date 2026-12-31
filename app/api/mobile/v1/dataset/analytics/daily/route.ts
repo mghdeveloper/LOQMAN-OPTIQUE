@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   if (!day) return mobileApiError("INVALID_DATE", "Use a date in YYYY-MM-DD format.", 400);
   const branchId = url.searchParams.get("branchId");
   if (branchId && branchId !== "all" && !canAccessDatasetBranch(user, branchId)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
-  const branchScope = branchId && branchId !== "all" ? { branchId } : user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
+  const branchScope = branchId && branchId !== "all" ? { branchId } : { branchId: { in: user.branchIds } };
   const prisma = getPrisma();
   const [branches, records, expenses] = await Promise.all([
     prisma.branch.findMany({ where: { organizationId: user.organizationId, ...branchScope }, select: { id: true, name: true } }),

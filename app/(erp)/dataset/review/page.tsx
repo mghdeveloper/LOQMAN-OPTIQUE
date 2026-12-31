@@ -14,7 +14,7 @@ export default async function DatasetReviewPage({ searchParams }: { searchParams
   const dayText = query.day && /^\d{4}-\d{2}-\d{2}$/.test(query.day) ? query.day : new Date().toISOString().slice(0, 10);
   const day = new Date(`${dayText}T00:00:00.000Z`);
   const prisma = getPrisma();
-  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, id: { in: user.branchIds } }, select: { id: true, name: true }, orderBy: { name: "asc" } });
   const branchId = branches.some((branch) => branch.id === query.branchId) ? query.branchId! : "all";
   const [records, expenses] = await Promise.all([
     prisma.datasetEntry.findMany({ where: { organizationId: user.organizationId, day, ...(branchId === "all" ? { branchId: { in: branches.map(({ id }) => id) } } : { branchId }) }, orderBy: [{ branchId: "asc" }, { invoiceNumber: "asc" }, { createdAt: "asc" }] }),

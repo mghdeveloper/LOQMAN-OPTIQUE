@@ -45,12 +45,7 @@ async function alertOwnersAboutFrameSale(input: {
           { roles: { some: { role: { permissions: { some: { permission: { code: "dataset_view" } } } } } } },
           { permissionOverrides: { some: { granted: true, permission: { code: "dataset_view" } } } },
         ] },
-        { OR: [
-          { roles: { some: { role: { name: "Super Administrator" } } } },
-          { roles: { some: { role: { permissions: { some: { permission: { code: "view_all_branches" } } } } } } },
-          { permissionOverrides: { some: { granted: true, permission: { code: "view_all_branches" } } } },
-          { branches: { some: { branchId: input.branchId } } },
-        ] },
+        { branches: { some: { branchId: input.branchId } } },
       ],
     },
     select: { id: true },
@@ -72,7 +67,7 @@ export async function saveDatasetEntry(formData: FormData) {
   if (!(station in stations)) throw new Error("Unknown dataset station.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const branch = await prisma.branch.findFirst({ where: { id: branchId, organizationId: user.organizationId }, select: { id: true, name: true } });
   if (!branch) throw new Error("Choose a valid branch.");
@@ -135,7 +130,7 @@ export async function updateDatasetEntry(formData: FormData) {
   if (!id || !(station in stations)) throw new Error("Choose a valid dataset row.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const today = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: today } });
@@ -188,7 +183,7 @@ export async function deleteDatasetEntry(formData: FormData) {
   if (!id || !(station in stations)) throw new Error("Choose a valid dataset row.");
   const user = await requirePermission(stations[station]);
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: new Date(`${getDatasetToday()}T00:00:00.000Z`) }, select: { invoiceNumber: true } });
   if (!existing) throw new Error("Dataset row was not found in today's branch register.");
@@ -202,7 +197,7 @@ export async function deleteDatasetEntry(formData: FormData) {
 export async function saveDatasetBranchExpense(formData: FormData) {
   const user = await requirePermission("dataset_branch_entry");
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const expenseName = String(formData.get("expenseName") ?? "").trim();
   const rawAmount = optionalMoney(formData.get("amount"));
   if (!expenseName || rawAmount === null) throw new Error("Enter an expense name and amount.");
@@ -223,7 +218,7 @@ export async function updateDatasetBranchExpense(formData: FormData) {
   const expenseName = String(formData.get("expenseName") ?? "").trim();
   const amount = optionalMoney(formData.get("amount"));
   if (!id || !expenseName || amount === null) throw new Error("Enter an expense name and amount.");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
   const day = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   const existing = await prisma.datasetBranchExpense.findFirst({ where: { id, organizationId: user.organizationId, branchId, day }, select: { id: true } });
@@ -238,7 +233,7 @@ export async function deleteDatasetBranchExpense(formData: FormData) {
   const user = await requirePermission("dataset_branch_entry");
   const id = String(formData.get("id") ?? "");
   const branchId = String(formData.get("branchId") ?? "");
-  if (!id || (!user.scopeAllBranches && !user.branchIds.includes(branchId))) throw new Error("Choose an accessible branch expense.");
+  if (!id || !user.branchIds.includes(branchId)) throw new Error("Choose an accessible branch expense.");
   const prisma = getPrisma();
   const day = new Date(`${getDatasetToday()}T00:00:00.000Z`);
   const existing = await prisma.datasetBranchExpense.findFirst({ where: { id, organizationId: user.organizationId, branchId, day }, select: { id: true } });
@@ -252,7 +247,7 @@ export async function deleteDatasetBranchExpense(formData: FormData) {
 export async function saveDatasetCompanyStatement(formData: FormData) {
   const user = await requirePermission("dataset_view");
   const branchId = String(formData.get("branchId") ?? "");
-  if (!user.scopeAllBranches && !user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
+  if (!user.branchIds.includes(branchId)) throw new Error("You do not have access to this branch.");
   const monthText = String(formData.get("month") ?? "");
   const companyName = String(formData.get("companyName") ?? "").trim();
   const requestedTotal = optionalMoney(formData.get("requestedTotal"));

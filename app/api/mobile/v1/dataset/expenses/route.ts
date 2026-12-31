@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   if (branchId && !canAccessDatasetBranch(user, branchId)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   const day = getDatasetToday();
   const expenses = await getPrisma().datasetBranchExpense.findMany({
-    where: { organizationId: user.organizationId, day: new Date(`${day}T00:00:00.000Z`), ...(branchId ? { branchId } : user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } }) },
+    where: { organizationId: user.organizationId, day: new Date(`${day}T00:00:00.000Z`), ...(branchId ? { branchId } : { branchId: { in: user.branchIds } }) },
     orderBy: { createdAt: "asc" }, take: 1000,
   });
   return datasetJson({ day, expenses: expenses.map((row) => ({ ...row, amount: Number(row.amount), day: row.day.toISOString().slice(0, 10), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() })) });

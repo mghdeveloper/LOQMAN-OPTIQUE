@@ -57,7 +57,7 @@ export async function GET(request: Request) {
   if (requestedBranch && !canAccessDatasetBranch(user, requestedBranch)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   const branchScope = requestedBranch && canAccessDatasetBranch(user, requestedBranch)
     ? { branchId: requestedBranch }
-    : user.scopeAllBranches ? {} : { branchId: { in: user.branchIds } };
+    : { branchId: { in: user.branchIds } };
   const rows = await getPrisma().datasetEntry.findMany({
     where: {
       organizationId: user.organizationId,

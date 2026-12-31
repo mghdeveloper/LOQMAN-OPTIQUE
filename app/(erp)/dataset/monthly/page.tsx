@@ -15,7 +15,7 @@ export default async function MonthlyDatasetPage({ searchParams }: { searchParam
   const start = new Date(`${monthText}-01T00:00:00.000Z`);
   const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
   const prisma = getPrisma();
-  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, ...(!user.scopeAllBranches ? { id: { in: user.branchIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+  const branches = await prisma.branch.findMany({ where: { organizationId: user.organizationId, id: { in: user.branchIds } }, select: { id: true, name: true }, orderBy: { name: "asc" } });
   const branchId = branches.some((branch) => branch.id === query.branchId) ? query.branchId! : "all";
   const [records, statements] = await Promise.all([
     prisma.datasetEntry.findMany({ where: { organizationId: user.organizationId, day: { gte: start, lt: end }, station: { in: ["lens", "reception"] }, ...(branchId === "all" ? { branchId: { in: branches.map(({ id }) => id) } } : { branchId }) }, orderBy: [{ branchId: "asc" }, { invoiceNumber: "asc" }] }),
