@@ -1,3 +1,5 @@
+"use client";
+
 import { deleteDatasetEntry, saveDatasetEntry, updateDatasetEntry } from "@/app/dataset-actions";
 import { LocalizedText, useI18n } from "@/components/language-provider";
 
