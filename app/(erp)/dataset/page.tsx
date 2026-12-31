@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, ClipboardList, FileSpreadsheet, Glasses, Landmark, BarChart3 } from "lucide-react";
+import { ArrowRight, Boxes, ClipboardList, FileSpreadsheet, Glasses, Landmark, BarChart3 } from "lucide-react";
 import { requireAnyPermission } from "@/lib/auth";
 
 export const instant = false;
@@ -8,6 +8,7 @@ const modules = [
   { href: "/dataset/lens", title: "Lens company invoices", description: "Enter each invoice number, glasses company and glasses cost.", icon: Glasses, permissions: ["dataset_lens_entry"] },
   { href: "/dataset/network", title: "Daily invoice and payment details", description: "Enter invoice total, items sold, payment received and insurance status.", icon: Landmark, permissions: ["dataset_network_entry"] },
   { href: "/dataset/review", title: "Owner daily comparison", description: "Compare branch, reception and payment entries and see the daily net result.", icon: BarChart3, permissions: ["dataset_view"] },
+  { href: "/dataset/stock-needed", title: "Stock needed by branch", description: "Group frame sales by branch and frame name to prepare refills.", icon: Boxes, permissions: ["dataset_view"] },
   { href: "/dataset/monthly", title: "Monthly glasses supplier comparison", description: "Compare employee glasses costs with reception entries and supplier statements.", icon: BarChart3, permissions: ["dataset_view"] },
 ];
 
