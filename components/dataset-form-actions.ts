@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
-export type DatasetFormAction = (formData: FormData) => Promise<{ success?: string; error?: string }>;
+export type DatasetFormResult = { success?: string; error?: string; entryId?: string };
+export type DatasetFormAction = (formData: FormData) => Promise<DatasetFormResult>;
+export type DatasetFormAfterSuccess = (result: DatasetFormResult, formData: FormData) => Promise<void>;
 
 export function useDatasetFormActions() {
   const router = useRouter();
@@ -11,7 +13,7 @@ export function useDatasetFormActions() {
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
 
-  function run(formId: string, action: DatasetFormAction, resetOnSuccess = false, validate = true) {
+  function run(formId: string, action: DatasetFormAction, resetOnSuccess = false, validate = true, afterSuccess?: DatasetFormAfterSuccess) {
     const form = document.getElementById(formId);
     if (!(form instanceof HTMLFormElement) || (validate && !form.reportValidity())) return;
     const formData = new FormData(form);
@@ -24,6 +26,7 @@ export function useDatasetFormActions() {
           setMessage(result.error);
           return;
         }
+        await afterSuccess?.(result, formData);
         setFailed(false);
         setMessage(result.success ?? "Saved successfully.");
         if (resetOnSuccess) form.reset();

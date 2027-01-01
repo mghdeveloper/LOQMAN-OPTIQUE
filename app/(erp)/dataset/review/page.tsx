@@ -1,10 +1,11 @@
 import Link from "next/link";
+import Image from "next/image";
 import { ArrowLeft, CircleAlert, CircleCheck, ClipboardCheck } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
 
 export const instant = false;
-type Entry = { station: string; invoiceNumber: string; customerName: string | null; frame: string | null; glasses: string | null; itemSummary: string | null; invoiceTotal: unknown; hasInsurance: boolean | null; frameCost: unknown; mountingCost: unknown; glassesCost: unknown; insuranceCost: unknown; paidAmount: unknown; oldBalancePaid: unknown };
+type Entry = { station: string; invoiceNumber: string; customerName: string | null; frame: string | null; glasses: string | null; itemSummary: string | null; invoiceTotal: unknown; hasInsurance: boolean | null; frameCost: unknown; mountingCost: unknown; glassesCost: unknown; insuranceCost: unknown; paidAmount: unknown; oldBalancePaid: unknown; proofPhotoUrl: string | null };
 const n = (value: unknown) => Number(value ?? 0);
 const money = (value: number) => `${new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} MAD`;
 
@@ -58,7 +59,10 @@ export default async function DatasetReviewPage({ searchParams }: { searchParams
     if (reception && lens && n(reception.glassesCost) !== n(lens.glassesCost)) flags.push("Glasses cost differs");
     if (branch && network && n(branch.paidAmount) !== n(network.paidAmount)) flags.push("New payment differs");
     if ((branch?.frame || branch?.glasses) && network && !network.itemSummary) flags.push("Network item description missing");
-    return { ...group, branch, reception, lens, network, flags, hasOld, branchOld, networkOld, earned: n(network?.paidAmount) + networkOld };
+    const proofPhotos = group.rows
+      .filter((row) => (row.station === "branch" || row.station === "branch_old_balance") && row.proofPhotoUrl)
+      .map((row) => ({ url: row.proofPhotoUrl!, invoice: row.invoiceNumber }));
+    return { ...group, branch, reception, lens, network, proofPhotos, flags, hasOld, branchOld, networkOld, earned: n(network?.paidAmount) + networkOld };
   });
   const earned = lines.reduce((sum, line) => sum + line.earned, 0);
   const newVariance = lines.reduce((sum, line) => sum + (line.branch && line.network ? n(line.network.paidAmount) - n(line.branch.paidAmount) : 0), 0);
@@ -84,13 +88,14 @@ export default async function DatasetReviewPage({ searchParams }: { searchParams
       <article className="panel"><span>Needs review</span><strong>{issueCount}</strong><small>{lines.length} <span>invoices compared</span></small></article>
     </section>
     <section className="panel"><div className="panel-head"><div><h2>Invoice comparison</h2><p>Invoices are compared by number, branch and date. Previous invoice payments are shown separately from new invoice payments.</p></div></div>
-      {lines.length ? <div className="table-wrap"><table className="data-table dataset-results"><thead><tr><th>Invoice / branch</th><th>Customer / items</th><th>Branch new payment</th><th>Daily register new payment</th><th>Branch previous invoice payment</th><th>Daily register previous invoice payment</th><th>Cost records</th><th>Invoice total / items sold</th><th>Insurance</th><th>Check</th></tr></thead><tbody>{lines.map((line) => <tr key={`${line.branchId}-${line.invoice}`}>
+      {lines.length ? <div className="table-wrap"><table className="data-table dataset-results"><thead><tr><th>Invoice / branch</th><th>Customer / items</th><th>Branch new payment</th><th>Daily register new payment</th><th>Branch previous invoice payment</th><th>Daily register previous invoice payment</th><th>Cost records</th><th>Invoice total / items sold</th><th>Insurance</th><th>Proof photo</th><th>Check</th></tr></thead><tbody>{lines.map((line) => <tr key={`${line.branchId}-${line.invoice}`}>
         <td><strong>{line.invoice}</strong><small>{branchNames.get(line.branchId) ?? "Branch"}</small></td>
         <td>{line.branch?.customerName ?? (line.hasOld ? "Old invoice payment" : "—")}<small>{[line.branch?.frame, line.branch?.glasses].filter(Boolean).join(" · ") || "No item details"}</small></td>
         <td>{line.branch ? money(n(line.branch.paidAmount)) : "—"}</td><td>{line.network ? money(n(line.network.paidAmount)) : "—"}</td>
         <td>{line.hasOld ? money(line.branchOld) : "—"}</td><td>{line.hasOld ? money(line.networkOld) : "—"}</td>
         <td>{line.reception ? <>{money(n(line.reception.frameCost) + n(line.reception.mountingCost) + n(line.reception.glassesCost) + n(line.reception.insuranceCost))}<small>Glasses: {money(n(line.reception.glassesCost))} / {line.lens ? money(n(line.lens.glassesCost)) : "—"}</small></> : line.lens ? <>—<small>Lens: {money(n(line.lens.glassesCost))}</small></> : "—"}</td>
         <td>{line.network ? <>{line.network.invoiceTotal === null ? "—" : money(n(line.network.invoiceTotal))}<small>{line.network.itemSummary ?? "—"}</small></> : "—"}</td><td>{line.network?.hasInsurance === null || line.network?.hasInsurance === undefined ? "—" : line.network.hasInsurance ? "Yes" : "No"}</td>
+        <td><div className="dataset-review-proof-photos">{line.proofPhotos.map((photo, index) => <a key={`${photo.url}-${index}`} href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open proof photo for invoice ${photo.invoice}`}><Image src={photo.url} alt="Invoice proof photo" width={42} height={42} unoptimized/></a>)}</div></td>
         <td>{line.flags.length ? <span className="dataset-alert"><CircleAlert size={14}/><span>{line.flags.map((flag) => <span key={flag}>{flag}</span>)}</span></span> : <span className="dataset-ok"><CircleCheck size={14}/>Matched</span>}</td>
       </tr>)}</tbody></table></div> : <div className="empty-state">No dataset records found for this date and branch filter.</div>}
     </section>

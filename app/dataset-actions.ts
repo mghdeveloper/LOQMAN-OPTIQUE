@@ -5,6 +5,8 @@ import { getPrisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
 import { getDatasetToday } from "@/lib/dataset-date";
 import { createPreferredInAppNotifications } from "@/lib/notification-policy";
+import { getDatasetProofPhotoFilename } from "@/lib/dataset-proof-photo";
+import { removeOpticalWorkflowDocument } from "@/lib/optical-workflow-document-storage";
 
 const stations = {
   branch: "dataset_branch_entry",
@@ -121,7 +123,7 @@ export async function saveDatasetEntry(formData: FormData) {
   }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
-  return { success: "Saved successfully." };
+  return { success: "Saved successfully.", entryId: entry.id };
 }
 
 export async function updateDatasetEntry(formData: FormData) {
@@ -152,6 +154,9 @@ export async function updateDatasetEntry(formData: FormData) {
     const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId, station, invoiceNumber, id: { not: id } } });
     if (duplicate) return { error: "This invoice number already exists in this table for this branch. Use a different invoice number." };
   }
+  const removeProofPhoto = (station === "branch" || station === "branch_old_balance")
+    && formData.get("removeProofPhoto") === "on"
+    && existing.proofPhotoUrl;
   const entry = await prisma.datasetEntry.update({ where: { id }, data: {
     invoiceNumber,
     customerName: station === "branch" ? text("customerName") : null,
@@ -168,13 +173,18 @@ export async function updateDatasetEntry(formData: FormData) {
     insuranceCost: station === "reception" ? amount("insuranceCost") : null,
     paidAmount: station === "branch" ? amount("paidAmount") : networkPaid,
     oldBalancePaid,
+    ...(removeProofPhoto ? { proofPhotoUrl: null } : {}),
   } });
+  if (removeProofPhoto) {
+    const filename = getDatasetProofPhotoFilename(existing.proofPhotoUrl!);
+    if (filename) await removeOpticalWorkflowDocument(user.organizationId, filename);
+  }
   if (station === "branch" && branch) {
     await alertOwnersAboutFrameSale({ prisma, organizationId: user.organizationId, branchId, branchName: branch.name, dayText: getDatasetToday(), invoiceNumber, entryId: entry.id, frame: entry.frame });
   }
   revalidatePath(destination);
   revalidatePath("/dataset/review");
-  return { success: "Row updated successfully." };
+  return { success: "Row updated successfully.", entryId: entry.id };
 }
 
 export async function deleteDatasetEntry(formData: FormData) {
@@ -185,9 +195,13 @@ export async function deleteDatasetEntry(formData: FormData) {
   const branchId = String(formData.get("branchId") ?? "");
   if (!canEnterDatasetBranch(user, branchId, station)) throw new Error("You do not have access to this branch.");
   const prisma = getPrisma();
-  const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: new Date(`${getDatasetToday()}T00:00:00.000Z`) }, select: { invoiceNumber: true } });
+  const existing = await prisma.datasetEntry.findFirst({ where: { id, organizationId: user.organizationId, branchId, station, day: new Date(`${getDatasetToday()}T00:00:00.000Z`) }, select: { invoiceNumber: true, proofPhotoUrl: true } });
   if (!existing) throw new Error("Dataset row was not found in today's branch register.");
   await prisma.datasetEntry.delete({ where: { id } });
+  if (existing.proofPhotoUrl) {
+    const filename = getDatasetProofPhotoFilename(existing.proofPhotoUrl);
+    if (filename) await removeOpticalWorkflowDocument(user.organizationId, filename);
+  }
   const destination = station === "branch" || station === "branch_old_balance" || station === "reception" ? "/dataset/branch" : station === "lens" ? "/dataset/lens" : "/dataset/network";
   revalidatePath(destination);
   revalidatePath("/dataset/review");

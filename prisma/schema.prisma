@@ -638,6 +638,7 @@ model DatasetEntry {
   paidAmount     Decimal? @db.Decimal(14, 2)
   insurance      Decimal? @db.Decimal(14, 2)
   oldBalancePaid Decimal? @db.Decimal(14, 2)
+  proofPhotoUrl  String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
