@@ -28,7 +28,7 @@ const select = {
   id: true, branchId: true, enteredById: true, day: true, station: true, invoiceNumber: true,
   customerName: true, companyName: true, itemSummary: true, invoiceTotal: true, hasInsurance: true,
   frame: true, glasses: true, measurements: true, frameCost: true, mountingCost: true,
-  glassesCost: true, insuranceCost: true, paidAmount: true, oldBalancePaid: true,
+  glassesCost: true, insuranceCost: true, paidAmount: true, oldBalancePaid: true, proofPhotoUrl: true,
   createdAt: true, updatedAt: true,
 } as const;
 

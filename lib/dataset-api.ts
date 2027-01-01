@@ -44,7 +44,7 @@ export function datasetEntryJson(row: {
   customerName: string | null; companyName: string | null; itemSummary: string | null; invoiceTotal: unknown;
   hasInsurance: boolean | null; frame: string | null; glasses: string | null; measurements: string | null;
   frameCost: unknown; mountingCost: unknown; glassesCost: unknown; insuranceCost: unknown;
-  paidAmount: unknown; oldBalancePaid: unknown; createdAt: Date; updatedAt: Date;
+  paidAmount: unknown; oldBalancePaid: unknown; proofPhotoUrl?: string | null; createdAt: Date; updatedAt: Date;
 }) {
   const decimal = (value: unknown) => value === null || value === undefined ? null : Number(value);
   return {
@@ -56,6 +56,7 @@ export function datasetEntryJson(row: {
     frameCost: decimal(row.frameCost), mountingCost: decimal(row.mountingCost),
     glassesCost: decimal(row.glassesCost), insuranceCost: decimal(row.insuranceCost),
     paidAmount: decimal(row.paidAmount), oldBalancePaid: decimal(row.oldBalancePaid),
+    proofPhotoUrl: row.proofPhotoUrl ?? null,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
   };
 }
