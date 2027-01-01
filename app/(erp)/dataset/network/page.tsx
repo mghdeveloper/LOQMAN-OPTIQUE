@@ -28,7 +28,7 @@ export default async function NetworkDatasetPage({ searchParams }: { searchParam
   ]) : [[], null, null, 0] as const;
   const savedRows = (station: string) => records.filter((row) => row.station === station).map((row) => ({
     id: row.id, invoiceNumber: row.invoiceNumber,
-    values: { invoiceTotal: row.invoiceTotal?.toString() ?? null, itemSummary: row.itemSummary, paidAmount: row.paidAmount?.toString() ?? null, hasInsurance: row.hasInsurance === null ? null : row.hasInsurance ? "Yes" : "No", oldBalancePaid: row.oldBalancePaid?.toString() ?? null },
+    values: { invoiceTotal: row.invoiceTotal?.toString() ?? null, itemSummary: row.itemSummary, paidAmount: row.paidAmount?.toString() ?? null, hasInsurance: row.hasInsurance === null ? null : row.hasInsurance ? "yes" : "no", oldBalancePaid: row.oldBalancePaid?.toString() ?? null },
   }));
   const invoiceCount = invoiceAnalytics?._count._all ?? 0;
   const invoiceTotal = Number(invoiceAnalytics?._sum.invoiceTotal ?? 0);
