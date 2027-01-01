@@ -2,12 +2,14 @@ import { getCurrentUser } from "@/lib/auth";
 import { datasetJson, parseDatasetDate } from "@/lib/dataset-api";
 import { mobileApiError } from "@/lib/mobile-api";
 import { getDatasetToday } from "@/lib/dataset-date";
+import { getMobileLanguage, localizeReconciliationNote } from "@/lib/mobile-language";
 import { getPrisma } from "@/lib/prisma";
 
 const n = (value: unknown) => Number(value ?? 0);
 type RecordRow = Awaited<ReturnType<ReturnType<typeof getPrisma>["datasetEntry"]["findMany"]>>[number];
 
 export async function GET(request: Request) {
+  const language = getMobileLanguage(request);
   const user = await getCurrentUser();
   if (!user) return mobileApiError("AUTHENTICATION_REQUIRED", "Sign in to continue.", 401);
   if (!user.roles.includes("Super Administrator") && !user.permissions.has("dataset_view")) {
@@ -195,7 +197,10 @@ export async function GET(request: Request) {
       frameSales: lines.filter((line) => Boolean(line.frame)).length,
       glassesSold: lines.filter((line) => Boolean(line.glasses)).length,
     },
-    lines,
+    lines: lines.map((line) => ({
+      ...line,
+      flags: line.flags.map((flag) => localizeReconciliationNote(flag, language)),
+    })),
     expenses: expenses.map((expense) => ({
       id: expense.id, branchId: expense.branchId, branchName: branchNameById.get(expense.branchId) ?? "Branch",
       expenseName: expense.expenseName, amount: n(expense.amount),
