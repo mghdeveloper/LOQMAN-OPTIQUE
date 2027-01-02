@@ -3,6 +3,7 @@ import { datasetJson, parseDatasetDate } from "@/lib/dataset-api";
 import { mobileApiError } from "@/lib/mobile-api";
 import { getDatasetToday } from "@/lib/dataset-date";
 import { getMobileLanguage, localizeReconciliationNote } from "@/lib/mobile-language";
+import { calculateRecordedPayments } from "@/lib/dataset-reconciliation";
 import { getPrisma } from "@/lib/prisma";
 
 const n = (value: unknown) => Number(value ?? 0);
@@ -91,6 +92,8 @@ export async function GET(request: Request) {
     const networkOldRows = stationRows("network_old_balance");
     const branchOld = branchOldRows.reduce((sum, row) => sum + n(row.oldBalancePaid), 0) + n(branch?.oldBalancePaid);
     const networkOld = networkOldRows.reduce((sum, row) => sum + n(row.oldBalancePaid), 0) + n(network?.oldBalancePaid);
+    const branchOldRecorded = branchOldRows.length > 0 || branch?.oldBalancePaid != null;
+    const networkOldRecorded = networkOldRows.length > 0 || network?.oldBalancePaid != null;
     const lensTotal = lensRows.reduce((sum, row) => sum + n(row.glassesCost), 0);
     const receptionCost = n(reception?.frameCost) + n(reception?.mountingCost) + n(reception?.glassesCost) + n(reception?.insuranceCost);
     const hasNew = ["branch", "reception", "lens", "network"].some((station) => stationRows(station).length > 0);
@@ -116,6 +119,8 @@ export async function GET(request: Request) {
       branchName: branchNameById.get(rows[0].branchId) ?? "Branch",
       invoiceNumber: rows[0].invoiceNumber,
       hasBranchEntry: Boolean(branch),
+      hasNewEntry: hasNew,
+      hasNetworkEntry: Boolean(network),
       customerName: branch?.customerName ?? null,
       frame: branch?.frame ?? null,
       glasses: branch?.glasses ?? null,
@@ -129,7 +134,12 @@ export async function GET(request: Request) {
       receptionGlassesCost: n(reception?.glassesCost),
       hasInsurance: network?.hasInsurance ?? null,
       proofPhotoUrl: branch?.proofPhotoUrl ?? branchOldRows.find((row) => row.proofPhotoUrl)?.proofPhotoUrl ?? null,
-      paymentReceived: n(network?.paidAmount) + networkOld,
+      paymentReceived: calculateRecordedPayments({
+        branchPaid: branch?.paidAmount == null ? null : n(branch.paidAmount),
+        networkPaid: network?.paidAmount == null ? null : n(network.paidAmount),
+        branchOldPaid: branchOldRecorded ? branchOld : null,
+        networkOldPaid: networkOldRecorded ? networkOld : null,
+      }),
       flags,
     };
   });
@@ -137,7 +147,8 @@ export async function GET(request: Request) {
   const paymentsReceived = lines.reduce((sum, line) => sum + line.paymentReceived, 0);
   const invoiceCosts = lines.reduce((sum, line) => sum + line.receptionCost, 0);
   const additionalExpenses = expenses.reduce((sum, expense) => sum + n(expense.amount), 0);
-  const newPaymentDifference = lines.reduce((sum, line) => sum + (line.branchPaid && line.networkPaid ? line.networkPaid - line.branchPaid : 0), 0);
+  const newPaymentDifference = lines.reduce((sum, line) =>
+    sum + (line.hasBranchEntry && line.hasNetworkEntry ? line.networkPaid - line.branchPaid : 0), 0);
   const previousPaymentDifference = lines.reduce((sum, line) => sum + (line.branchOldPayment || line.networkOldPayment ? line.networkOldPayment - line.branchOldPayment : 0), 0);
   const companyTotals = new Map<string, number>();
   for (const row of monthRows) {
@@ -184,7 +195,7 @@ export async function GET(request: Request) {
     branchId: requestedBranchId ?? "all",
     branches,
     summary: {
-      invoiceCount: lines.filter((line) => line.hasBranchEntry).length,
+      invoiceCount: lines.filter((line) => line.hasNewEntry).length,
       invoiceSales: lines.reduce((sum, line) => sum + line.invoiceTotal, 0),
       paymentsReceived,
       invoiceCosts,

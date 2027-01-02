@@ -3,6 +3,7 @@ import Image from "next/image";
 import { ArrowLeft, CircleAlert, CircleCheck, ClipboardCheck } from "lucide-react";
 import { requirePermission } from "@/lib/auth";
 import { getPrisma } from "@/lib/prisma";
+import { calculateRecordedPayments } from "@/lib/dataset-reconciliation";
 
 export const instant = false;
 type Entry = { station: string; invoiceNumber: string; customerName: string | null; frame: string | null; glasses: string | null; itemSummary: string | null; invoiceTotal: unknown; hasInsurance: boolean | null; frameCost: unknown; mountingCost: unknown; glassesCost: unknown; insuranceCost: unknown; paidAmount: unknown; oldBalancePaid: unknown; proofPhotoUrl: string | null };
@@ -62,7 +63,15 @@ export default async function DatasetReviewPage({ searchParams }: { searchParams
     const proofPhotos = group.rows
       .filter((row) => (row.station === "branch" || row.station === "branch_old_balance") && row.proofPhotoUrl)
       .map((row) => ({ url: row.proofPhotoUrl!, invoice: row.invoiceNumber }));
-    return { ...group, branch, reception, lens, network, proofPhotos, flags, hasOld, branchOld, networkOld, earned: n(network?.paidAmount) + networkOld };
+    const branchOldRecorded = branchOldRows.length > 0 || branch?.oldBalancePaid != null;
+    const networkOldRecorded = networkOldRows.length > 0 || network?.oldBalancePaid != null;
+    const received = calculateRecordedPayments({
+      branchPaid: branch?.paidAmount == null ? null : n(branch.paidAmount),
+      networkPaid: network?.paidAmount == null ? null : n(network.paidAmount),
+      branchOldPaid: branchOldRecorded ? branchOld : null,
+      networkOldPaid: networkOldRecorded ? networkOld : null,
+    });
+    return { ...group, branch, reception, lens, network, proofPhotos, flags, hasOld, branchOld, networkOld, earned: received };
   });
   const earned = lines.reduce((sum, line) => sum + line.earned, 0);
   const newVariance = lines.reduce((sum, line) => sum + (line.branch && line.network ? n(line.network.paidAmount) - n(line.branch.paidAmount) : 0), 0);
