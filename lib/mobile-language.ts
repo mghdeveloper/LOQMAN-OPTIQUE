@@ -60,16 +60,33 @@ export function localizeReconciliationNote(note: string, language: MobileLanguag
   return language === "en" ? note : reconciliationNotes[note]?.[language] ?? note;
 }
 
-export function newBranchInvoiceNotification(language: MobileLanguage, branchName: string, invoiceNumber: string) {
-  const title = {
-    en: "New branch invoice",
-    fr: "Nouvelle facture d’agence",
-    ar: "فاتورة جديدة من الفرع",
-  }[language];
-  const body = {
-    en: `${branchName} · Invoice #${invoiceNumber}`,
-    fr: `${branchName} · Facture n° ${invoiceNumber}`,
-    ar: `${branchName} · الفاتورة رقم ${invoiceNumber}`,
-  }[language];
+export function branchDatasetNotification(
+  language: MobileLanguage,
+  branchName: string,
+  invoiceNumber: string,
+  station: "branch" | "branch_old_balance",
+) {
+  const title = station === "branch"
+    ? {
+        en: "New branch invoice",
+        fr: "Nouvelle facture d’agence",
+        ar: "فاتورة جديدة من الفرع",
+      }[language]
+    : {
+        en: "Previous invoice payment recorded",
+        fr: "Paiement d’une ancienne facture enregistré",
+        ar: "تم تسجيل دفعة فاتورة سابقة",
+      }[language];
+  const body = station === "branch"
+    ? {
+        en: `${branchName} · Invoice #${invoiceNumber}`,
+        fr: `${branchName} · Facture n° ${invoiceNumber}`,
+        ar: `${branchName} · الفاتورة رقم ${invoiceNumber}`,
+      }[language]
+    : {
+        en: `${branchName} · Previous invoice #${invoiceNumber}`,
+        fr: `${branchName} · Ancienne facture n° ${invoiceNumber}`,
+        ar: `${branchName} · الفاتورة السابقة رقم ${invoiceNumber}`,
+      }[language];
   return { title, body };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getMobileLanguage, localizeReconciliationNote, newBranchInvoiceNotification } from "../lib/mobile-language";
+import { branchDatasetNotification, getMobileLanguage, localizeReconciliationNote } from "../lib/mobile-language";
 
 test("selects the first supported Accept-Language value", () => {
   assert.equal(getMobileLanguage(new Request("https://example.com", {
@@ -19,17 +19,21 @@ test("localizes reconciliation notes and preserves English defaults", () => {
   assert.equal(localizeReconciliationNote(note, "en"), note);
 });
 
-test("localizes new branch invoice push content", () => {
-  assert.deepEqual(newBranchInvoiceNotification("en", "Casablanca", "104"), {
+test("localizes new branch invoice and previous-payment push content", () => {
+  assert.deepEqual(branchDatasetNotification("en", "Casablanca", "104", "branch"), {
     title: "New branch invoice",
     body: "Casablanca · Invoice #104",
   });
-  assert.deepEqual(newBranchInvoiceNotification("fr", "Casablanca", "104"), {
+  assert.deepEqual(branchDatasetNotification("fr", "Casablanca", "104", "branch"), {
     title: "Nouvelle facture d’agence",
     body: "Casablanca · Facture n° 104",
   });
-  assert.deepEqual(newBranchInvoiceNotification("ar", "Casablanca", "104"), {
+  assert.deepEqual(branchDatasetNotification("ar", "Casablanca", "104", "branch"), {
     title: "فاتورة جديدة من الفرع",
     body: "Casablanca · الفاتورة رقم 104",
+  });
+  assert.deepEqual(branchDatasetNotification("ar", "Casablanca", "104", "branch_old_balance"), {
+    title: "تم تسجيل دفعة فاتورة سابقة",
+    body: "Casablanca · الفاتورة السابقة رقم 104",
   });
 });

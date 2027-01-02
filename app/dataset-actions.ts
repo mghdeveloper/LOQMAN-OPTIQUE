@@ -7,7 +7,7 @@ import { getDatasetToday } from "@/lib/dataset-date";
 import { createPreferredInAppNotifications } from "@/lib/notification-policy";
 import { getDatasetProofPhotoFilename } from "@/lib/dataset-proof-photo";
 import { removeOpticalWorkflowDocument } from "@/lib/optical-workflow-document-storage";
-import { notifyOwnersOfBranchInvoice } from "@/lib/owner-push";
+import { notifyOwnersOfBranchDatasetEntry } from "@/lib/owner-push";
 
 const stations = {
   branch: "dataset_branch_entry",
@@ -119,15 +119,19 @@ export async function saveDatasetEntry(formData: FormData) {
     insurance: station === "network" ? amount("insurance") : null,
     oldBalancePaid,
   } });
-  if (station === "branch") {
-    await alertOwnersAboutFrameSale({ prisma, organizationId: user.organizationId, branchId, branchName: branch.name, dayText, invoiceNumber, entryId: entry.id, frame: entry.frame });
-    await notifyOwnersOfBranchInvoice({
+  if (station === "branch" || station === "branch_old_balance") {
+    await notifyOwnersOfBranchDatasetEntry({
       organizationId: user.organizationId,
       branchId,
       branchName: branch.name,
       invoiceNumber,
       entryId: entry.id,
+      station,
+      proofPhotoUrl: entry.proofPhotoUrl,
     });
+  }
+  if (station === "branch") {
+    await alertOwnersAboutFrameSale({ prisma, organizationId: user.organizationId, branchId, branchName: branch.name, dayText, invoiceNumber, entryId: entry.id, frame: entry.frame });
   }
   revalidatePath(destination);
   revalidatePath("/dataset/review");

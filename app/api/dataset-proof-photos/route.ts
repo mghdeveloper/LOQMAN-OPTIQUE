@@ -9,6 +9,7 @@ import {
   storeOpticalWorkflowDocument,
 } from "@/lib/optical-workflow-document-storage";
 import { getPrisma } from "@/lib/prisma";
+import { notifyOwnersOfBranchDatasetEntry } from "@/lib/owner-push";
 
 export async function POST(request: Request) {
   const user = await getCurrentUser();
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
       day: today,
       station: { in: ["branch", "branch_old_balance"] },
     },
-    select: { id: true, branchId: true, station: true, proofPhotoUrl: true },
+    select: { id: true, branchId: true, station: true, invoiceNumber: true, proofPhotoUrl: true },
   });
   if (!entry) return Response.json({ error: "Today's invoice row was not found in your branch access." }, { status: 404 });
 
@@ -94,6 +95,21 @@ export async function POST(request: Request) {
 
   const oldFilename = entry.proofPhotoUrl ? getDatasetProofPhotoFilename(entry.proofPhotoUrl) : null;
   if (oldFilename) await removeOpticalWorkflowDocument(user.organizationId, oldFilename);
+  const branch = await prisma.branch.findFirst({
+    where: { id: entry.branchId, organizationId: user.organizationId },
+    select: { name: true },
+  });
+  if (branch && (entry.station === "branch" || entry.station === "branch_old_balance")) {
+    await notifyOwnersOfBranchDatasetEntry({
+      organizationId: user.organizationId,
+      branchId: entry.branchId,
+      branchName: branch.name,
+      invoiceNumber: entry.invoiceNumber,
+      entryId: entry.id,
+      station: entry.station,
+      proofPhotoUrl,
+    });
+  }
   revalidatePath("/dataset/branch");
   revalidatePath("/dataset/review");
   return Response.json({ proofPhotoUrl });

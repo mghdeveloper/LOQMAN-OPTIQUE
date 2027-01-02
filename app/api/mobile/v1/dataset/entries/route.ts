@@ -4,7 +4,7 @@ import { getPrisma } from "@/lib/prisma";
 import { datasetEntryJson, datasetPermissionError, datasetStationPermissions, datasetJson, canAccessDatasetBranch, type DatasetStation } from "@/lib/dataset-api";
 import { mobileApiError, readMobileJson } from "@/lib/mobile-api";
 import { getDatasetToday } from "@/lib/dataset-date";
-import { notifyOwnersOfBranchInvoice } from "@/lib/owner-push";
+import { notifyOwnersOfBranchDatasetEntry } from "@/lib/owner-push";
 
 const stationSchema = z.enum(["branch", "branch_old_balance", "reception", "lens", "network", "network_old_balance"]);
 const nullableText = z.string().trim().max(1000).nullable().optional();
@@ -110,13 +110,15 @@ export async function POST(request: Request) {
     paidAmount: value.station === "branch" || value.station === "network" ? value.paidAmount ?? null : null,
     oldBalancePaid: value.station === "branch_old_balance" || value.station === "network_old_balance" ? value.oldBalancePaid ?? null : null,
   }, select });
-  if (value.station === "branch") {
-    await notifyOwnersOfBranchInvoice({
+  if (value.station === "branch" || value.station === "branch_old_balance") {
+    await notifyOwnersOfBranchDatasetEntry({
       organizationId: user.organizationId,
       branchId: value.branchId,
       branchName: branch.name,
       invoiceNumber: value.invoiceNumber,
       entryId: row.id,
+      station: value.station,
+      proofPhotoUrl: row.proofPhotoUrl,
     });
   }
   return datasetJson({ entry: datasetEntryJson(row) }, 201);

@@ -2,7 +2,7 @@ import "server-only";
 
 import { SignJWT, importPKCS8 } from "jose";
 import { getPrisma } from "@/lib/prisma";
-import { newBranchInvoiceNotification, type MobileLanguage } from "@/lib/mobile-language";
+import { branchDatasetNotification, type MobileLanguage } from "@/lib/mobile-language";
 
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
@@ -56,12 +56,14 @@ function logPushFailure(stage: string, error: unknown) {
   console.error(`[owner-push] ${stage}`, error instanceof Error ? error.message : "Unknown error");
 }
 
-export async function notifyOwnersOfBranchInvoice(input: {
+export async function notifyOwnersOfBranchDatasetEntry(input: {
   organizationId: string;
   branchId: string;
   branchName: string;
   invoiceNumber: string;
   entryId: string;
+  station: "branch" | "branch_old_balance";
+  proofPhotoUrl?: string | null;
 }) {
   try {
     const prisma = getPrisma();
@@ -106,7 +108,7 @@ export async function notifyOwnersOfBranchInvoice(input: {
     const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(process.env.FIREBASE_PROJECT_ID!)}/messages:send`;
     const results = await Promise.allSettled(devices.map(async (device) => {
       const language: MobileLanguage = device.language === "ar" || device.language === "fr" ? device.language : "en";
-      const { title, body } = newBranchInvoiceNotification(language, input.branchName, input.invoiceNumber);
+      const { title, body } = branchDatasetNotification(language, input.branchName, input.invoiceNumber, input.station);
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -121,6 +123,7 @@ export async function notifyOwnersOfBranchInvoice(input: {
               body,
               entryId: input.entryId,
               branchId: input.branchId,
+              ...(input.proofPhotoUrl ? { imagePath: input.proofPhotoUrl } : {}),
             },
             android: { priority: "HIGH" },
           },
