@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getMobileLanguage, localizeReconciliationNote } from "../lib/mobile-language";
+import { getMobileLanguage, localizeReconciliationNote, newBranchInvoiceNotification } from "../lib/mobile-language";
 
 test("selects the first supported Accept-Language value", () => {
   assert.equal(getMobileLanguage(new Request("https://example.com", {
@@ -17,4 +17,19 @@ test("localizes reconciliation notes and preserves English defaults", () => {
   assert.equal(localizeReconciliationNote(note, "ar"), "لم يتم تسجيل مبيعات الفرع");
   assert.equal(localizeReconciliationNote(note, "fr"), "Saisie des ventes de l’agence manquante");
   assert.equal(localizeReconciliationNote(note, "en"), note);
+});
+
+test("localizes new branch invoice push content", () => {
+  assert.deepEqual(newBranchInvoiceNotification("en", "Casablanca", "104"), {
+    title: "New branch invoice",
+    body: "Casablanca · Invoice #104",
+  });
+  assert.deepEqual(newBranchInvoiceNotification("fr", "Casablanca", "104"), {
+    title: "Nouvelle facture d’agence",
+    body: "Casablanca · Facture n° 104",
+  });
+  assert.deepEqual(newBranchInvoiceNotification("ar", "Casablanca", "104"), {
+    title: "فاتورة جديدة من الفرع",
+    body: "Casablanca · الفاتورة رقم 104",
+  });
 });

@@ -59,3 +59,17 @@ const reconciliationNotes: Record<string, Record<Exclude<MobileLanguage, "en">, 
 export function localizeReconciliationNote(note: string, language: MobileLanguage): string {
   return language === "en" ? note : reconciliationNotes[note]?.[language] ?? note;
 }
+
+export function newBranchInvoiceNotification(language: MobileLanguage, branchName: string, invoiceNumber: string) {
+  const title = {
+    en: "New branch invoice",
+    fr: "Nouvelle facture d’agence",
+    ar: "فاتورة جديدة من الفرع",
+  }[language];
+  const body = {
+    en: `${branchName} · Invoice #${invoiceNumber}`,
+    fr: `${branchName} · Facture n° ${invoiceNumber}`,
+    ar: `${branchName} · الفاتورة رقم ${invoiceNumber}`,
+  }[language];
+  return { title, body };
+}

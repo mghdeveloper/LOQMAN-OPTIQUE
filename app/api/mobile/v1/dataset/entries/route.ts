@@ -4,6 +4,7 @@ import { getPrisma } from "@/lib/prisma";
 import { datasetEntryJson, datasetPermissionError, datasetStationPermissions, datasetJson, canAccessDatasetBranch, type DatasetStation } from "@/lib/dataset-api";
 import { mobileApiError, readMobileJson } from "@/lib/mobile-api";
 import { getDatasetToday } from "@/lib/dataset-date";
+import { notifyOwnersOfBranchInvoice } from "@/lib/owner-push";
 
 const stationSchema = z.enum(["branch", "branch_old_balance", "reception", "lens", "network", "network_old_balance"]);
 const nullableText = z.string().trim().max(1000).nullable().optional();
@@ -87,7 +88,7 @@ export async function POST(request: Request) {
   if (permissionError) return permissionError;
   if (!canAccessDatasetBranch(user, value.branchId, value.station)) return mobileApiError("BRANCH_ACCESS_DENIED", "Your account cannot access this branch.", 403);
   const prisma = getPrisma();
-  const branch = await prisma.branch.findFirst({ where: { id: value.branchId, organizationId: user.organizationId }, select: { id: true } });
+  const branch = await prisma.branch.findFirst({ where: { id: value.branchId, organizationId: user.organizationId }, select: { id: true, name: true } });
   if (!branch) return mobileApiError("BRANCH_NOT_FOUND", "Choose a branch in your organization.", 404);
   const duplicate = await prisma.datasetEntry.findFirst({ where: { organizationId: user.organizationId, branchId: value.branchId, station: value.station, invoiceNumber: value.invoiceNumber }, select: { id: true } });
   if (duplicate) return mobileApiError("DUPLICATE_INVOICE", "This invoice number already exists in this dataset table for this branch.", 409);
@@ -109,5 +110,14 @@ export async function POST(request: Request) {
     paidAmount: value.station === "branch" || value.station === "network" ? value.paidAmount ?? null : null,
     oldBalancePaid: value.station === "branch_old_balance" || value.station === "network_old_balance" ? value.oldBalancePaid ?? null : null,
   }, select });
+  if (value.station === "branch") {
+    await notifyOwnersOfBranchInvoice({
+      organizationId: user.organizationId,
+      branchId: value.branchId,
+      branchName: branch.name,
+      invoiceNumber: value.invoiceNumber,
+      entryId: row.id,
+    });
+  }
   return datasetJson({ entry: datasetEntryJson(row) }, 201);
 }
